@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { PackageSmokeHost } from "./package-smoke-host.mjs";
@@ -212,6 +212,14 @@ try {
       }
       if (host.packageKind === "deb") await polkit(host, true);
 
+      let runtimeBefore;
+      if (host.packageKind === "nsis") {
+        // Both fixture packages bundle the same DLL. Give the installed copy a
+        // distinct timestamp so replacing it with identical bytes fails the test.
+        const path = join(host.installDirectory, "libmpv-2.dll");
+        await utimes(path, 946684800, 946684800);
+        runtimeBefore = { path, timestamp: (await stat(path)).mtimeMs, hash: await sha256(path) };
+      }
       const { downloadedCopy, ...install } = await attemptUpdate(host, target, "install", media.video);
       result.checks.install = install;
       if (host.packageKind === "dmg") {
@@ -222,6 +230,11 @@ try {
       }
       await host.assertVersion(newVersion);
       assert.notEqual(await host.checksum(), original, "upgrade left the old executable in place");
+      if (runtimeBefore) {
+        assert.equal((await stat(runtimeBefore.path)).mtimeMs, runtimeBefore.timestamp, "upgrade rewrote unchanged libmpv");
+        assert.equal(await sha256(runtimeBefore.path), runtimeBefore.hash, "upgrade changed the bundled libmpv contents");
+        result.checks.reusedLibmpv = true;
+      }
       if (host.packageKind === "appimage") assert.equal(await host.checksum(), await sha256(target));
       result.checks.launchAfterUpgrade = await verifyRelaunch(host, target, media.video);
       const after = await host.readProfile(media.audio);

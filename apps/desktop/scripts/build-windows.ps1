@@ -63,10 +63,13 @@ try {
     $lines += '!macroend'
     $lines | Set-Content -LiteralPath $associations -Encoding ascii
 
+    $runtime = Get-Item -LiteralPath (Join-Path $mpv 'libmpv-2.dll')
     $arguments = @(
         "/DPRODUCT_VERSION=$version"
         "/DPLAYER_EXE=$app"
-        "/DMPV_DLL=$(Join-Path $mpv 'libmpv-2.dll')"
+        "/DMPV_DLL=$($runtime.FullName)"
+        "/DMPV_DLL_SIZE=$($runtime.Length)"
+        "/DMPV_DLL_SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $runtime.FullName).Hash)"
         "/DMPV_LICENSE=$(Join-Path $mpv 'LICENSE.LGPL')"
         "/DAPP_ICON=$(Join-Path $source 'icons/icon.ico')"
         "/DMEDIA_ASSOCIATIONS=$associations"

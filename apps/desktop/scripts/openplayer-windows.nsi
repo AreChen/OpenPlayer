@@ -13,7 +13,8 @@ OutFile "${INSTALLER}"
 InstallDir "$LOCALAPPDATA\Programs\OpenPlayer"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+# Allow extraction to seek past a skipped libmpv without decompressing it.
+SetCompressor lzma
 VIProductVersion "${PRODUCT_VERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductName" "OpenPlayer"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${PRODUCT_VERSION}"
@@ -23,6 +24,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "OpenPlayer contributors"
 
 Var IsUpdate
 Var SetupMutex
+Var ReuseMpv
 
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
@@ -59,6 +61,7 @@ LangString OpenPlayerSetupRunning ${LANG_ENGLISH} "Close the other OpenPlayer Se
 LangString OpenPlayerSetupRunning ${LANG_SIMPCHINESE} "请关闭另一个 OpenPlayer 安装程序窗口，然后重试。"
 
 !include /CHARSET=UTF8 "openplayer-process.nsh"
+!include "openplayer-mpv.nsh"
 !insertmacro OpenPlayerProcessFunctions "" 0x40000000
 !insertmacro OpenPlayerProcessFunctions "un." 0x40010000
 
@@ -139,7 +142,9 @@ Section "OpenPlayer"
   Call EnsureOpenPlayerStopped
   SetOutPath "$INSTDIR"
   File /oname=openplayer-desktop.exe "${PLAYER_EXE}"
-  File /oname=libmpv-2.dll "${MPV_DLL}"
+  ${If} $ReuseMpv != 1
+    File /oname=libmpv-2.dll "${MPV_DLL}"
+  ${EndIf}
   SetOutPath "$INSTDIR\licenses"
   File /oname=libmpv-LICENSE.LGPL "${MPV_LICENSE}"
   SetOutPath "$INSTDIR"

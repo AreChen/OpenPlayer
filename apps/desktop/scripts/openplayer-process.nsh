@@ -4,24 +4,40 @@ LangString OpenPlayerFilesUnavailable ${LANG_SIMPCHINESE} "无法访问 OpenPlay
 !macro OpenPlayerProcessFunctions PREFIX FILE_ACCESS
 Function ${PREFIX}EnsureOpenPlayerStopped
 retry:
+  StrCpy $R1 0
   IfFileExists "$INSTDIR\openplayer-desktop.exe" 0 wait_for_files
   Call ${PREFIX}RequestOpenPlayerClose
 
 wait_for_files:
-  StrCpy $0 25
+!if "${PREFIX}" == ""
+  Call CheckBundledMpv
+!endif
+  # Older players can take several seconds to release WebView and libmpv.
+  StrCpy $0 75
 check_files:
   StrCpy $1 "$INSTDIR\openplayer-desktop.exe"
   Call ${PREFIX}CheckOpenPlayerFile
   StrCmp $2 0 wait_for_release
+!if "${PREFIX}" == ""
+  StrCmp $ReuseMpv 1 files_ready
+!endif
   StrCpy $1 "$INSTDIR\libmpv-2.dll"
   Call ${PREFIX}CheckOpenPlayerFile
   StrCmp $2 0 wait_for_release
+!if "${PREFIX}" == ""
+files_ready:
+!endif
   Return
 
 wait_for_release:
   StrCmp $0 0 files_unavailable
   Sleep 200
   IntOp $0 $0 - 1
+  # A starting player may lock its image before creating the main window.
+  StrCmp $R1 1 check_files
+  IntOp $R2 $0 % 5
+  StrCmp $R2 0 0 check_files
+  Call ${PREFIX}RequestOpenPlayerClose
   Goto check_files
 
 files_unavailable:
@@ -47,13 +63,13 @@ FunctionEnd
 
 Function ${PREFIX}RequestOpenPlayerClose
   GetFullPathName $2 "$INSTDIR\openplayer-desktop.exe"
-  System::Call 'user32::GetDesktopWindow()p.rR0'
-  System::Call 'user32::FindWindowExW(p rR0, p 0, p 0, p 0)p.r3'
+  System::Call 'user32::GetDesktopWindow()p.R0'
+  System::Call 'user32::FindWindowExW(p R0, p 0, p 0, p 0)p.r3'
 next_window:
   StrCmp $3 0 done
   StrCpy $4 $3
   # Read the next window before asking this one to close.
-  System::Call 'user32::FindWindowExW(p rR0, p r4, p 0, p 0)p.r3'
+  System::Call 'user32::FindWindowExW(p R0, p r4, p 0, p 0)p.r3'
   # The player must manage its own platform and video windows during shutdown.
   System::Call 'user32::IsWindowVisible(p r4)i.r8'
   StrCmp $8 0 next_window
@@ -70,10 +86,19 @@ next_window:
   StrCmp $8 2 0 close_handle
   System::Call 'kernel32::WaitForSingleObject(p r6, i 0)i.r8'
   StrCmp $8 258 0 close_handle
+  # Close the native GPUI window or a titled legacy player window. The
+  # legacy player's untitled WebView windows close with the main window.
+  System::Call 'user32::GetClassNameW(p r4, w .r7, i ${NSIS_MAX_STRLEN})i.r8'
+  StrCmp $7 "GpuiFast::Window" verify_window
+  System::Call 'user32::GetWindowTextLengthW(p r4)i.r8'
+  StrCmp $8 0 close_handle
+verify_window:
   System::Call 'user32::GetWindowThreadProcessId(p r4, *i .r9)i.r8'
   StrCmp $8 0 close_handle
   StrCmp $5 $9 0 close_handle
-  System::Call 'user32::PostMessageW(p r4, i 0x0010, p 0, p 0)'
+  System::Call 'user32::PostMessageW(p r4, i 0x0010, p 0, p 0)i.r8'
+  StrCmp $8 0 close_handle
+  StrCpy $R1 1
 close_handle:
   System::Call 'kernel32::CloseHandle(p r6)'
   Goto next_window
