@@ -142,7 +142,7 @@
       "subtitle": "历史记录与控制体验",
       "clearHistory": "清除记录",
       "incognito": "无痕模式",
-      "incognitoDescription": "播放时不写入最近播放和进度记忆",
+      "incognitoDescription": "无痕播放不保存播放记录、网络流历史或续播进度。",
       "quietKeyboard": "纯净快捷键控制",
       "quietKeyboardDescription": "左右调进度、上下调音量时不唤醒底部控件"
     },

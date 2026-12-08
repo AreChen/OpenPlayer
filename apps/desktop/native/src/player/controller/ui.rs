@@ -690,6 +690,8 @@ impl Controller {
                 if let Some(enabled) = value.as_bool() {
                     let key = if kind == "incognito" {
                         self.ui.incognito = enabled;
+                        // Keep the current playback private until another load.
+                        self.private_playback |= enabled && self.current.is_some();
                         INCOGNITO
                     } else {
                         self.ui.quiet_keyboard = enabled;

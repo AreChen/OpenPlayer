@@ -142,7 +142,7 @@
       "subtitle": "History and control experience",
       "clearHistory": "Clear History",
       "incognito": "Incognito Mode",
-      "incognitoDescription": "Do not write recent playback or progress memory",
+      "incognitoDescription": "Do not save playback history, stream history, or resume progress for media played in this mode.",
       "quietKeyboard": "Quiet Keyboard Controls",
       "quietKeyboardDescription": "Left/right seeking and up/down volume do not wake the bottom controls"
     },

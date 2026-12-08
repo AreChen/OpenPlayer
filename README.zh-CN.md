@@ -17,15 +17,15 @@
 
 两张截图均来自 Windows 正式版的英文界面。封面和演示影片素材为本项目生成。[图像来源](docs/assets/readme/credits.md)
 
-## 下载 OpenPlayer 2.0.2
+## 下载 OpenPlayer 2.0.3
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_x64.dmg) |
-| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_amd64.AppImage) |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_amd64.AppImage) |
 
-在**设置 → 关于**中可以检查当前主版本的稳定更新、下载匹配的安装包并校验 SHA-256。发布页也提供了每个安装包的校验文件。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.2)
+在**设置 → 关于**中可以检查当前主版本的稳定更新、下载匹配的安装包并校验 SHA-256。发布页也提供了每个安装包的校验文件。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.3)
 
 ## 从源码运行
 

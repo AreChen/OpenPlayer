@@ -17,15 +17,15 @@ Double-click the empty window to browse. Jump straight to a path, pin a folder, 
 
 Both screenshots show the released Windows player running in English. The cover and the sample footage were created for this project. [Image credits](docs/assets/readme/credits.md)
 
-## Get OpenPlayer 2.0.2
+## Get OpenPlayer 2.0.3
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.2/OpenPlayer_2.0.2_amd64.AppImage) |
+| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.3/OpenPlayer_2.0.3_amd64.AppImage) |
 
-**Settings → About** checks for stable releases in the installed major version, downloads the matching package and verifies its SHA-256. The release includes a checksum for each installer. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.2)
+**Settings → About** checks for stable releases in the installed major version, downloads the matching package and verifies its SHA-256. The release includes a checksum for each installer. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.3)
 
 ## Play from source
 

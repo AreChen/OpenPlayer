@@ -1,5 +1,7 @@
 mod media;
 mod preferences;
+#[cfg(test)]
+mod tests;
 mod ui;
 
 use std::{
@@ -76,6 +78,7 @@ pub(super) struct Controller {
     ui: UiState,
     queue: Vec<Media>,
     current: Option<Media>,
+    private_playback: bool,
     history: Arc<Vec<PlaybackHistoryEntry>>,
     stream_history: Arc<Vec<NetworkStreamHistoryEntry>>,
     store_path: PathBuf,
@@ -96,7 +99,10 @@ pub(super) struct Controller {
 
 impl Controller {
     pub(super) fn new(startup_media: Vec<PathBuf>) -> Self {
-        let directory = storage_directory();
+        Self::with_storage(storage_directory(), startup_media)
+    }
+
+    fn with_storage(directory: PathBuf, startup_media: Vec<PathBuf>) -> Self {
         let store_path = directory.join("playback-history.redb");
         let preferences = Preferences::new(directory.join("openplayer-settings.redb"));
         let mut controller = Self {
@@ -105,6 +111,7 @@ impl Controller {
             ui: UiState::default(),
             queue: Vec::new(),
             current: None,
+            private_playback: false,
             history: Arc::default(),
             stream_history: Arc::default(),
             store_path,
@@ -442,7 +449,9 @@ impl Controller {
                 } else if tracks_changed || self.ui.video_aspect_ratio.is_none() {
                     self.ui.video_aspect_ratio = Self::video_aspect_ratio(mpv);
                 }
-                if !self.ui.incognito && now.duration_since(self.last_history) >= HISTORY_INTERVAL {
+                if !self.private_playback
+                    && now.duration_since(self.last_history) >= HISTORY_INTERVAL
+                {
                     self.persist_history();
                 }
                 if eof && !self.eof_handled {
@@ -583,6 +592,7 @@ impl Controller {
         self.ui.media = Some(media.item());
         self.ui.loading = true;
         self.current = Some(media);
+        self.private_playback = self.ui.incognito;
         self.last_history = Instant::now();
         self.ui.error = None;
         Ok(())
@@ -597,6 +607,7 @@ impl Controller {
 
     fn clear_media(&mut self) {
         self.current = None;
+        self.private_playback = false;
         self.pending_resume = None;
         self.ui.media = None;
         self.ui.loaded = false;
@@ -726,7 +737,7 @@ impl Controller {
         let media = self
             .current
             .as_ref()
-            .filter(|media| !media.network && !self.ui.incognito)?;
+            .filter(|media| !media.network && !self.private_playback)?;
         if !self.store_path.is_file() {
             return None;
         }
@@ -754,7 +765,7 @@ impl Controller {
         };
         Self::apply_track(&mpv, property, id)?;
         if property == "sid"
-            && !self.ui.incognito
+            && !self.private_playback
             && let Some(media) = self.current.as_ref().filter(|media| !media.network)
         {
             self.store()?
@@ -820,7 +831,7 @@ impl Controller {
         let Some(media) = self
             .current
             .as_ref()
-            .filter(|media| !media.network && !self.ui.incognito && self.ui.loaded)
+            .filter(|media| !media.network && !self.private_playback && self.ui.loaded)
         else {
             return;
         };
