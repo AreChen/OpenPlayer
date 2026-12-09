@@ -1,60 +1,81 @@
 use gpui::{Context, Div, Pixels, Stateful, Window, div, prelude::*, px};
-use openplayer_plugin_sdk::{Action, HostAction, PlaybackControlIcon, PluginManifest};
+use openplayer_plugin_sdk::{Action, HostAction, NativePanel, PlaybackControlIcon, PluginManifest};
 use serde_json::{Value, json};
 
-use super::PlayerView;
+use super::{ActionOrigin, PlayerView};
 #[cfg(windows)]
 use crate::player::video::VideoEffect;
 use crate::player::{
     locale,
+    settings::toolbar_choice_button,
     theme::icon,
-    widgets::{command, heading, icon_button, item_id, row, text_button, tooltip},
+    toolbar::{NativePlaybackControl, PlaybackToolbarLayout},
+    widgets::{command, heading, icon_button, icon_button_box, item_id, row, text_button, tooltip},
     window_layout::COMPACT_WIDTH,
 };
 
 #[derive(PartialEq, Eq)]
 pub(super) enum PlaybackControlPopup {
-    Plugin(String),
+    Plugin {
+        id: String,
+        panel: Option<NativePanel>,
+    },
     Overflow,
+}
+
+pub(super) fn action_supported(command: &HostAction) -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+        || !matches!(
+            command.panel(),
+            Some(NativePanel::FrameGeneration | NativePanel::NeuralRendering)
+        )
 }
 
 fn control_actions(plugin: &PluginManifest) -> impl Iterator<Item = &Action> {
     plugin
         .playback_control
         .iter()
-        .flat_map(|control| &control.actions)
-        .filter_map(|id| plugin.actions.iter().find(|action| &action.id == id))
-        .filter(|action| {
-            cfg!(all(windows, target_arch = "x86_64"))
-                || !matches!(
-                    action.command,
-                    HostAction::OpenFrameGeneration {} | HostAction::OpenNeuralRendering {}
-                )
-        })
+        .flat_map(|control| plugin.actions_for(&control.actions))
+        .filter(|action| action_supported(&action.command))
+}
+
+fn panel_action(plugin: &PluginManifest) -> Option<(&Action, NativePanel)> {
+    let mut actions = control_actions(plugin);
+    let action = actions.next()?;
+    actions
+        .next()
+        .is_none()
+        .then_some((action, action.command.panel()?))
 }
 
 #[cfg(windows)]
-fn native_video_effect(plugin: &PluginManifest) -> Option<VideoEffect> {
-    if plugin.runtime.is_some() {
-        return None;
-    }
-    let mut actions = control_actions(plugin);
-    match (actions.next()?.command, actions.next()) {
-        (HostAction::OpenFrameGeneration {}, None) => Some(VideoEffect::FrameGeneration),
-        (HostAction::OpenNeuralRendering {}, None) => Some(VideoEffect::NeuralRendering),
+fn video_effect(panel: NativePanel) -> Option<VideoEffect> {
+    match panel {
+        NativePanel::FrameGeneration => Some(VideoEffect::FrameGeneration),
+        NativePanel::NeuralRendering => Some(VideoEffect::NeuralRendering),
         _ => None,
     }
 }
 
-fn control_icon(plugin: &PluginManifest) -> &'static str {
-    match plugin.playback_control.as_ref().map(|control| control.icon) {
-        Some(PlaybackControlIcon::Frames) => "frames",
-        Some(PlaybackControlIcon::Sparkles) => "sparkles",
-        Some(PlaybackControlIcon::Subtitles) => "subtitles",
-        Some(PlaybackControlIcon::Camera) => "camera",
-        Some(PlaybackControlIcon::Stream) => "stream",
-        _ => "plugin",
+pub(super) fn control_icon(icon: PlaybackControlIcon) -> &'static str {
+    match icon {
+        PlaybackControlIcon::Frames => "frames",
+        PlaybackControlIcon::Sparkles => "sparkles",
+        PlaybackControlIcon::Subtitles => "subtitles",
+        PlaybackControlIcon::Typography => "typography",
+        PlaybackControlIcon::Camera => "camera",
+        PlaybackControlIcon::Stream => "stream",
+        PlaybackControlIcon::Plugin => "plugin",
     }
+}
+
+fn playback_icon(plugin: &PluginManifest) -> &'static str {
+    control_icon(
+        plugin
+            .playback_control
+            .as_ref()
+            .map_or_default(|control| control.icon),
+    )
 }
 
 impl PlayerView {
@@ -76,28 +97,55 @@ impl PlayerView {
         )
     }
 
-    pub(super) fn playback_control_visibility_button(
+    pub(in crate::player) fn playback_toolbar_layout(
         &self,
-        plugin: &PluginManifest,
+        width: Pixels,
+    ) -> PlaybackToolbarLayout {
+        self.controller
+            .playback_toolbar_layout(width, self.visible_playback_controls().count())
+    }
+
+    pub(in crate::player) fn native_playback_control_visible(
+        &self,
+        control: NativePlaybackControl,
+    ) -> bool {
+        self.controller.native_playback_control_visible(control)
+    }
+
+    pub(in crate::player) fn plugin_playback_preference_buttons(
+        &self,
         cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let visible = self.playback_control_visibility(plugin)?;
-        Some(command(
-            text_button(
-                item_id("plugin-playback-control-visibility", &plugin.id),
-                self.ui.label(if visible {
-                    "plugins.hidePlaybackControl"
+    ) -> Vec<Stateful<Div>> {
+        let Some(registry) = self.plugins.registry.as_ref() else {
+            return Vec::new();
+        };
+        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        registry
+            .plugins()
+            .filter_map(|plugin| {
+                let visible = self.playback_control_visibility(plugin)?;
+                let enabled = self.is_plugin_enabled(registry, &plugin.id);
+                let button = toolbar_choice_button(
+                    item_id("plugin-toolbar-choice", &plugin.id),
+                    plugin.name.get(chinese).to_owned(),
+                    playback_icon(plugin),
+                    visible,
+                    self.palette,
+                );
+                let button = if !enabled {
+                    tooltip(button, self.ui.label("plugins.disabled"), self.palette)
                 } else {
-                    "plugins.showPlaybackControl"
-                }),
-                self.palette,
-                visible,
-            ),
-            "togglePluginPlaybackControl",
-            json!(plugin.id),
-            !self.plugins.busy,
-            cx,
-        ))
+                    button
+                };
+                Some(command(
+                    button,
+                    "togglePluginPlaybackControl",
+                    json!(plugin.id),
+                    !self.plugins.busy && enabled,
+                    cx,
+                ))
+            })
+            .collect()
     }
 
     pub(in crate::player::player_view) fn toggle_plugin_playback_control(&mut self, id: &str) {
@@ -113,6 +161,11 @@ impl PlayerView {
         {
             self.controller
                 .set_plugin_playback_control_visible(id, !visible);
+            if visible
+                && matches!(&self.plugins.playback_control_popup, Some(PlaybackControlPopup::Plugin { id: opened, .. }) if opened == id)
+            {
+                self.close_playback_control_popup();
+            }
             self.reconcile_playback_control_popup();
         }
     }
@@ -121,19 +174,22 @@ impl PlayerView {
         self.plugins.playback_control_popup.is_some()
     }
 
+    pub(in crate::player) fn playback_overflow_open(&self) -> bool {
+        self.plugins.playback_control_popup == Some(PlaybackControlPopup::Overflow)
+    }
+
     pub(in crate::player::player_view) fn close_playback_control_popup(&mut self) -> bool {
         self.plugins.playback_control_popup.take().is_some()
     }
 
     pub(super) fn reconcile_playback_control_popup(&mut self) {
         let still_visible = match &self.plugins.playback_control_popup {
-            Some(PlaybackControlPopup::Plugin(id)) => self
-                .visible_playback_controls()
-                .any(|plugin| &plugin.id == id),
-            Some(PlaybackControlPopup::Overflow) => {
-                self.visible_playback_controls().next().is_some()
-            }
-            None => true,
+            Some(PlaybackControlPopup::Plugin { id, .. }) => self
+                .plugins
+                .registry
+                .as_ref()
+                .is_some_and(|registry| self.is_plugin_enabled(registry, id)),
+            Some(PlaybackControlPopup::Overflow) | None => true,
         };
         if !still_visible {
             self.close_playback_control_popup();
@@ -146,47 +202,98 @@ impl PlayerView {
         toggle: bool,
         cx: &mut Context<Self>,
     ) {
-        let popup = if let Some(id) = plugin_id {
+        if let Some(id) = plugin_id {
             let Some(plugin) = self
                 .visible_playback_controls()
                 .find(|plugin| plugin.id == id)
             else {
                 return;
             };
-            let popup = PlaybackControlPopup::Plugin(plugin.id.clone());
-            #[cfg(windows)]
-            if let Some(effect) = native_video_effect(plugin)
-                && let Err(error) = self.prepare_video_effect(effect, id, cx)
+            if toggle
+                && matches!(&self.plugins.playback_control_popup, Some(PlaybackControlPopup::Plugin { id: opened, .. }) if opened == id)
             {
-                self.plugins.message = Some(format!("{error:#}"));
-                cx.notify();
-                return;
+                self.close_playback_control_popup();
+            } else if let Some((action, panel)) = panel_action(plugin) {
+                if toggle
+                    && panel == NativePanel::SubtitleStyle
+                    && self.plugins.active_track_plugin.as_deref() == Some(id)
+                {
+                    self.close_track_plugin(cx);
+                } else {
+                    self.run_plugin_action(
+                        id.to_owned(),
+                        action.id.clone(),
+                        ActionOrigin::Playback,
+                        cx,
+                    );
+                }
+            } else {
+                self.show_plugin_popup(
+                    PlaybackControlPopup::Plugin {
+                        id: id.to_owned(),
+                        panel: None,
+                    },
+                    cx,
+                );
             }
-            popup
         } else {
-            if self.visible_playback_controls().next().is_none() {
-                return;
+            if toggle && self.plugins.playback_control_popup == Some(PlaybackControlPopup::Overflow)
+            {
+                self.close_playback_control_popup();
+            } else {
+                self.show_plugin_popup(PlaybackControlPopup::Overflow, cx);
             }
-            PlaybackControlPopup::Overflow
-        };
-        if toggle && self.plugins.playback_control_popup.as_ref() == Some(&popup) {
-            self.close_playback_control_popup();
-        } else {
-            if self.ui.panel.is_some() || self.ui.playlist {
-                self.send("closePanels", Value::Null, cx);
-            }
-            self.plugins.message = None;
-            self.plugins.playback_control_popup = Some(popup);
         }
         self.activity(cx);
         cx.notify();
     }
 
-    pub(in crate::player) fn playback_control_buttons(
-        &self,
-        width: Pixels,
-        cx: &Context<Self>,
-    ) -> Vec<Stateful<Div>> {
+    fn show_plugin_popup(&mut self, popup: PlaybackControlPopup, cx: &mut Context<Self>) {
+        if self.ui.panel.is_some() || self.ui.playlist {
+            self.send("closePanels", Value::Null, cx);
+        }
+        self.plugins.message = None;
+        self.plugins.playback_control_popup = Some(popup);
+    }
+
+    pub(super) fn open_native_plugin_panel(
+        &mut self,
+        id: &str,
+        panel: NativePanel,
+        origin: ActionOrigin,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        if panel == NativePanel::SubtitleStyle {
+            self.show_track_plugin(id, origin, cx);
+            return Ok(());
+        }
+        if panel == NativePanel::Capture {
+            if self.ui.settings.is_some() {
+                self.send("closeSettings", Value::Null, cx);
+            }
+        } else {
+            #[cfg(windows)]
+            if let Some(effect) = video_effect(panel) {
+                if origin == ActionOrigin::Settings {
+                    return self.open_video_effect(effect, id, cx);
+                }
+                self.prepare_video_effect(effect, id, cx)?;
+            }
+            #[cfg(not(windows))]
+            anyhow::bail!("{}", self.ui.label("plugins.enhancementWindows"));
+        }
+        self.show_plugin_popup(
+            PlaybackControlPopup::Plugin {
+                id: id.to_owned(),
+                panel: Some(panel),
+            },
+            cx,
+        );
+        self.activity(cx);
+        Ok(())
+    }
+
+    fn toolbar_plugins(&self) -> Vec<&PluginManifest> {
         let mut entries: Vec<_> = self.visible_playback_controls().collect();
         entries.sort_by_key(|plugin| {
             !plugin
@@ -194,102 +301,92 @@ impl PlayerView {
                 .as_ref()
                 .is_some_and(|control| control.default_visible)
         });
-        let slots = ((f32::from(width) - f32::from(COMPACT_WIDTH)) / 44.).clamp(1., 4.) as usize;
-        let overflow = entries.len() > slots;
-        let direct = if overflow { slots - 1 } else { entries.len() };
+        entries
+    }
+
+    pub(in crate::player) fn playback_control_buttons(
+        &self,
+        direct: usize,
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
         let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
         let current = self.plugins.playback_control_popup.as_ref();
-        let overflow_open = match current {
-            Some(PlaybackControlPopup::Overflow) => true,
-            Some(PlaybackControlPopup::Plugin(id)) => {
-                entries.iter().skip(direct).any(|plugin| &plugin.id == id)
-            }
-            None => false,
-        };
         let palette = self.palette;
-        let mut buttons: Vec<_> = entries
+        self.toolbar_plugins()
             .into_iter()
             .take(direct)
             .map(|plugin| {
-                let opened =
-                    matches!(current, Some(PlaybackControlPopup::Plugin(id)) if id == &plugin.id);
+                let opened = matches!(current, Some(PlaybackControlPopup::Plugin { id, .. }) if id == &plugin.id)
+                    || self.plugins.active_track_plugin.as_deref() == Some(plugin.id.as_str());
+                let panel = panel_action(plugin).map(|(_, panel)| panel);
+                let recording = self.controller.recording_plugin().is_some_and(|owner| {
+                    owner == plugin.id || panel == Some(NativePanel::Capture)
+                });
                 #[cfg(windows)]
                 let opened = opened
-                    || native_video_effect(plugin).is_some_and(|effect| {
+                    || panel.and_then(video_effect).is_some_and(|effect| {
                         self.plugins
                             .video_effect_panel(effect)
                             .is_some_and(|panel| panel.selected().is_some())
                     });
+                let id = item_id("playback-plugin", &plugin.id);
+                let (button, label) = if recording {
+                    (
+                        icon_button_box(id, palette, true).child(icon("record", palette.danger, 17.)),
+                        self.ui.label("plugins.captureRecording"),
+                    )
+                } else {
+                    (
+                        icon_button(id, playback_icon(plugin), palette, opened),
+                        plugin.name.get(chinese).to_owned().into(),
+                    )
+                };
                 command(
-                    tooltip(
-                        icon_button(
-                            item_id("playback-plugin", &plugin.id),
-                            control_icon(plugin),
-                            palette,
-                            opened,
-                        ),
-                        plugin.name.get(chinese).to_owned(),
-                        palette,
-                    ),
+                    tooltip(button, label, palette),
                     "togglePlaybackPlugin",
                     json!(plugin.id),
                     true,
                     cx,
                 )
             })
-            .collect();
-        if overflow {
-            buttons.push(command(
-                tooltip(
-                    icon_button("playback-plugins", "plugin", palette, overflow_open),
-                    self.ui.label("plugins.playbackControls"),
-                    palette,
-                ),
-                "togglePlaybackPlugin",
-                Value::Null,
-                true,
-                cx,
-            ));
-        }
-        buttons
+            .collect()
     }
 
-    pub(in crate::player::player_view) fn playback_control_popup(
-        &self,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        let popup = self.plugins.playback_control_popup.as_ref()?;
-        let registry = self.plugins.registry.as_ref()?;
+    fn playback_overflow_rows(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let layout = self.playback_toolbar_layout(window.viewport_size().width);
         let palette = self.palette;
-        let viewport = window.viewport_size();
-        let compact = viewport.width < COMPACT_WIDTH;
-        let side = px(if compact { 10. } else { 24. });
-        let bottom = px(if compact { 94. } else { 114. });
-        let height = (viewport.height - bottom - px(18.)).max(px(100.));
         let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
-        let close = command(
-            tooltip(
-                icon_button("close-plugin-control", "close", palette, false).size(px(28.)),
-                self.ui.label("plugins.closePlaybackControl"),
-                palette,
-            ),
-            "closePlaybackPlugin",
-            Value::Null,
-            true,
-            cx,
-        );
-        let (title, content) = match popup {
-            PlaybackControlPopup::Overflow => (
-                self.ui.label("plugins.playbackControls").to_string(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(self.visible_playback_controls().map(|plugin| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(layout.native_overflow.into_iter().map(|control| {
+                let (label, glyph, active) = control.presentation(&self.ui, window.is_fullscreen());
+                let enabled = control.enabled(&self.ui, self.picker_open);
+                row(
+                    item_id("overflow-native", control.action()),
+                    palette,
+                    active,
+                )
+                .child(icon(glyph, palette.accent, 16.))
+                .child(div().flex_1().min_w_0().child(self.ui.label(label)))
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.close_playback_control_popup();
+                            view.send_in_window("contextItem", json!(control.action()), window, cx);
+                        }))
+                })
+                .when(!enabled, |el| el.opacity(0.42))
+            }))
+            .children(
+                self.toolbar_plugins()
+                    .into_iter()
+                    .skip(layout.inline_plugin_count)
+                    .map(|plugin| {
                         command(
                             row(item_id("pick-playback-plugin", &plugin.id), palette, false)
-                                .child(icon(control_icon(plugin), palette.accent, 16.))
+                                .child(icon(playback_icon(plugin), palette.accent, 16.))
                                 .child(
                                     div()
                                         .flex_1()
@@ -302,14 +399,55 @@ impl PlayerView {
                             true,
                             cx,
                         )
+                    }),
+            )
+            .child(
+                row("manage-overflow-toolbar", palette, false)
+                    .child(icon("settings", palette.accent, 16.))
+                    .child(self.ui.label("settings.toolbar.manage"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.close_playback_control_popup();
+                        view.send("settingsSection", json!("toolbar"), cx);
                     })),
+            )
+    }
+
+    pub(in crate::player::player_view) fn playback_control_popup(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let popup = self.plugins.playback_control_popup.as_ref()?;
+        let palette = self.palette;
+        let viewport = window.viewport_size();
+        let compact = viewport.width < COMPACT_WIDTH;
+        let side = px(if compact { 10. } else { 24. });
+        let bottom = px(if compact { 94. } else { 114. });
+        let height = (viewport.height - bottom - px(18.)).max(px(100.));
+        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let close = command(
+            tooltip(
+                icon_button("close-plugin-control", "close", palette, false).size(px(28.)),
+                self.ui.label("common.close"),
+                palette,
             ),
-            PlaybackControlPopup::Plugin(id) => {
-                let plugin = registry.plugin(id)?;
+            "closePlaybackPlugin",
+            Value::Null,
+            true,
+            cx,
+        );
+        let (title, content) = match popup {
+            PlaybackControlPopup::Overflow => (
+                self.ui.label("controls.morePlaybackControls").to_string(),
+                self.playback_overflow_rows(window, cx),
+            ),
+            PlaybackControlPopup::Plugin { id, panel } => {
+                let plugin = self.plugins.registry.as_ref()?.plugin(id)?;
                 let content = div().flex().flex_col().gap_2();
                 let title = plugin.name.get(chinese).to_owned();
                 #[cfg(windows)]
-                let effect = native_video_effect(plugin);
+                let effect = panel.and_then(video_effect);
                 #[cfg(windows)]
                 let title = effect.map_or(title, |effect| {
                     self.ui.label(Self::video_effect_title(effect)).to_string()
@@ -322,7 +460,9 @@ impl PlayerView {
                 });
                 #[cfg(not(windows))]
                 let effect_fields: Option<Div> = None;
-                let content = if let Some(fields) = effect_fields {
+                let content = if *panel == Some(NativePanel::Capture) {
+                    content.child(self.capture_fields(cx))
+                } else if let Some(fields) = effect_fields {
                     content.child(fields)
                 } else {
                     content
@@ -335,7 +475,7 @@ impl PlayerView {
                                         palette,
                                         false,
                                     ),
-                                    "runPluginAction",
+                                    "runPlaybackPluginAction",
                                     json!([id, action.id]),
                                     !self.plugins.busy,
                                     cx,

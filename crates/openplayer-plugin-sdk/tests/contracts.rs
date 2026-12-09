@@ -1,8 +1,10 @@
 #![cfg(feature = "manifest")]
 
 use openplayer_plugin_sdk::{
-    API_VERSION, Action, FrameGenerationFactor, HostAction, LocalizedText, Permission,
-    PlaybackControl, PlaybackControlIcon, PluginManifest, Runtime,
+    API_VERSION, Action, FrameGenerationFactor, HostAction, ImageFormat, LocalizedText,
+    NativePanel, PanelSlot, Permission, PlaybackControl, PlaybackControlIcon, PluginManifest,
+    PluginRepository, RecordingAcceleration, RecordingCodec, RecordingEncoding, RecordingFormat,
+    Runtime, SubtitleStyleSetting,
 };
 use serde_json::{Value, json};
 
@@ -15,6 +17,9 @@ fn subtitles() -> PluginManifest {
         id: "example.subtitles".into(),
         version: "1.0.0".into(),
         name: LocalizedText::new("Subtitle size", "字幕大小"),
+        author: None,
+        description: None,
+        repository: None,
         runtime: None,
         permissions: vec![Permission::SubtitleStyle],
         actions: vec![Action {
@@ -23,6 +28,7 @@ fn subtitles() -> PluginManifest {
             command: HostAction::SetSubtitleScale { scale: 1.0 },
         }],
         playback_control: None,
+        panel_contributions: Vec::new(),
     }
 }
 
@@ -35,6 +41,71 @@ fn round_trip_preserves_identity_labels_and_commands() {
     let parsed = PluginManifest::from_json(json.as_bytes()).unwrap();
     assert_eq!(parsed, original);
     assert_eq!(parsed.name.get(true), "字幕大小");
+}
+
+#[test]
+fn optional_plugin_metadata_round_trips_without_changing_old_packages() {
+    let mut manifest = subtitles();
+    let old = manifest.to_json().unwrap();
+    for key in ["author", "description", "repository"] {
+        assert!(
+            serde_json::from_str::<Value>(&old)
+                .unwrap()
+                .get(key)
+                .is_none()
+        );
+    }
+    manifest.author = Some("Example Team".into());
+    manifest.description = Some(LocalizedText::new("Readable subtitles", "调整字幕样式"));
+    manifest.repository = Some(PluginRepository {
+        owner: "Example-Team".into(),
+        name: "player.plugins".into(),
+        manifest: "subtitles.opplugin.json".into(),
+    });
+    let parsed = PluginManifest::from_json(manifest.to_json().unwrap().as_bytes()).unwrap();
+    assert_eq!(manifest, parsed);
+    assert_eq!(
+        parsed.repository.unwrap().url(),
+        "https://github.com/Example-Team/player.plugins"
+    );
+}
+
+#[test]
+fn repository_metadata_only_accepts_github_names_and_a_flat_release_asset() {
+    let mut manifest = subtitles();
+    let valid = PluginRepository {
+        owner: "Example-Team".into(),
+        name: "player.plugins".into(),
+        manifest: "subtitles.opplugin.json".into(),
+    };
+    for repository in [
+        PluginRepository {
+            owner: "host.invalid/owner".into(),
+            ..valid.clone()
+        },
+        PluginRepository {
+            name: "..".into(),
+            ..valid.clone()
+        },
+        PluginRepository {
+            name: "player%2fplugins".into(),
+            ..valid.clone()
+        },
+        PluginRepository {
+            manifest: "../subtitles.opplugin.json".into(),
+            ..valid.clone()
+        },
+        PluginRepository {
+            manifest: "subtitles.wasm".into(),
+            ..valid.clone()
+        },
+    ] {
+        manifest.repository = Some(repository);
+        assert!(manifest.validate().is_err());
+    }
+    manifest.repository = Some(valid);
+    manifest.author = Some("Alice\nBob".into());
+    assert!(manifest.validate().is_err());
 }
 
 #[test]
@@ -122,6 +193,113 @@ fn playback_control_requires_unique_declared_action_ids() {
                 .unwrap_err()
                 .contains(error)
         );
+    }
+}
+
+#[test]
+fn a_third_party_panel_can_place_its_approved_commands_in_tracks() {
+    let mut json = serde_json::to_value(subtitles()).unwrap();
+    json["actions"][0]["command"] = json!({ "type": "openPanel", "panel": "subtitleStyle" });
+    let contribution = json!({ "slot": "tracks", "icon": "typography", "actions": ["reset"] });
+    json["panelContributions"] = json!([contribution]);
+    let read = |value: &Value| PluginManifest::from_json(&serde_json::to_vec(value).unwrap());
+    let manifest = read(&json).unwrap();
+    let placement = &manifest.panel_contributions[0];
+    assert_eq!(placement.slot, PanelSlot::Tracks);
+    assert_eq!(placement.icon, PlaybackControlIcon::Typography);
+    let command = &manifest
+        .actions_for(&placement.actions)
+        .next()
+        .unwrap()
+        .command;
+    assert_eq!(command.panel(), Some(NativePanel::SubtitleStyle));
+    assert_eq!(command.permission(), Permission::SubtitleStyle);
+    assert_eq!(
+        PluginManifest::from_json(manifest.to_json().unwrap().as_bytes()).unwrap(),
+        manifest
+    );
+    for placements in [
+        json!([{ "slot": "tracks", "actions": ["undeclared"] }]),
+        json!([{ "slot": "tracks", "actions": ["reset", "reset"] }]),
+        json!([{ "slot": "tracks", "actions": [] }]),
+        json!([contribution, contribution]),
+        json!([{ "slot": "unknown", "actions": ["reset"] }]),
+    ] {
+        let mut value = json.clone();
+        value["panelContributions"] = placements;
+        assert!(read(&value).is_err());
+    }
+    for (name, permission) in [
+        ("capture", "capture"),
+        ("frameGeneration", "frameGeneration"),
+        ("neuralRendering", "neuralRendering"),
+    ] {
+        let mut value = json.clone();
+        value["actions"][0]["command"]["panel"] = json!(name);
+        assert!(read(&value).unwrap_err().contains("required permission"));
+        value["permissions"] = json!([permission]);
+        assert!(read(&value).is_ok());
+    }
+}
+
+#[test]
+fn native_media_operations_only_accept_declared_formats_and_style_values() {
+    let mut manifest = subtitles();
+    for command in [
+        HostAction::CaptureScreenshotAs {
+            format: ImageFormat::Jpeg,
+        },
+        HostAction::StartRecording {
+            format: RecordingFormat::Mp4,
+        },
+        HostAction::StartRecordingEncoded {
+            format: RecordingFormat::Mp4,
+            encoding: RecordingEncoding {
+                codec: RecordingCodec::H264,
+                acceleration: RecordingAcceleration::Hardware,
+            },
+        },
+        HostAction::StopRecording {},
+        HostAction::OpenPanel {
+            panel: NativePanel::Capture,
+        },
+    ] {
+        manifest.actions[0].command = command;
+        manifest.permissions = vec![Permission::SubtitleStyle];
+        assert!(manifest.validate().is_err());
+        manifest.permissions = vec![Permission::Capture];
+        let encoded = manifest.to_json().unwrap();
+        assert_eq!(
+            PluginManifest::from_json(encoded.as_bytes()).unwrap(),
+            manifest
+        );
+    }
+    for command in [
+        json!({ "type": "captureScreenshotAs", "format": "gif" }),
+        json!({ "type": "startRecording", "format": "avi" }),
+        json!({ "type": "stopRecording", "path": "test.mkv" }),
+    ] {
+        let mut value = serde_json::to_value(&manifest).unwrap();
+        value["actions"][0]["command"] = command;
+        assert!(PluginManifest::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+    manifest.permissions = vec![Permission::SubtitleStyle];
+    manifest.actions[0].command = HostAction::SetSubtitleStyle {
+        setting: SubtitleStyleSetting::TextColor {
+            value: "#b2beef".into(),
+        },
+    };
+    assert!(manifest.validate().is_ok());
+    for setting in [
+        SubtitleStyleSetting::TextColor {
+            value: "white".into(),
+        },
+        SubtitleStyleSetting::Font { value: "\n".into() },
+        SubtitleStyleSetting::LetterSpacing { value: -10.01 },
+        SubtitleStyleSetting::Position { value: f64::NAN },
+    ] {
+        manifest.actions[0].command = HostAction::SetSubtitleStyle { setting };
+        assert!(manifest.validate().is_err());
     }
 }
 

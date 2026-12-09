@@ -1,0 +1,645 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{LazyLock, atomic::AtomicBool},
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use libmpv2::Mpv;
+use openplayer_plugin_sdk::{ImageFormat, RecordingCodec, RecordingEncoding, RecordingFormat};
+use serde::Deserialize;
+use tempfile::TempPath;
+
+use super::media_info::{MediaInfo, probe_local};
+
+mod encoder;
+
+pub(super) use encoder::recording_encoding_available;
+
+const LIVE_TRAILER_TIMEOUT: Duration = Duration::from_secs(2);
+const MINIMUM_CLIP_LENGTH: f64 = 0.05;
+// The buffer advances to the next keyframe if playback starts between keyframes.
+const CLIP_KEYFRAME_MARGIN: f64 = 2.;
+const CLIP_CACHE: [(&str, &str); 3] = [
+    ("demuxer-seekable-cache", "yes"),
+    ("demuxer-max-back-bytes", "32MiB"),
+    ("cache-secs", "30"),
+];
+static DOWNLOADS: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+    dirs::download_dir().or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+});
+
+pub(super) fn capture_directory(configured: Option<&Path>) -> Result<PathBuf> {
+    if let Some(directory) = configured {
+        ensure!(
+            directory.is_absolute(),
+            "The capture directory must be absolute"
+        );
+        return Ok(directory.to_owned());
+    }
+    DOWNLOADS
+        .as_ref()
+        .cloned()
+        .context("Could not locate the Downloads folder")
+}
+
+pub(super) fn save_screenshot(
+    mpv: &Mpv,
+    source: &str,
+    directory: &Path,
+    format: ImageFormat,
+) -> Result<PathBuf> {
+    ensure_source(mpv, source)?;
+    let file = reserve_file(directory, "OpenPlayer-", format.extension())?;
+    let path = file_path(&file)?;
+    // mpv detaches screenshot writing from its core using a copy of these options.
+    let fast_compression = match format {
+        ImageFormat::Png => Some(("screenshot-png-compression", 2)),
+        ImageFormat::Webp => Some(("screenshot-webp-compression", 1)),
+        ImageFormat::Jpeg => None,
+    };
+    let restore = fast_compression.and_then(|(name, level)| {
+        let previous = mpv.get_property::<i64>(name).ok()?;
+        (previous > level && mpv.set_property(name, level).is_ok()).then_some((name, previous))
+    });
+    let result = mpv.command("screenshot-to-file", &[path, "subtitles"]);
+    if let Some((name, previous)) = restore {
+        let _ = mpv.set_property(name, previous);
+    }
+    result?;
+    ensure_source(mpv, source)?;
+    ensure!(
+        file.metadata()?.len() > 0,
+        "Could not capture the current frame"
+    );
+    Ok(file.keep()?)
+}
+
+fn ensure_source(mpv: &Mpv, source: &str) -> Result<()> {
+    ensure!(
+        mpv.get_property::<String>("path").as_deref().ok() == Some(source),
+        "The active media changed"
+    );
+    Ok(())
+}
+
+fn reserve_file(directory: &Path, prefix: &str, extension: &str) -> Result<TempPath> {
+    fs::create_dir_all(directory).with_context(|| directory.display().to_string())?;
+    let file = tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(directory)?;
+    // mpv opens the file itself. Close the reservation's handle first on Windows.
+    Ok(file.into_temp_path())
+}
+
+fn file_path(file: &Path) -> Result<&str> {
+    file.to_str().context("The capture path is not valid UTF-8")
+}
+
+struct CacheSettings {
+    previous: Vec<(&'static str, String)>,
+}
+
+impl CacheSettings {
+    fn enable(mpv: &Mpv) -> Result<Self> {
+        let mut settings = Self {
+            previous: Vec::with_capacity(CLIP_CACHE.len()),
+        };
+        for (name, value) in CLIP_CACHE {
+            let apply = (|| {
+                let previous = mpv.get_property::<String>(name)?;
+                mpv.set_property(name, value)?;
+                settings.previous.push((name, previous));
+                Ok(())
+            })();
+            if let Err(error) = apply {
+                settings.restore(mpv);
+                return Err(error);
+            }
+        }
+        Ok(settings)
+    }
+
+    fn restore(self, mpv: &Mpv) {
+        for (name, previous) in self.previous.into_iter().rev() {
+            let _ = mpv.set_property(name, previous);
+        }
+    }
+}
+
+enum RecordingState {
+    Clip {
+        start: f64,
+        cache: CacheSettings,
+    },
+    Stream,
+    Stopped {
+        live: bool,
+        bounded: Option<TempPath>,
+    },
+    Failed,
+}
+
+pub(super) struct Recording {
+    source: String,
+    client: Mpv,
+    output: Option<TempPath>,
+    format: RecordingFormat,
+    encoding: RecordingEncoding,
+    state: RecordingState,
+}
+
+pub(super) struct SavedRecording {
+    pub path: PathBuf,
+    pub encoder: Option<&'static str>,
+    pub warning: Option<String>,
+}
+
+impl Recording {
+    #[cfg(test)]
+    pub(super) fn start(
+        mpv: &Mpv,
+        source: &str,
+        directory: &Path,
+        format: RecordingFormat,
+    ) -> Result<Self> {
+        Self::start_with_encoding(mpv, source, directory, format, RecordingEncoding::default())
+    }
+
+    pub(super) fn start_with_encoding(
+        mpv: &Mpv,
+        source: &str,
+        directory: &Path,
+        format: RecordingFormat,
+        encoding: RecordingEncoding,
+    ) -> Result<Self> {
+        ensure_source(mpv, source)?;
+        let output = reserve_file(
+            directory,
+            "OpenPlayer-recording-",
+            source_format(format, encoding).extension(),
+        )?;
+        let client = mpv.create_client(None)?;
+        let seekable = mpv
+            .get_property::<String>("seekable")
+            .is_ok_and(|value| value == "yes");
+        let state = if is_live_protocol(source) || !seekable {
+            ensure!(
+                mpv.get_property::<String>("stream-record")?.is_empty(),
+                "A stream recording is already active"
+            );
+            mpv.set_property("stream-record", file_path(&output)?)?;
+            RecordingState::Stream
+        } else {
+            let start = playback_time(mpv)?;
+            let path = file_path(&output)?;
+            let cache = CacheSettings::enable(mpv)?;
+            // Start while this demuxer is active. The open-ended dump replies only
+            // when stopped, so its command must not wait for that reply.
+            if let Err(error) =
+                mpv.command("async", &["dump-cache", &format!("{start:.6}"), "no", path])
+            {
+                cache.restore(mpv);
+                return Err(error.into());
+            }
+            RecordingState::Clip { start, cache }
+        };
+        Ok(Self {
+            source: source.to_owned(),
+            client,
+            output: Some(output),
+            format,
+            encoding,
+            state,
+        })
+    }
+
+    /// Seal the output before a seek, track switch or file replacement can affect it.
+    /// Inspecting the resulting file runs separately in `finish`.
+    pub(super) fn stop(&mut self, mpv: &Mpv) -> Result<()> {
+        let state = std::mem::replace(&mut self.state, RecordingState::Failed);
+        match state {
+            RecordingState::Clip { start, cache } => {
+                let result = self.seal_clip(mpv, start);
+                cache.restore(&self.client);
+                self.state = RecordingState::Stopped {
+                    live: false,
+                    bounded: result?,
+                };
+            }
+            RecordingState::Stream => {
+                if let Err(error) = self.client.set_property("stream-record", "") {
+                    self.state = RecordingState::Stream;
+                    return Err(error.into());
+                }
+                self.state = RecordingState::Stopped {
+                    live: true,
+                    bounded: None,
+                };
+            }
+            state => {
+                self.state = state;
+                ensure!(
+                    matches!(self.state, RecordingState::Stopped { .. }),
+                    "The recording could not be stopped"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn seal_clip(&self, mpv: &Mpv, start: f64) -> Result<Option<TempPath>> {
+        let end = ensure_source(mpv, &self.source)
+            .and_then(|()| playback_time(mpv))
+            .ok();
+        let closed = close_cache_dump(&self.client);
+        let Some(end) = end else {
+            // A replaced or closed demuxer has already closed its recording.
+            return Ok(None);
+        };
+        closed?;
+        ensure!(
+            end - start >= MINIMUM_CLIP_LENGTH,
+            "Play some media before stopping the recording"
+        );
+        // Keep the continuous file intact until we have a playable bounded export.
+        Ok(self.write_bounded_clip(mpv, start, end).ok().flatten())
+    }
+
+    fn write_bounded_clip(&self, mpv: &Mpv, start: f64, end: f64) -> Result<Option<TempPath>> {
+        if !contains_capture_range(mpv, start, end)? {
+            return Ok(None);
+        }
+        let directory = self
+            .output
+            .as_deref()
+            .and_then(Path::parent)
+            .context("The recording directory is missing")?;
+        let output = reserve_file(
+            directory,
+            "OpenPlayer-recording-",
+            source_format(self.format, self.encoding).extension(),
+        )?;
+        mpv.command(
+            "dump-cache",
+            &[
+                &format!("{start:.6}"),
+                &format!("{end:.6}"),
+                file_path(&output)?,
+            ],
+        )?;
+        Ok(Some(output))
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish(self) -> Result<PathBuf> {
+        Ok(self.finish_with_details(&AtomicBool::new(false))?.path)
+    }
+
+    pub(super) fn finish_with_details(mut self, cancelled: &AtomicBool) -> Result<SavedRecording> {
+        let (file, media) = self.take_source()?;
+        if self.encoding.codec == RecordingCodec::Original {
+            return Ok(SavedRecording {
+                path: file.keep()?,
+                encoder: None,
+                warning: None,
+            });
+        }
+        let encoded = encoder::encode(&file, &media, self.format, self.encoding, cancelled)
+            .and_then(|(output, encoder)| Ok((output.keep()?, encoder)));
+        match encoded {
+            Ok((path, encoder)) => Ok(SavedRecording {
+                path,
+                encoder: Some(encoder),
+                warning: None,
+            }),
+            Err(error) => Ok(SavedRecording {
+                path: file.keep()?,
+                encoder: None,
+                warning: Some(format!("{error:#}")),
+            }),
+        }
+    }
+
+    fn take_source(&mut self) -> Result<(TempPath, MediaInfo)> {
+        let RecordingState::Stopped { live, bounded } = &mut self.state else {
+            anyhow::bail!("Stop the recording before saving it");
+        };
+        let live = *live;
+        if let Some(bounded) = bounded.take()
+            && let Some(media) = playable(&bounded)
+        {
+            return Ok((bounded, media));
+        }
+        let file = self
+            .output
+            .take()
+            .context("The recording file is missing")?;
+        // Live muxers can finish writing their trailers after stream-record was cleared.
+        let deadline = Instant::now() + LIVE_TRAILER_TIMEOUT;
+        loop {
+            if let Some(media) = playable(&file) {
+                return Ok((file, media));
+            }
+            ensure!(
+                live && Instant::now() < deadline,
+                "Could not save a playable recording. Try a longer recording or a different container."
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        match std::mem::replace(&mut self.state, RecordingState::Failed) {
+            RecordingState::Clip { cache, .. } => {
+                let _ = close_cache_dump(&self.client);
+                cache.restore(&self.client);
+            }
+            RecordingState::Stream => {
+                let _ = self.client.set_property("stream-record", "");
+            }
+            RecordingState::Stopped { .. } | RecordingState::Failed => {}
+        }
+    }
+}
+
+fn close_cache_dump(mpv: &Mpv) -> Result<()> {
+    Ok(mpv.command("dump-cache", &["0", "0", ""])?)
+}
+
+fn source_format(format: RecordingFormat, encoding: RecordingEncoding) -> RecordingFormat {
+    // Keep the source packet formats in a Matroska spool when encoding. The
+    // selected output container need not support the original video codec.
+    if encoding.codec == RecordingCodec::Original {
+        format
+    } else {
+        RecordingFormat::Mkv
+    }
+}
+
+fn playable(path: &Path) -> Option<MediaInfo> {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.len() > 0)
+        .then_some(())?;
+    probe_local(path)
+        .ok()
+        .filter(|media| media.duration_seconds.is_none_or(|value| value > 0.))
+}
+
+fn is_live_protocol(source: &str) -> bool {
+    source.split_once("://").is_some_and(|(scheme, _)| {
+        matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "rtmp" | "rtmps" | "rtsp" | "rtsps" | "srt" | "udp"
+        )
+    })
+}
+
+fn playback_time(mpv: &Mpv) -> Result<f64> {
+    let position = mpv.get_property::<f64>("time-pos")?;
+    ensure!(position.is_finite(), "The media position is unavailable");
+    Ok(position.max(0.))
+}
+
+fn contains_capture_range(mpv: &Mpv, start: f64, end: f64) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct CacheRange {
+        start: f64,
+        end: f64,
+    }
+    #[derive(Deserialize)]
+    struct CacheState {
+        #[serde(rename = "seekable-ranges")]
+        ranges: Vec<CacheRange>,
+    }
+    // libmpv serializes node-valued properties to JSON for string clients.
+    let state: CacheState =
+        serde_json::from_str(&mpv.get_property::<String>("demuxer-cache-state")?)
+            .context("The media cache is unavailable")?;
+    Ok(state.ranges.iter().any(|range| {
+        range.start <= start + CLIP_KEYFRAME_MARGIN
+            && range.start < end
+            && range.end + CLIP_KEYFRAME_MARGIN >= end
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_RATE: u32 = 8_000;
+
+    fn write_wave(path: &Path, sample_rate: u32) -> Result<()> {
+        let length = sample_rate * 2 * 12;
+        let mut wave = b"RIFF".to_vec();
+        wave.extend_from_slice(&(length + 36).to_le_bytes());
+        wave.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wave.extend_from_slice(&sample_rate.to_le_bytes());
+        wave.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wave.extend_from_slice(b"\x02\0\x10\0data");
+        wave.extend_from_slice(&length.to_le_bytes());
+        wave.resize(wave.len() + length as usize, 0);
+        Ok(fs::write(path, wave)?)
+    }
+
+    fn headless_mpv() -> Result<Mpv> {
+        Ok(Mpv::with_initializer(|init| {
+            init.set_option("vo", "null")?;
+            init.set_option("ao", "null")?;
+            init.set_option("keep-open", true)?;
+            init.set_option("pause", true)
+        })?)
+    }
+
+    fn wait_for(mpv: &Mpv, condition: impl Fn() -> bool) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            ensure!(Instant::now() < deadline, "Timed out awaiting test media");
+            mpv.wait_event(0.02);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn captures_all_requested_image_formats_without_overwriting() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let video = directory.path().join("sample.y4m");
+        let mut frames = b"YUV4MPEG2 W16 H16 F1:1 Ip A1:1 C420jpeg\n".to_vec();
+        for _ in 0..4 {
+            frames.extend_from_slice(b"FRAME\n");
+            frames.extend([80; 384]);
+        }
+        fs::write(&video, frames)?;
+        let mpv = headless_mpv()?;
+        let source = file_path(&video)?;
+        mpv.command("loadfile", &[source])?;
+        wait_for(&mpv, || {
+            mpv.get_property::<i64>("video-out-params/w").is_ok()
+        })?;
+        let output = directory.path().join("captures");
+        mpv.set_property("screenshot-png-compression", 7_i64)?;
+        mpv.set_property("screenshot-webp-compression", 4_i64)?;
+        for (format, signature) in [
+            (ImageFormat::Png, b"\x89PNG\r\n\x1a\n".as_slice()),
+            (ImageFormat::Jpeg, b"\xff\xd8"),
+            (ImageFormat::Webp, b"RIFF"),
+        ] {
+            let first = save_screenshot(&mpv, source, &output, format)?;
+            let second = save_screenshot(&mpv, source, &output, format)?;
+            assert_ne!(first, second);
+            for path in [first, second] {
+                assert_eq!(path.extension().unwrap(), format.extension());
+                let bytes = fs::read(path)?;
+                assert!(bytes.starts_with(signature));
+                if format == ImageFormat::Webp {
+                    assert_eq!(&bytes[8..12], b"WEBP");
+                }
+            }
+        }
+        assert_eq!(mpv.get_property::<i64>("screenshot-png-compression")?, 7);
+        assert_eq!(mpv.get_property::<i64>("screenshot-webp-compression")?, 4);
+        assert!(save_screenshot(&mpv, "different.mp4", &output, ImageFormat::Png).is_err());
+        assert_eq!(fs::read_dir(output)?.count(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn seals_a_short_clip_before_loading_another_file() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("sample.wav");
+        let replacement = directory.path().join("other.wav");
+        write_wave(&source, SAMPLE_RATE)?;
+        write_wave(&replacement, SAMPLE_RATE * 2)?;
+        let mpv = headless_mpv()?;
+        mpv.set_property("speed", 4.)?;
+        let cache_before = CLIP_CACHE
+            .iter()
+            .map(|(name, _)| mpv.get_property::<String>(name))
+            .collect::<libmpv2::Result<Vec<_>>>()?;
+        mpv.command("loadfile", &[file_path(&source)?])?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok())?;
+
+        let mut capture = Recording::start(
+            &mpv,
+            file_path(&source)?,
+            directory.path(),
+            RecordingFormat::Mkv,
+        )?;
+        mpv.set_property("pause", false)?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok_and(|time| time >= 2.))?;
+        capture.stop(&mpv)?;
+        mpv.command("seek", &["8", "absolute+exact"])?;
+        mpv.command("loadfile", &[file_path(&replacement)?])?;
+        let path = capture.finish()?;
+        let clip = probe_local(&path)?;
+        let duration = clip.duration_seconds.context("Clip duration unavailable")?;
+        assert!(
+            (1.0..4.0).contains(&duration),
+            "Clip duration was {duration}"
+        );
+        assert_eq!(
+            clip.audio.and_then(|audio| audio.sample_rate_hz),
+            Some(SAMPLE_RATE)
+        );
+        for ((name, _), before) in CLIP_CACHE.iter().zip(cache_before) {
+            assert_eq!(mpv.get_property::<String>(name)?, before, "{name}");
+        }
+        assert_eq!(fs::read_dir(directory.path())?.count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn saves_the_continuous_recording_after_the_start_leaves_the_cache() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("sample.wav");
+        write_wave(&source, SAMPLE_RATE)?;
+        let mpv = headless_mpv()?;
+        mpv.set_property("speed", 4.)?;
+        mpv.command("loadfile", &[file_path(&source)?])?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok())?;
+
+        let mut recording = Recording::start(
+            &mpv,
+            file_path(&source)?,
+            directory.path(),
+            RecordingFormat::Mkv,
+        )?;
+        let spool = recording.output.as_deref().unwrap().to_path_buf();
+        let start = playback_time(&mpv)?;
+        mpv.set_property("demuxer-max-back-bytes", "0")?;
+        mpv.set_property("pause", false)?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok_and(|time| time >= 6.))?;
+        assert!(!contains_capture_range(&mpv, start, playback_time(&mpv)?)?);
+        recording.stop(&mpv)?;
+
+        let path = recording.finish()?;
+        assert_eq!(path, spool);
+        let clip = probe_local(&path)?;
+        assert!(clip.duration_seconds.is_some_and(|duration| duration >= 5.));
+        assert_eq!(fs::read_dir(directory.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn discards_a_recording_stopped_before_playback_advances() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("sample.wav");
+        write_wave(&source, SAMPLE_RATE)?;
+        let mpv = headless_mpv()?;
+        mpv.command("loadfile", &[file_path(&source)?])?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok())?;
+
+        let mut recording = Recording::start(
+            &mpv,
+            file_path(&source)?,
+            directory.path(),
+            RecordingFormat::Mkv,
+        )?;
+        assert!(recording.stop(&mpv).is_err());
+        assert!(recording.finish().is_err());
+        assert_eq!(fs::read_dir(directory.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_transcoding_keeps_the_original_recorded_streams() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("sample.wav");
+        write_wave(&source, SAMPLE_RATE)?;
+        let mpv = headless_mpv()?;
+        mpv.set_property("speed", 4.)?;
+        mpv.command("loadfile", &[file_path(&source)?])?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok())?;
+        let mut recording = Recording::start_with_encoding(
+            &mpv,
+            file_path(&source)?,
+            directory.path(),
+            RecordingFormat::Mp4,
+            RecordingEncoding {
+                codec: RecordingCodec::H264,
+                ..RecordingEncoding::default()
+            },
+        )?;
+        mpv.set_property("pause", false)?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok_and(|time| time >= 2.))?;
+        recording.stop(&mpv)?;
+
+        let saved = recording.finish_with_details(&AtomicBool::new(true))?;
+        assert!(saved.warning.is_some());
+        assert!(saved.encoder.is_none());
+        assert_eq!(saved.path.extension().unwrap(), "mkv");
+        assert_eq!(
+            probe_local(&saved.path)?
+                .audio
+                .and_then(|audio| audio.sample_rate_hz),
+            Some(SAMPLE_RATE)
+        );
+        assert_eq!(fs::read_dir(directory.path())?.count(), 2);
+        Ok(())
+    }
+}

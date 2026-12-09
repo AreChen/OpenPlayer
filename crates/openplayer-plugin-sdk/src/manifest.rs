@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::API_VERSION;
+use crate::{API_VERSION, ImageFormat, RecordingEncoding, RecordingFormat, SubtitleStyleSetting};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,10 +24,18 @@ impl LocalizedText {
     }
 
     fn valid(&self) -> bool {
+        self.valid_with_limit(256)
+    }
+
+    fn valid_with_limit(&self, limit: usize) -> bool {
         [&self.en, &self.zh_cn]
             .into_iter()
-            .all(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            .all(|s| human_text(s, limit))
     }
+}
+
+fn human_text(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -40,11 +48,49 @@ pub enum Permission {
     NeuralRendering,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum NativePanel {
+    Capture,
+    SubtitleStyle,
+    FrameGeneration,
+    NeuralRendering,
+}
+
+impl NativePanel {
+    pub const fn permission(self) -> Permission {
+        match self {
+            Self::Capture => Permission::Capture,
+            Self::SubtitleStyle => Permission::SubtitleStyle,
+            Self::FrameGeneration => Permission::FrameGeneration,
+            Self::NeuralRendering => Permission::NeuralRendering,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum HostAction {
     OpenStreamDialog,
+    OpenPanel {
+        panel: NativePanel,
+    },
     CaptureScreenshot,
+    CaptureScreenshotAs {
+        format: ImageFormat,
+    },
+    StartRecording {
+        format: RecordingFormat,
+    },
+    StartRecordingEncoded {
+        format: RecordingFormat,
+        encoding: RecordingEncoding,
+    },
+    StopRecording {},
+    SetSubtitleStyle {
+        setting: SubtitleStyleSetting,
+    },
+    ResetSubtitleStyle {},
     SetSubtitleScale {
         scale: f64,
     },
@@ -55,13 +101,40 @@ pub enum HostAction {
 }
 
 impl HostAction {
-    pub fn permission(self) -> Permission {
+    pub fn permission(&self) -> Permission {
         match self {
+            Self::OpenPanel { panel } => panel.permission(),
             Self::OpenStreamDialog => Permission::OpenStream,
-            Self::CaptureScreenshot => Permission::Capture,
-            Self::SetSubtitleScale { .. } => Permission::SubtitleStyle,
+            Self::CaptureScreenshot
+            | Self::CaptureScreenshotAs { .. }
+            | Self::StartRecording { .. }
+            | Self::StartRecordingEncoded { .. }
+            | Self::StopRecording {} => Permission::Capture,
+            Self::SetSubtitleScale { .. }
+            | Self::SetSubtitleStyle { .. }
+            | Self::ResetSubtitleStyle {} => Permission::SubtitleStyle,
             Self::OpenFrameGeneration {} => Permission::FrameGeneration,
             Self::OpenNeuralRendering {} => Permission::NeuralRendering,
+        }
+    }
+
+    /// Resolve a native settings panel, including commands from older SDK 2 manifests.
+    pub fn panel(&self) -> Option<NativePanel> {
+        match self {
+            Self::OpenPanel { panel } => Some(*panel),
+            Self::OpenFrameGeneration {} => Some(NativePanel::FrameGeneration),
+            Self::OpenNeuralRendering {} => Some(NativePanel::NeuralRendering),
+            _ => None,
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::SetSubtitleScale { scale } => {
+                SubtitleStyleSetting::Scale { value: *scale }.validate()
+            }
+            Self::SetSubtitleStyle { setting } => setting.validate(),
+            _ => Ok(()),
         }
     }
 }
@@ -140,6 +213,7 @@ pub enum PlaybackControlIcon {
     Frames,
     Sparkles,
     Subtitles,
+    Typography,
     Camera,
     Stream,
 }
@@ -157,6 +231,61 @@ pub struct PlaybackControl {
     pub default_visible: bool,
 }
 
+/// A native surface that can show a plugin's declared actions.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum PanelSlot {
+    Tracks,
+}
+
+/// An ordered group of actions surfaced in an existing player panel.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PanelContribution {
+    pub slot: PanelSlot,
+    #[serde(default)]
+    pub icon: PlaybackControlIcon,
+    pub actions: Vec<String>,
+}
+
+/// A public GitHub repository and its exact manifest filename in Releases.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRepository {
+    pub owner: String,
+    pub name: String,
+    pub manifest: String,
+}
+
+impl PluginRepository {
+    /// The canonical source link to display for a validated manifest.
+    pub fn url(&self) -> String {
+        format!("https://github.com/{}/{}", self.owner, self.name)
+    }
+
+    fn valid(&self) -> bool {
+        let owner = self.owner.as_bytes();
+        let valid_name = |text: &str, limit| {
+            !matches!(text, "" | "." | "..")
+                && text.len() <= limit
+                && text
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        };
+        owner.len() <= 39
+            && owner.first().is_some_and(u8::is_ascii_alphanumeric)
+            && owner.last().is_some_and(u8::is_ascii_alphanumeric)
+            && owner
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+            && valid_name(&self.name, 100)
+            && self
+                .manifest
+                .strip_suffix(".opplugin.json")
+                .is_some_and(|stem| valid_name(stem, 100))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginManifest {
@@ -165,11 +294,19 @@ pub struct PluginManifest {
     pub version: String,
     pub name: LocalizedText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<PluginRepository>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
     pub permissions: Vec<Permission>,
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback_control: Option<PlaybackControl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_contributions: Vec<PanelContribution>,
 }
 
 fn identifier(text: &str) -> bool {
@@ -186,6 +323,11 @@ fn identifier(text: &str) -> bool {
 }
 
 impl PluginManifest {
+    pub fn actions_for<'a>(&'a self, ids: &'a [String]) -> impl Iterator<Item = &'a Action> {
+        ids.iter()
+            .filter_map(|id| self.actions.iter().find(|action| &action.id == id))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.api_version != API_VERSION {
             return Err(format!("unsupported plugin API {}", self.api_version));
@@ -196,6 +338,29 @@ impl PluginManifest {
         semver::Version::parse(&self.version).map_err(|err| err.to_string())?;
         if !self.name.valid() || !(1..=32).contains(&self.actions.len()) {
             return Err("expected a localized plugin name and 1–32 actions".into());
+        }
+        if self
+            .author
+            .as_ref()
+            .is_some_and(|author| !human_text(author, 128))
+        {
+            return Err("invalid plugin author".into());
+        }
+        if self
+            .description
+            .as_ref()
+            .is_some_and(|description| !description.valid_with_limit(768))
+        {
+            return Err("invalid plugin description".into());
+        }
+        if self
+            .repository
+            .as_ref()
+            .is_some_and(|repository| !repository.valid())
+        {
+            return Err(
+                "expected a GitHub owner, repository and .opplugin.json release asset".into(),
+            );
         }
         let permissions: HashSet<_> = self.permissions.iter().collect();
         if permissions.len() != self.permissions.len() {
@@ -212,25 +377,17 @@ impl PluginManifest {
                     action.id
                 ));
             }
-            if let HostAction::SetSubtitleScale { scale } = action.command
-                && !(0.25..=4.0).contains(&scale)
-            {
-                return Err("subtitle scale must be between 0.25 and 4".into());
-            }
+            action.command.validate()?;
         }
         if let Some(control) = &self.playback_control {
-            if control.actions.is_empty() {
-                return Err("expected at least one playback control action".into());
+            validate_action_references("playback control", &control.actions, &ids)?;
+        }
+        let mut slots = HashSet::new();
+        for contribution in &self.panel_contributions {
+            if !slots.insert(contribution.slot) {
+                return Err("duplicate panel contribution slot".into());
             }
-            let mut selected = HashSet::new();
-            for id in &control.actions {
-                if !ids.contains(id.as_str()) {
-                    return Err(format!("unknown playback control action {id}"));
-                }
-                if !selected.insert(id.as_str()) {
-                    return Err(format!("duplicate playback control action {id}"));
-                }
-            }
+            validate_action_references("panel contribution", &contribution.actions, &ids)?;
         }
         Ok(())
     }
@@ -245,4 +402,24 @@ impl PluginManifest {
         self.validate()?;
         serde_json::to_string_pretty(self).map_err(|err| err.to_string())
     }
+}
+
+fn validate_action_references(
+    placement: &str,
+    actions: &[String],
+    declared: &HashSet<&str>,
+) -> Result<(), String> {
+    if actions.is_empty() {
+        return Err(format!("expected at least one {placement} action"));
+    }
+    let mut selected = HashSet::new();
+    for id in actions {
+        if !declared.contains(id.as_str()) {
+            return Err(format!("unknown {placement} action {id}"));
+        }
+        if !selected.insert(id.as_str()) {
+            return Err(format!("duplicate {placement} action {id}"));
+        }
+    }
+    Ok(())
 }

@@ -43,6 +43,7 @@ use windows::{
 use self::plugins::EffectChoice;
 use self::{
     media_properties::{MediaProperties, MediaPropertiesStatus},
+    plugins::ActionOrigin,
     quick_open::{QuickOpen, QuickOpenMode},
     timeline::{PlaybackClock, SAMPLE_INTERVAL, time_label},
     volume::VolumeControl,
@@ -339,6 +340,8 @@ impl PlayerView {
         let aspect_changed = self.ui.video_aspect_ratio != state.video_aspect_ratio;
         self.playback_clock.update(&state);
         self.ui = state;
+        self.reconcile_track_plugin(cx);
+        self.report_finished_recording(cx);
         self.report_smoke_playback(cx);
         if aspect_changed {
             self.fit_pending = self.ui.video_aspect_ratio.is_some();
@@ -487,8 +490,20 @@ impl PlayerView {
             }
             "togglePlugin" => {
                 if let Some(id) = value.as_str() {
-                    self.toggle_plugin(id);
+                    self.toggle_plugin(id, cx);
                 }
+            }
+            "expandPluginSettings" => {
+                if let Some(id) = value.as_str() {
+                    self.toggle_plugin_details(id, cx);
+                }
+                return;
+            }
+            "checkPluginUpdate" | "installPluginUpdate" => {
+                if let Some(id) = value.as_str() {
+                    self.request_plugin_update(id, kind == "installPluginUpdate", cx);
+                }
+                return;
             }
             "togglePluginPlaybackControl" => {
                 if let Some(id) = value.as_str() {
@@ -510,10 +525,38 @@ impl PlayerView {
                 }
                 return;
             }
-            "runPluginAction" => {
+            "runPluginAction" | "runPlaybackPluginAction" | "runTrackPluginAction" => {
                 if let (Some(plugin), Some(action)) = (value[0].as_str(), value[1].as_str()) {
-                    self.run_plugin_action(plugin.to_owned(), action.to_owned(), cx);
+                    let origin = match kind {
+                        "runPlaybackPluginAction" => ActionOrigin::Playback,
+                        "runTrackPluginAction" => ActionOrigin::Tracks,
+                        _ => ActionOrigin::Settings,
+                    };
+                    self.run_plugin_action(plugin.to_owned(), action.to_owned(), origin, cx);
                 }
+                return;
+            }
+            "captureFrame"
+            | "captureToggleRecording"
+            | "captureOpenDirectory"
+            | "captureChooseDirectory"
+            | "captureUseDownloads"
+            | "captureImageFormat"
+            | "captureRecordingFormat"
+            | "captureRecordingCodec"
+            | "captureRecordingAcceleration"
+            | "captureReveal" => {
+                self.dispatch_capture_controls(kind, value, cx);
+                return;
+            }
+            "subtitleStyle" => {
+                if let Ok(setting) = serde_json::from_value(value) {
+                    self.update_subtitle_style_control(Some(setting), cx);
+                }
+                return;
+            }
+            "resetSubtitleStyle" => {
+                self.update_subtitle_style_control(None, cx);
                 return;
             }
             #[cfg(windows)]
@@ -958,12 +1001,19 @@ impl Render for PlayerView {
             || self.ui.playlist
             || self.ui.settings.is_some()
             || self.ui.stream.is_some();
-        let modal = has_panel
+        let body_modal = has_panel
             || self.ui.context.is_some()
-            || self.picker_open
             || self.quick_open.is_some()
             || self.media_properties.is_some();
-        if modal {
+        let modal = body_modal || self.picker_open;
+        let empty_overflow = self.playback_overflow_open()
+            && !self
+                .playback_toolbar_layout(window.viewport_size().width)
+                .has_overflow;
+        if body_modal
+            || (self.picker_open && self.capture_panel_plugin().is_none())
+            || empty_overflow
+        {
             self.close_playback_control_popup();
         }
         let pinned = modal || self.has_playback_control_popup() || self.seek_preview.is_some();

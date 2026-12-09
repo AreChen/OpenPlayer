@@ -20,6 +20,9 @@ pub(super) const LAST_MEDIA_DIRECTORY: &str = "lastMediaBrowserDirectory";
 pub(super) const MEDIA_BROWSER_OPTIONS: &str = "mediaBrowserOptions";
 pub(super) const PLUGIN_ENABLEMENT: &str = "nativePluginEnablement";
 pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls";
+pub(super) const NATIVE_PLAYBACK_CONTROLS: &str = "hiddenNativePlaybackControls";
+pub(super) const CAPTURE_OPTIONS: &str = "nativeCaptureOptions";
+pub(super) const SUBTITLE_STYLE: &str = "nativeSubtitleStyle";
 pub(super) const NEURAL_RENDERING: &str = "nativeNeuralRendering";
 pub(super) const COMPUTE_GPUS: &str = "nativeComputeGpus";
 pub(super) const DEFAULT_TITLEBAR_OPACITY: f64 = 0.42;
@@ -143,6 +146,9 @@ impl Preferences {
             MEDIA_BROWSER_OPTIONS,
             PLUGIN_ENABLEMENT,
             PLUGIN_PLAYBACK_CONTROLS,
+            NATIVE_PLAYBACK_CONTROLS,
+            CAPTURE_OPTIONS,
+            SUBTITLE_STYLE,
             NEURAL_RENDERING,
             COMPUTE_GPUS,
         ] {

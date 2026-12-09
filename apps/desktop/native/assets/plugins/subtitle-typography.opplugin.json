@@ -6,6 +6,16 @@
     "en": "Subtitle Typography",
     "zhCn": "字幕排版"
   },
+  "author": "OpenPlayer contributors",
+  "description": {
+    "en": "Adjust fonts, colors, position and styling from the Tracks & Subtitles panel.",
+    "zhCn": "在轨道与字幕面板调整字体、颜色、位置和样式。"
+  },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "subtitle-typography.opplugin.json"
+  },
   "runtime": "wasm",
   "permissions": [
     "subtitleStyle"
@@ -43,14 +53,32 @@
         "type": "setSubtitleScale",
         "scale": 1.25
       }
+    },
+    {
+      "id": "open-typography",
+      "label": {
+        "en": "Open subtitle typography…",
+        "zhCn": "打开字幕排版…"
+      },
+      "command": {
+        "type": "openPanel",
+        "panel": "subtitleStyle"
+      }
     }
   ],
   "playbackControl": {
-    "icon": "subtitles",
+    "icon": "typography",
     "actions": [
-      "smaller",
-      "reset",
-      "larger"
+      "open-typography"
     ]
-  }
+  },
+  "panelContributions": [
+    {
+      "slot": "tracks",
+      "icon": "typography",
+      "actions": [
+        "open-typography"
+      ]
+    }
+  ]
 }

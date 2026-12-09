@@ -157,7 +157,7 @@ impl PlayerView {
                 self.send("closeNetworkStream", Value::Null, cx);
             } else if self.has_playback_control_popup() {
                 self.close_playback_control_popup();
-            } else if window.is_fullscreen() {
+            } else if !self.close_track_plugin(cx) && window.is_fullscreen() {
                 window.toggle_fullscreen();
             }
             self.activity(cx);

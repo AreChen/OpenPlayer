@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::player::theme::Palette;
 
-pub(super) struct AddressInput {
+pub(in crate::player::player_view) struct AddressInput {
     text: String,
     anchor: usize,
     caret: usize,
@@ -20,7 +20,7 @@ pub(super) struct AddressInput {
 }
 
 impl AddressInput {
-    pub(super) fn new(text: String, cx: &mut Context<Self>) -> Self {
+    pub(in crate::player::player_view) fn new(text: String, cx: &mut Context<Self>) -> Self {
         let caret = text.len();
         Self {
             text,
@@ -42,7 +42,7 @@ impl AddressInput {
         &self.text
     }
 
-    pub(super) fn unmarked_text(&self) -> Option<&str> {
+    pub(in crate::player::player_view) fn unmarked_text(&self) -> Option<&str> {
         self.marked.is_none().then_some(&self.text)
     }
 
@@ -321,7 +321,7 @@ pub(super) fn address_field(input: &Entity<AddressInput>, palette: Palette, cx: 
     input_field(input, None, palette, cx)
 }
 
-pub(super) fn input_field(
+pub(in crate::player::player_view) fn input_field(
     input: &Entity<AddressInput>,
     placeholder: Option<SharedString>,
     palette: Palette,

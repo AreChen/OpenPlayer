@@ -1,21 +1,22 @@
+mod capture;
 #[cfg(windows)]
 mod frame_generation;
 mod playback_controls;
+mod subtitle_style;
+mod tracks;
+mod updates;
 
 #[cfg(windows)]
 pub(super) use frame_generation::EffectChoice;
 use playback_controls::PlaybackControlPopup;
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context as _, Result, ensure};
-use gpui::{Context, Div, div, prelude::*, px};
-use libmpv2::Mpv;
-use openplayer_plugin_sdk::Permission;
+use anyhow::Result;
+use gpui::{Context, Div, FontWeight, div, prelude::*, px};
+use openplayer_plugin_sdk::{
+    ImageFormat, Permission, PluginManifest, RecordingEncoding, SubtitleStyleSetting,
+};
 use serde_json::{Value, json};
 
 use super::PlayerView;
@@ -24,17 +25,32 @@ use crate::player::video::{ComputeAdapter, VideoEffect};
 use crate::{
     player::{
         locale,
-        widgets::{command, heading, item_id, text_button},
+        theme::icon,
+        widgets::{command, heading, item_id, row, text_button, tooltip},
     },
     plugins::{HostAction, PlaybackContext, PluginRegistry},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActionOrigin {
+    Settings,
+    Playback,
+    Tracks,
+}
 
 #[derive(Default)]
 pub(super) struct PluginPanel {
     registry: Option<Arc<PluginRegistry>>,
     busy: bool,
     message: Option<String>,
+    expanded_plugin: Option<String>,
+    updates: BTreeMap<String, updates::UpdateStatus>,
     playback_control_popup: Option<PlaybackControlPopup>,
+    active_track_plugin: Option<String>,
+    track_notice: Option<String>,
+    subtitle_editor: Option<subtitle_style::StyleEditor>,
+    capture_notice: Option<(String, bool)>,
+    screenshot_pending: bool,
     #[cfg(windows)]
     frame_generation: Option<frame_generation::Panel>,
     #[cfg(windows)]
@@ -73,14 +89,27 @@ impl PlayerView {
         let panel = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_2()
                     .items_center()
+                    .pb_1()
                     .child(heading(ui.label("settings.nav.plugins"), palette))
+                    .child(command(
+                        text_button(
+                            "manage-playback-bar",
+                            ui.label("settings.toolbar.manage"),
+                            palette,
+                            false,
+                        ),
+                        "settingsSection",
+                        json!("toolbar"),
+                        true,
+                        cx,
+                    ))
                     .child(command(
                         text_button("plugins-folder", ui.label("plugins.folder"), palette, false),
                         "openPluginDirectory",
@@ -97,111 +126,243 @@ impl PlayerView {
                     )),
             )
             .when(self.plugins.busy, |el| {
-                el.child(ui.label("plugins.working"))
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(ui.label("plugins.working")),
+                )
             })
             .when_some(self.plugins.message.as_ref(), |el, message| {
-                el.child(div().text_color(palette.accent).child(message.clone()))
-            });
-        #[cfg(windows)]
-        let panel = panel
-            .when_some(self.plugins.frame_generation.as_ref(), |view, controls| {
-                view.child(self.video_effect_settings(VideoEffect::FrameGeneration, controls, cx))
-            })
-            .when_some(self.plugins.neural_rendering.as_ref(), |view, controls| {
-                view.child(self.video_effect_settings(VideoEffect::NeuralRendering, controls, cx))
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette.accent)
+                        .child(message.clone()),
+                )
             });
         let Some(registry) = &self.plugins.registry else {
             return panel;
         };
         panel
             .children(registry.plugins().map(|plugin| {
+                let expanded = self.plugins.expanded_plugin.as_deref() == Some(plugin.id.as_str());
                 let enabled = self.is_plugin_enabled(registry, &plugin.id);
-                let permissions = plugin
-                    .permissions
-                    .iter()
-                    .map(|p| {
-                        ui.label(match p {
-                            Permission::OpenStream => "plugins.openStream",
-                            Permission::Capture => "plugins.capture",
-                            Permission::SubtitleStyle => "plugins.subtitleStyle",
-                            Permission::FrameGeneration => "plugins.frameGeneration",
-                            Permission::NeuralRendering => "plugins.neuralRendering",
-                        })
-                        .to_string()
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" · ");
+                let glyph = plugin
+                    .playback_control
+                    .as_ref()
+                    .map_or("plugin", |control| {
+                        playback_controls::control_icon(control.icon)
+                    });
+                let status = ui.label(if enabled {
+                    "plugins.enabled"
+                } else {
+                    "plugins.disabled"
+                });
+                let name = plugin.name.get(chinese).to_owned();
+                let identity = plugin.author.as_ref().map_or_else(
+                    || format!("v{}", plugin.version),
+                    |author| format!("{} · v{}", author, plugin.version),
+                );
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .p_3()
                     .rounded(px(10.))
                     .bg(palette.control)
                     .border_1()
                     .border_color(palette.line)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(heading(plugin.name.get(chinese).to_owned(), palette))
-                            .child(command(
-                                text_button(
-                                    item_id("plugin-enabled", &plugin.id),
-                                    ui.label(if enabled {
-                                        "plugins.enabled"
+                    .child(command(
+                        tooltip(
+                            row(item_id("plugin-details", &plugin.id), palette, expanded)
+                                .min_h(px(38.))
+                                .child(icon(
+                                    if expanded {
+                                        "chevronDown"
                                     } else {
-                                        "plugins.disabled"
-                                    }),
-                                    palette,
-                                    enabled,
-                                ),
-                                "togglePlugin",
-                                json!(plugin.id),
-                                !self.plugins.busy,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child(format!(
-                                "{} · v{} · {}",
-                                plugin.id, plugin.version, permissions
-                            )),
-                    )
-                    .when(enabled, |card| {
-                        card.child(div().flex().flex_wrap().gap_2().children(
-                            plugin.actions.iter().map(|action| {
-                                command(
-                                    text_button(
-                                        item_id(&plugin.id, &action.id),
-                                        action.label.get(chinese).to_owned(),
-                                        palette,
-                                        false,
-                                    ),
-                                    "runPluginAction",
-                                    json!([plugin.id, action.id]),
-                                    !self.plugins.busy,
-                                    cx,
+                                        "chevronRight"
+                                    },
+                                    palette.muted,
+                                    12.,
+                                ))
+                                .child(icon(glyph, palette.accent, 16.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name.clone()),
                                 )
-                            }),
-                        ))
-                        .when_some(
-                            self.playback_control_visibility_button(plugin, cx),
-                            |card, button| card.child(div().child(button)),
-                        )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .max_w(px(170.))
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(palette.muted)
+                                        .child(identity),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(if enabled {
+                                            palette.accent
+                                        } else {
+                                            palette.muted
+                                        })
+                                        .child(status),
+                                ),
+                            name,
+                            palette,
+                        ),
+                        "expandPluginSettings",
+                        json!(plugin.id),
+                        true,
+                        cx,
+                    ))
+                    .when(expanded, |card| {
+                        card.child(self.plugin_details(plugin, enabled, chinese, cx))
                     })
             }))
-            .children(
-                registry
-                    .diagnostics()
-                    .iter()
-                    .map(|message| div().child(message.clone())),
+            .children(registry.diagnostics().iter().map(|message| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.danger)
+                    .child(message.clone())
+            }))
+    }
+
+    fn plugin_details(
+        &self,
+        plugin: &PluginManifest,
+        enabled: bool,
+        chinese: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = self.palette;
+        let ui = &self.ui;
+        let permissions = plugin
+            .permissions
+            .iter()
+            .map(|permission| {
+                ui.label(match permission {
+                    Permission::OpenStream => "plugins.openStream",
+                    Permission::Capture => "plugins.capture",
+                    Permission::SubtitleStyle => "plugins.subtitleStyle",
+                    Permission::FrameGeneration => "plugins.frameGeneration",
+                    Permission::NeuralRendering => "plugins.neuralRendering",
+                })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let details = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .border_t_1()
+            .border_color(palette.line)
+            .p_3()
+            .when_some(plugin.description.as_ref(), |el, description| {
+                el.child(
+                    div()
+                        .text_size(px(13.))
+                        .child(description.get(chinese).to_owned()),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child(plugin.id.clone())
+                    .when(!permissions.is_empty(), |el| el.child(permissions)),
             )
+            .children(self.plugin_repository_controls(plugin, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(command(
+                        text_button(
+                            item_id("plugin-enabled", &plugin.id),
+                            ui.label(if enabled {
+                                "plugins.disable"
+                            } else {
+                                "plugins.enable"
+                            }),
+                            palette,
+                            false,
+                        ),
+                        "togglePlugin",
+                        json!(plugin.id),
+                        !self.plugins.busy,
+                        cx,
+                    ))
+                    .when(enabled, |el| {
+                        el.children(
+                            plugin
+                                .actions
+                                .iter()
+                                .filter(|action| {
+                                    playback_controls::action_supported(&action.command)
+                                })
+                                .map(|action| {
+                                    command(
+                                        text_button(
+                                            item_id(&plugin.id, &action.id),
+                                            action.label.get(chinese).to_owned(),
+                                            palette,
+                                            false,
+                                        ),
+                                        "runPluginAction",
+                                        json!([plugin.id, action.id]),
+                                        !self.plugins.busy,
+                                        cx,
+                                    )
+                                }),
+                        )
+                    }),
+            );
+        #[cfg(windows)]
+        let details = details.children(
+            [VideoEffect::FrameGeneration, VideoEffect::NeuralRendering]
+                .into_iter()
+                .filter_map(|effect| {
+                    self.plugins
+                        .video_effect_panel(effect)
+                        .filter(|panel| panel.plugin == plugin.id)
+                        .map(|panel| (effect, panel))
+                })
+                .map(|(effect, panel)| {
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(palette.line)
+                        .child(self.video_effect_fields(effect, panel, cx))
+                }),
+        );
+        details
+    }
+
+    pub(super) fn toggle_plugin_details(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.plugins.expanded_plugin.as_deref() == Some(id) {
+            self.plugins.expanded_plugin = None;
+        } else if self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.plugin(id))
+            .is_some()
+        {
+            self.plugins.expanded_plugin = Some(id.to_owned());
+        }
+        cx.notify();
     }
 
     pub(super) fn load_plugins(&mut self, cx: &mut Context<Self>) {
@@ -210,6 +371,7 @@ impl PlayerView {
         }
         self.plugins.busy = true;
         self.plugins.message = None;
+        self.plugins.updates.clear();
         let directory = self.controller.plugin_directory();
         let task = cx
             .background_executor()
@@ -217,13 +379,8 @@ impl PlayerView {
         cx.spawn(async move |view, cx| {
             let registry = task.await;
             let _ = view.update(cx, |view, cx| {
-                #[cfg(windows)]
-                view.plugins.retain_video_effects(|panel| {
-                    registry.approval_key(&panel.plugin) == Some(&panel.approval)
-                });
-                view.plugins.registry = Some(Arc::new(registry));
                 view.plugins.busy = false;
-                view.reconcile_playback_control_popup();
+                view.replace_plugin_registry(registry, cx);
                 cx.notify();
             });
         })
@@ -231,7 +388,39 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn toggle_plugin(&mut self, id: &str) {
+    fn replace_plugin_registry(&mut self, registry: PluginRegistry, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.plugins.retain_video_effects(|panel| {
+            registry.approval_key(&panel.plugin) == Some(&panel.approval)
+        });
+        if let Some(id) = self.controller.recording_plugin()
+            && self
+                .plugins
+                .registry
+                .as_ref()
+                .and_then(|old| old.approval_key(id))
+                != registry.approval_key(id)
+        {
+            self.controller.stop_capture_recording();
+        }
+        if self
+            .plugins
+            .expanded_plugin
+            .as_ref()
+            .is_some_and(|id| registry.plugin(id).is_none())
+        {
+            self.plugins.expanded_plugin = None;
+        }
+        self.plugins
+            .updates
+            .retain(|_, status| !matches!(status, updates::UpdateStatus::Checking));
+        self.plugins.registry = Some(Arc::new(registry));
+        self.reconcile_playback_control_popup();
+        self.reconcile_track_plugin(cx);
+        self.schedule_samples(cx);
+    }
+
+    pub(super) fn toggle_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(registry) = &self.plugins.registry else {
             return;
         };
@@ -243,12 +432,16 @@ impl PlayerView {
         }
         let enabled = self.is_plugin_enabled(registry, id);
         self.controller.set_plugin_enabled(key, !enabled);
+        if enabled && self.controller.recording_plugin() == Some(id) {
+            self.controller.stop_capture_recording();
+        }
         #[cfg(windows)]
         if enabled {
             self.plugins
                 .retain_video_effects(|panel| panel.plugin != id);
         }
         self.reconcile_playback_control_popup();
+        self.reconcile_track_plugin(cx);
         self.plugins.message = None;
     }
 
@@ -262,6 +455,7 @@ impl PlayerView {
         &mut self,
         plugin: String,
         action: String,
+        origin: ActionOrigin,
         cx: &mut Context<Self>,
     ) {
         let Some(registry) = self.plugins.registry.clone() else {
@@ -279,10 +473,13 @@ impl PlayerView {
             duration_ms: (self.ui.duration * 1000.) as u64,
             subtitle_scale: media
                 .and_then(|(mpv, _)| mpv.get_property::<f64>("sub-scale").ok())
-                .unwrap_or(1.),
+                .unwrap_or(self.controller.subtitle_style().scale),
         };
         self.plugins.busy = true;
         self.plugins.message = None;
+        if origin == ActionOrigin::Tracks {
+            self.plugins.track_notice = None;
+        }
         let invoked_plugin = plugin.clone();
         let task = cx
             .background_executor()
@@ -292,10 +489,15 @@ impl PlayerView {
             let _ = view.update(cx, |view, cx| {
                 view.plugins.busy = false;
                 let result = effect.map_err(anyhow::Error::msg).and_then(|effect| {
-                    view.apply_plugin_action(effect, &invoked_plugin, source.as_deref(), cx)
+                    view.apply_plugin_action(effect, &invoked_plugin, origin, source.as_deref(), cx)
                 });
                 if let Err(error) = result {
-                    view.plugins.message = Some(format!("{error:#}"));
+                    let message = format!("{error:#}");
+                    if origin == ActionOrigin::Tracks {
+                        view.plugins.track_notice = Some(message);
+                    } else {
+                        view.plugins.message = Some(message);
+                    }
                 }
                 cx.notify();
             });
@@ -307,145 +509,72 @@ impl PlayerView {
     fn apply_plugin_action(
         &mut self,
         effect: HostAction,
-        _plugin: &str,
+        plugin: &str,
+        origin: ActionOrigin,
         source: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        if matches!(effect, HostAction::OpenStreamDialog) {
-            self.send("closeSettings", Value::Null, cx);
-            self.send("openNetworkStream", Value::Null, cx);
-            return Ok(());
+        if let Some(panel) = effect.panel() {
+            return self.open_native_plugin_panel(plugin, panel, origin, cx);
         }
-        if matches!(
-            effect,
-            HostAction::OpenFrameGeneration {} | HostAction::OpenNeuralRendering {}
-        ) {
-            #[cfg(windows)]
-            {
-                let effect = match effect {
-                    HostAction::OpenFrameGeneration {} => VideoEffect::FrameGeneration,
-                    _ => VideoEffect::NeuralRendering,
-                };
-                return self.open_video_effect(effect, _plugin, cx);
-            }
-            #[cfg(not(windows))]
-            anyhow::bail!("{}", self.ui.label("plugins.enhancementWindows"));
-        }
-        let (mpv, active) = self
-            .controller
-            .plugin_media()
-            .context(self.ui.label("plugins.needsMedia").to_string())?;
-        ensure!(
-            source == Some(active),
-            "{}",
-            self.ui.label("plugins.mediaChanged")
-        );
         match effect {
+            HostAction::OpenStreamDialog => {
+                self.send("closeSettings", Value::Null, cx);
+                self.send("openNetworkStream", Value::Null, cx);
+            }
             HostAction::SetSubtitleScale { scale } => {
-                mpv.set_property("sub-scale", scale)?;
+                self.controller
+                    .set_subtitle_style(SubtitleStyleSetting::Scale { value: scale })?;
                 self.plugins.message = Some(
                     self.ui
                         .label("plugins.scaleSet")
                         .replace("{scale}", &format!("{:.0}%", scale * 100.)),
                 );
+                self.schedule_samples(cx);
+            }
+            HostAction::SetSubtitleStyle { setting } => {
+                let refresh_editor = matches!(
+                    setting,
+                    SubtitleStyleSetting::Font { .. } | SubtitleStyleSetting::TextColor { .. },
+                );
+                self.controller.set_subtitle_style(setting)?;
+                if refresh_editor {
+                    self.refresh_plugin_subtitle_editor(cx);
+                }
+                self.schedule_samples(cx);
+            }
+            HostAction::ResetSubtitleStyle {} => {
+                self.controller.reset_subtitle_style()?;
+                self.refresh_plugin_subtitle_editor(cx);
+                self.schedule_samples(cx);
             }
             HostAction::CaptureScreenshot => {
-                ensure!(
-                    !self.ui.audio_only,
-                    "{}",
-                    self.ui.label("plugins.needsVideo")
-                );
-                let source = mpv.get_property::<String>("path")?;
-                self.plugins.busy = true;
-                let task = cx.background_executor().spawn(async move {
-                    let pictures = dirs::picture_dir()
-                        .or_else(|| dirs::home_dir().map(|path| path.join("Pictures")))
-                        .context("Unable to locate the Pictures directory")?;
-                    save_screenshot(&mpv, &source, &pictures.join("OpenPlayer"))
-                });
-                cx.spawn(async move |view, cx| {
-                    let result = task.await;
-                    let _ = view.update(cx, |view, cx| {
-                        view.plugins.busy = false;
-                        view.plugins.message = Some(match result {
-                            Ok(path) => view
-                                .ui
-                                .label("plugins.saved")
-                                .replace("{path}", &path.display().to_string()),
-                            Err(error) => format!("{error:#}"),
-                        });
-                        cx.notify();
-                    });
-                })
-                .detach();
+                self.capture_screenshot(source, ImageFormat::Png, cx)?
             }
-            HostAction::OpenStreamDialog
+            HostAction::CaptureScreenshotAs { format } => {
+                self.capture_screenshot(source, format, cx)?
+            }
+            HostAction::StartRecording { format } => {
+                self.start_recording(plugin, source, format, RecordingEncoding::default(), cx)?
+            }
+            HostAction::StartRecordingEncoded { format, encoding } => {
+                self.start_recording(plugin, source, format, encoding, cx)?
+            }
+            HostAction::StopRecording {} => {
+                self.controller.stop_capture_recording();
+                self.schedule_samples(cx);
+            }
+            HostAction::OpenPanel { .. }
             | HostAction::OpenFrameGeneration {}
             | HostAction::OpenNeuralRendering {} => unreachable!(),
         }
         Ok(())
     }
-}
 
-fn save_screenshot(mpv: &Mpv, source: &str, directory: &Path) -> Result<PathBuf> {
-    fs::create_dir_all(directory).with_context(|| directory.display().to_string())?;
-    let file = tempfile::Builder::new()
-        .prefix("OpenPlayer-")
-        .suffix(".png")
-        .tempfile_in(directory)?
-        .into_temp_path();
-    ensure!(
-        mpv.get_property::<String>("path")? == source,
-        "The active media changed"
-    );
-    mpv.command(
-        "screenshot-to-file",
-        &[
-            file.to_str().context("Invalid screenshot path")?,
-            "subtitles",
-        ],
-    )?;
-    ensure!(
-        mpv.get_property::<String>("path")? == source && file.metadata()?.len() > 0,
-        "Could not capture the current frame"
-    );
-    Ok(file.keep()?)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::{Duration, Instant};
-
-    use super::*;
-
-    #[test]
-    fn captures_pngs_without_overwriting_or_saving_a_different_video() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let video = directory.path().join("sample.y4m");
-        let mut frames = b"YUV4MPEG2 W2 H2 F1:1 Ip A1:1 C420jpeg\n".to_vec();
-        frames.extend(b"FRAME\n\x50\x50\x50\x50\x80\x80".repeat(4));
-        fs::write(&video, frames)?;
-        let mpv = Mpv::with_initializer(|init| {
-            init.set_option("vo", "null")?;
-            init.set_option("ao", "null")?;
-            init.set_option("pause", true)
-        })?;
-        let source = video.to_str().unwrap();
-        mpv.command("loadfile", &[source])?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while mpv.get_property::<i64>("video-out-params/w").is_err() {
-            ensure!(Instant::now() < deadline, "video did not load");
-            mpv.wait_event(0.02);
+    fn refresh_plugin_subtitle_editor(&mut self, cx: &mut Context<Self>) {
+        if self.plugins.subtitle_editor.is_some() {
+            self.close_subtitle_style_editor(cx);
+            self.open_subtitle_style_editor(cx);
         }
-        let output = directory.path().join("captures");
-        let first = save_screenshot(&mpv, source, &output)?;
-        let second = save_screenshot(&mpv, source, &output)?;
-        assert_ne!(first, second);
-        for path in [first, second] {
-            assert!(fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
-        }
-        assert!(save_screenshot(&mpv, "another video", &output).is_err());
-        assert_eq!(fs::read_dir(&output)?.count(), 2);
-        Ok(())
     }
 }

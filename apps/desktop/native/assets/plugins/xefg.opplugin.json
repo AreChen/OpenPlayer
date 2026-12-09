@@ -6,6 +6,16 @@
     "en": "XeFG",
     "zhCn": "XeFG 插帧"
   },
+  "author": "OpenPlayer contributors",
+  "description": {
+    "en": "Adjust CUDA XeMFG frame generation and its multiplier on Windows x64.",
+    "zhCn": "在 Windows x64 上调节 CUDA XeMFG 插帧和倍数。"
+  },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "xefg.opplugin.json"
+  },
   "permissions": [
     "frameGeneration"
   ],
@@ -17,7 +27,8 @@
         "zhCn": "打开 XeFG 设置…"
       },
       "command": {
-        "type": "openFrameGeneration"
+        "type": "openPanel",
+        "panel": "frameGeneration"
       }
     }
   ],

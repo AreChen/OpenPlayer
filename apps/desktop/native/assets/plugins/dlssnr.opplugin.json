@@ -6,6 +6,16 @@
     "en": "DLSS NR",
     "zhCn": "DLSS NR"
   },
+  "author": "OpenPlayer contributors",
+  "description": {
+    "en": "Adjust DLSS Neural Rendering and compare its output with the source frame.",
+    "zhCn": "调节 DLSS 神经渲染，并对比增强画面与原始帧。"
+  },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "dlssnr.opplugin.json"
+  },
   "permissions": [
     "neuralRendering"
   ],
@@ -17,7 +27,8 @@
         "zhCn": "打开 DLSS NR 设置…"
       },
       "command": {
-        "type": "openNeuralRendering"
+        "type": "openPanel",
+        "panel": "neuralRendering"
       }
     }
   ],

@@ -2,7 +2,8 @@
 mod explorer;
 
 use gpui::{
-    Context, Div, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgba,
+    Context, Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, Window, div,
+    prelude::*, px, rgba,
 };
 use serde_json::{Value, json};
 
@@ -12,6 +13,7 @@ pub(super) use explorer::ExplorerPreview;
 use super::{
     player_view::{EditTarget, PlayerView},
     theme::{Palette, icon, logo, parse},
+    toolbar::NativePlaybackControl,
     widgets::{command, heading, icon_button, item_id, row, slider, text_button, tooltip},
     window_layout::COMPACT_WIDTH,
 };
@@ -28,6 +30,7 @@ impl PlayerView {
         let nav = [
             ("appearance", "palette"),
             ("playback", "play"),
+            ("toolbar", "mediaTracks"),
             ("shortcuts", "settings"),
             ("plugins", "plugin"),
             ("about", "info"),
@@ -36,6 +39,7 @@ impl PlayerView {
         let compact = size.width < COMPACT_WIDTH;
         let content = match section {
             "playback" => self.playback_settings(cx),
+            "toolbar" => self.toolbar_settings(cx),
             "shortcuts" => self.shortcut_settings(cx),
             "plugins" => self.plugin_settings(cx),
             "about" => self.about(cx),
@@ -124,8 +128,10 @@ impl PlayerView {
                             .min_h_0()
                             .child(
                                 div()
+                                    .id("settings-navigation")
                                     .w(px(if compact { 108. } else { 158. }))
                                     .flex_none()
+                                    .overflow_y_scroll()
                                     .p_3()
                                     .flex()
                                     .flex_col()
@@ -150,6 +156,74 @@ impl PlayerView {
                             )
                             .child(content),
                     ),
+            )
+    }
+
+    fn toolbar_settings(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        let plugins = self.plugin_playback_preference_buttons(cx);
+        let empty = plugins.is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(heading(self.ui.label("settings.nav.toolbar"), palette))
+                    .child(self.setting_button(
+                        "reset-playback-bar",
+                        "common.reset",
+                        "resetPlaybackBar",
+                        Value::Null,
+                        true,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(palette.muted)
+                    .child(self.ui.label("settings.toolbar.description")),
+            )
+            .child(
+                card(palette)
+                    .child(heading(self.ui.label("settings.toolbar.native"), palette))
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        NativePlaybackControl::ALL.into_iter().map(|control| {
+                            command(
+                                toolbar_choice_button(
+                                    item_id("native-toolbar-choice", control.action()),
+                                    self.ui.label(control.label()),
+                                    control.glyph(),
+                                    self.native_playback_control_visible(control),
+                                    palette,
+                                ),
+                                "toggleNativePlaybackControl",
+                                json!(control.action()),
+                                true,
+                                cx,
+                            )
+                        }),
+                    )),
+            )
+            .child(
+                card(palette)
+                    .child(heading(self.ui.label("settings.toolbar.plugins"), palette))
+                    .when(empty, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(palette.muted)
+                                .child(self.ui.label("settings.toolbar.emptyPlugins")),
+                        )
+                    })
+                    .when(!empty, |el| {
+                        el.child(div().flex().flex_wrap().gap_2().children(plugins))
+                    }),
             )
     }
 
@@ -656,6 +730,41 @@ impl PlayerView {
             cx,
         )
     }
+}
+
+pub(super) fn toolbar_choice_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    glyph: &'static str,
+    visible: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    row(id, palette, visible)
+        .text_size(px(13.))
+        .px_2()
+        .border_1()
+        .border_color(if visible {
+            palette.accent_border
+        } else {
+            palette.line
+        })
+        .max_w_full()
+        .child(icon(
+            glyph,
+            if visible {
+                palette.accent
+            } else {
+                palette.muted
+            },
+            15.,
+        ))
+        .child(div().min_w_0().truncate().child(label.into()))
+        .child(
+            div()
+                .size(px(13.))
+                .flex_none()
+                .when(visible, |el| el.child(icon("check", palette.accent, 13.))),
+        )
 }
 
 fn card(palette: Palette) -> Div {

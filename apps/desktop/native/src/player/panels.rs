@@ -47,15 +47,9 @@ impl PlayerView {
         let viewport = window.viewport_size();
         let height = px((menu.items.len() as f32 * 30. + 18.).min(520.))
             .min((viewport.height - px(16.)).max(px(20.)));
-        let (x, y) = match menu.position {
-            MenuPosition::Pointer { x, y } => (px(x), px(y)),
-            MenuPosition::PlaybackControls => (
-                viewport.width - px(260.),
-                viewport.height - height - panel_bottom(viewport.width, 106.),
-            ),
-        };
-        let x = x.max(px(8.)).min(viewport.width - px(258.));
-        let y = y.max(px(8.)).min(viewport.height - height - px(8.));
+        let MenuPosition::Pointer { x, y } = menu.position;
+        let x = px(x).max(px(8.)).min(viewport.width - px(258.));
+        let y = px(y).max(px(8.)).min(viewport.height - height - px(8.));
         div()
             .absolute()
             .left(x)
@@ -385,6 +379,7 @@ impl PlayerView {
             .flex()
             .flex_col()
             .gap_2()
+            .children(self.track_plugin_controls(cx))
             .child(heading(ui.label("media.videoLayout"), palette))
             .child(div().flex().gap_2().children(layouts.iter().map(
                 |(label, description, fill)| {

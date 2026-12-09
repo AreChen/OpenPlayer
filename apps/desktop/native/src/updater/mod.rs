@@ -276,7 +276,7 @@ pub(crate) fn download(update: &Update, staging_directory: &Path) -> Result<Down
     })
 }
 
-fn parse_checksum(bytes: &[u8], name: &str) -> Result<[u8; 32]> {
+pub(crate) fn parse_checksum(bytes: &[u8], name: &str) -> Result<[u8; 32]> {
     let line = std::str::from_utf8(bytes).context("invalid update checksum text")?;
     let mut fields = line.trim_end_matches(['\r', '\n']).split_ascii_whitespace();
     let digest = fields.next().context("missing update checksum")?;
@@ -331,7 +331,7 @@ fn require_ok(response: &reqwest::blocking::Response) -> Result<()> {
     Ok(())
 }
 
-fn small_body(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn small_body(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>> {
     require_ok(&response)?;
     let mut body = Vec::new();
     response
@@ -340,6 +340,10 @@ fn small_body(response: reqwest::blocking::Response, limit: usize) -> Result<Vec
         .context("read update server response")?;
     ensure!(body.len() <= limit, "update server response is too large");
     Ok(body)
+}
+
+pub(crate) fn github_release_client() -> Result<Client> {
+    Source::GitHub.client()
 }
 
 #[derive(Clone, Debug)]

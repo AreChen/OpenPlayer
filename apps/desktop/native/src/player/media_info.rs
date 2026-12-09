@@ -1,7 +1,9 @@
+#[cfg(windows)]
+use std::path::{Component, Prefix};
 use std::{
     ffi::{CStr, CString},
     fs,
-    path::{Component, Path, Prefix},
+    path::Path,
     ptr,
     time::{Duration, Instant},
 };
@@ -303,6 +305,7 @@ fn check_mpv(status: i32) -> Result<()> {
     Err(anyhow!("{message}"))
 }
 
+#[cfg(windows)]
 fn is_filesystem_path(path: &Path) -> bool {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return false;
@@ -320,4 +323,9 @@ fn is_filesystem_path(path: &Path) -> bool {
         }
         _ => false,
     }
+}
+
+#[cfg(unix)]
+fn is_filesystem_path(path: &Path) -> bool {
+    path.is_absolute()
 }

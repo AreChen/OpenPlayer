@@ -35,6 +35,83 @@ fn plugin_playback_control_preferences_survive_restart_independently() -> Result
     Ok(())
 }
 
+#[test]
+fn playback_bar_reset_restores_native_and_plugin_defaults_across_restarts() -> Result<()> {
+    use crate::player::toolbar::NativePlaybackControl;
+
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    let control = NativePlaybackControl::Tracks;
+    let plugin = "dev.openplayer.capture.tools";
+    assert!(controller.native_playback_control_visible(control));
+
+    controller.action("toggleNativePlaybackControl", json!(control.action()))?;
+    controller.set_plugin_playback_control_visible(plugin, false);
+    controller.set_plugin_enabled(plugin, false);
+    drop(controller);
+
+    let mut restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert!(!restored.native_playback_control_visible(control));
+    assert!(!restored.plugin_playback_control_visible(plugin, true));
+    restored.action("resetPlaybackBar", Value::Null)?;
+    drop(restored);
+
+    let restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert!(restored.native_playback_control_visible(control));
+    assert!(restored.plugin_playback_control_visible(plugin, true));
+    assert!(!restored.plugin_enabled(plugin, true));
+    Ok(())
+}
+
+#[test]
+fn native_capture_and_typography_preferences_survive_restart() -> Result<()> {
+    use openplayer_plugin_sdk::{
+        ImageFormat, RecordingAcceleration, RecordingCodec, RecordingEncoding, RecordingFormat,
+        SubtitleStyleSetting,
+    };
+
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    let directory = profile.path().join("captures");
+    let mut options = controller.capture_options().clone();
+    assert_eq!(options.image_format, ImageFormat::Png);
+    assert_eq!(options.recording_format, RecordingFormat::Mkv);
+    assert_eq!(options.encoding, RecordingEncoding::default());
+    assert!(options.directory.is_none());
+    options.image_format = ImageFormat::Webp;
+    options.recording_format = RecordingFormat::Mp4;
+    options.encoding = RecordingEncoding {
+        codec: RecordingCodec::Hevc,
+        acceleration: RecordingAcceleration::Hardware,
+    };
+    options.directory = Some(directory.clone());
+    options.reveal = true;
+    controller.set_capture_options(options)?;
+    controller.set_subtitle_style(SubtitleStyleSetting::FontSize { value: 56. })?;
+    controller.set_subtitle_style(SubtitleStyleSetting::AssOverride { value: true })?;
+    drop(controller);
+
+    let mut controller = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    let restored = controller.capture_options();
+    assert_eq!(restored.output_directory()?, directory);
+    assert_eq!(restored.image_format, ImageFormat::Webp);
+    assert_eq!(restored.recording_format, RecordingFormat::Mp4);
+    assert_eq!(restored.encoding.codec, RecordingCodec::Hevc);
+    assert_eq!(
+        restored.encoding.acceleration,
+        RecordingAcceleration::Hardware
+    );
+    assert!(restored.reveal);
+    assert_eq!(controller.subtitle_style().font_size, 56.);
+    assert!(controller.subtitle_style().ass_override);
+    controller.reset_subtitle_style()?;
+    drop(controller);
+
+    let controller = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert_eq!(controller.subtitle_style(), &SubtitleStyle::default());
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn each_effect_restores_its_own_physical_gpu() -> Result<()> {

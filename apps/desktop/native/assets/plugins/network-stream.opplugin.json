@@ -6,6 +6,16 @@
     "en": "Network Stream",
     "zhCn": "网络流"
   },
+  "author": "OpenPlayer contributors",
+  "description": {
+    "en": "Open and play media from a network URL.",
+    "zhCn": "打开网络地址并播放媒体。"
+  },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "network-stream.opplugin.json"
+  },
   "permissions": [
     "openStream"
   ],

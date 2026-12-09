@@ -1,4 +1,4 @@
-mod address;
+pub(super) mod address;
 mod listing;
 mod locations;
 mod motion;

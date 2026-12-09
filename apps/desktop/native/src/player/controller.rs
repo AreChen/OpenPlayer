@@ -1,3 +1,4 @@
+mod capture;
 mod media;
 mod preferences;
 #[cfg(test)]
@@ -14,6 +15,7 @@ use std::{
 use anyhow::{Context, Result};
 use libmpv2::{Mpv, events::Event};
 use libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF;
+use openplayer_plugin_sdk::SubtitleStyleSetting;
 use serde_json::Value;
 
 use crate::{
@@ -30,6 +32,7 @@ use self::preferences::{Preferences, storage_directory};
 use super::video::{ComputeGpuId, ComputeGpuPreferences, NeuralRenderingParameters, VideoEffect};
 use super::{
     browser_options::BrowserOptions,
+    subtitle_style::{SubtitleStyle, apply_setting},
     ui_state::{HistoryEntry, NamedItem, Track, UiState},
 };
 
@@ -87,6 +90,10 @@ pub(super) struct Controller {
     preferences: Preferences,
     plugin_enablement: BTreeMap<String, bool>,
     plugin_playback_controls: BTreeMap<String, bool>,
+    hidden_native_playback_controls:
+        std::collections::BTreeSet<super::toolbar::NativePlaybackControl>,
+    capture: capture::Capture,
+    subtitle_style: SubtitleStyle,
     #[cfg(windows)]
     neural_rendering: NeuralRenderingParameters,
     #[cfg(windows)]
@@ -125,6 +132,9 @@ impl Controller {
             preferences,
             plugin_enablement: BTreeMap::new(),
             plugin_playback_controls: BTreeMap::new(),
+            hidden_native_playback_controls: Default::default(),
+            capture: capture::Capture::default(),
+            subtitle_style: SubtitleStyle::default(),
             #[cfg(windows)]
             neural_rendering: NeuralRenderingParameters::default(),
             #[cfg(windows)]
@@ -164,6 +174,9 @@ impl Controller {
         mpv.set_property("speed", self.playback.playback_speed)?;
         mpv.set_property("hwdec", self.hardware_decode())?;
         mpv.set_property("mute", self.ui.muted)?;
+        if self.subtitle_style != SubtitleStyle::default() {
+            self.subtitle_style.apply(&mpv)?;
+        }
         self.apply_video_layout(&mpv)?;
         self.load_file(&mpv, media, resume)?;
         self.mpv = Some(mpv);
@@ -208,6 +221,7 @@ impl Controller {
             || self.ui.playing
             || self.pending_seek.is_some()
             || self.settings_due.is_some()
+            || self.capture.finalizing()
     }
 
     pub(super) fn has_queue(&self) -> bool {
@@ -247,6 +261,43 @@ impl Controller {
             ),
         );
         self.schedule_settings();
+    }
+
+    pub(super) fn subtitle_style(&self) -> &SubtitleStyle {
+        &self.subtitle_style
+    }
+
+    pub(super) fn set_subtitle_style(&mut self, setting: SubtitleStyleSetting) -> Result<()> {
+        let mut style = self.subtitle_style.clone();
+        style.set(setting.clone())?;
+        if style != self.subtitle_style
+            && let Some(mpv) = &self.mpv
+        {
+            apply_setting(mpv, &setting)?;
+        }
+        self.persist_subtitle_style(style)
+    }
+
+    pub(super) fn reset_subtitle_style(&mut self) -> Result<()> {
+        let style = SubtitleStyle::default();
+        if style != self.subtitle_style
+            && let Some(mpv) = &self.mpv
+        {
+            style.apply(mpv)?;
+        }
+        self.persist_subtitle_style(style)
+    }
+
+    fn persist_subtitle_style(&mut self, style: SubtitleStyle) -> Result<()> {
+        if style != self.subtitle_style {
+            self.preferences.set(
+                preferences::SUBTITLE_STYLE,
+                Some(serde_json::to_string(&style)?),
+            );
+            self.subtitle_style = style;
+            self.schedule_settings();
+        }
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -481,8 +532,10 @@ impl Controller {
                 Some(Ok(Event::EndFile(reason)))
                     if reason == mpv_end_file_reason_MPV_END_FILE_REASON_EOF =>
                 {
+                    self.stop_capture_recording();
                     ended = true;
                 }
+                Some(Ok(Event::EndFile(_))) => self.stop_capture_recording(),
                 Some(Err(error)) if self.ui.loading => {
                     let path = mpv.get_property::<String>("path").ok();
                     if path.is_none_or(|path| {
@@ -531,6 +584,7 @@ impl Controller {
                     self.persist_history();
                 }
                 if eof && !self.eof_handled {
+                    self.stop_capture_recording();
                     self.eof_handled = true;
                     self.persist_history();
                     match self.playback.loop_mode.as_str() {
@@ -658,6 +712,7 @@ impl Controller {
         } else {
             0.
         };
+        self.stop_capture_recording();
         if let Some(mpv) = &self.mpv {
             self.load_file(mpv, &media, resume)?;
         }
@@ -682,6 +737,7 @@ impl Controller {
     }
 
     fn clear_media(&mut self) {
+        self.stop_capture_recording();
         self.current = None;
         self.private_playback = false;
         self.pending_resume = None;
@@ -839,6 +895,9 @@ impl Controller {
             "subtitle" => "sid",
             _ => return Ok(()),
         };
+        if matches!(property, "aid" | "vid") {
+            self.stop_capture_recording();
+        }
         Self::apply_track(&mpv, property, id)?;
         if property == "vid" {
             self.reanchor_timeline();
@@ -861,7 +920,7 @@ impl Controller {
     }
 
     fn seek(&mut self, seconds: f64) -> Result<()> {
-        let Some(mpv) = &self.mpv else {
+        let Some(mpv) = self.mpv.clone() else {
             return Ok(());
         };
         if !self.ui.loaded
@@ -875,6 +934,7 @@ impl Controller {
         } else {
             seconds.max(0.)
         };
+        self.stop_capture_recording();
         mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
         self.pending_seek = Some(PendingSeek {
             position,
@@ -980,6 +1040,11 @@ fn local_media_directory(path: &str) -> Option<PathBuf> {
 
 impl Drop for Controller {
     fn drop(&mut self) {
+        self.capture.cancel_encoding();
+        self.stop_capture_recording();
+        if let Some(Err(error)) = self.capture.join() {
+            eprintln!("OpenPlayer recording: {error:#}");
+        }
         self.persist_history();
         self.flush_settings();
     }

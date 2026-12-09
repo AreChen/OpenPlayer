@@ -4,7 +4,17 @@
   "version": "2.0.0",
   "name": {
     "en": "Capture Tools",
-    "zhCn": "截图工具"
+    "zhCn": "截图录制"
+  },
+  "author": "OpenPlayer contributors",
+  "description": {
+    "en": "Save video frames and record the current media with a choice of container and video codec.",
+    "zhCn": "保存视频截图，录制当前媒体并选择封装与视频编码。"
+  },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "capture-tools.opplugin.json"
   },
   "permissions": [
     "capture"
@@ -13,18 +23,30 @@
     {
       "id": "save-screenshot",
       "label": {
-        "en": "Save screenshot",
-        "zhCn": "保存截图"
+        "en": "Save PNG screenshot",
+        "zhCn": "保存 PNG 截图"
       },
       "command": {
         "type": "captureScreenshot"
+      }
+    },
+    {
+      "id": "open-capture",
+      "label": {
+        "en": "Open capture tools…",
+        "zhCn": "打开截图录制工具…"
+      },
+      "command": {
+        "type": "openPanel",
+        "panel": "capture"
       }
     }
   ],
   "playbackControl": {
     "icon": "camera",
     "actions": [
-      "save-screenshot"
-    ]
+      "open-capture"
+    ],
+    "defaultVisible": true
   }
 }

@@ -38,7 +38,13 @@ The input and output are zero-based indices into the same manifest's actions. Re
 | Permission | Host command |
 | --- | --- |
 | `openStream` | `openStreamDialog` opens the player's native stream dialog |
-| `capture` | `captureScreenshot` saves the current video frame |
-| `subtitleStyle` | `setSubtitleScale` takes a numeric `scale` from 0.25 to 4 |
+| `capture` | `captureScreenshot`, `captureScreenshotAs`, `startRecording`, `startRecordingEncoded`, `stopRecording` and `openPanel` for `capture` |
+| `subtitleStyle` | `setSubtitleStyle`, `resetSubtitleStyle`, `setSubtitleScale` and `openPanel` for `subtitleStyle` |
+| `frameGeneration` | `openPanel` for `frameGeneration` on Windows x64 |
+| `neuralRendering` | `openPanel` for `neuralRendering` on Windows x64 |
+
+List action IDs in `playbackControl` to add a playback bar shortcut with a theme-aware icon. Use `panelContributions` with the `tracks` slot to place actions in **Tracks & Subtitles**. A package can use the same action in both locations. Use `openPanel` to open a built-in native panel. [Commands, formats and manifest examples](../../docs/plugins/native-sdk.md#native-panel-contributions)
+
+Declare optional `author`, `description` and `repository` metadata so the plugin list can display its source and check matching GitHub Release assets. [Repository metadata and updates](../../docs/plugins/native-sdk.md#repository-metadata-and-updates)
 
 SDK 2 guests expose `openplayer_invoke_v2(i32, i32, i64, i64, f64) -> i32`. The flags argument uses bit zero for loaded and bit one for paused. Each invocation gets a fresh interpreter store, 100,000 fuel units and up to 4 MiB of linear memory. Guest modules must be import-free and fit in 256 KiB. Use the package's declared actions for interactions with the player.

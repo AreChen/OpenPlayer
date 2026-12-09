@@ -1,11 +1,11 @@
-use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px};
-use serde_json::Value;
+use gpui::{AnyElement, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px};
+use serde_json::{Value, json};
 
 use super::{
     player_view::PlayerView,
-    ui_state::{MediaPanel, MenuPosition},
+    toolbar::{ControlPosition, NativePlaybackControl},
+    ui_state::MediaPanel,
     widgets::{button_feedback, command, icon_button, slider, text_button, tooltip},
-    window_layout::COMPACT_WIDTH,
 };
 
 impl PlayerView {
@@ -16,25 +16,19 @@ impl PlayerView {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
-        let width = window.viewport_size().width;
-        let compact = width < COMPACT_WIDTH;
-        let volume = self.volume_button(volume_allowed, window, cx);
-        let decode = (!compact).then(|| self.decode_button(window, cx));
-        let plugin_buttons = self.playback_control_buttons(width, cx);
-        let tight = compact || (!plugin_buttons.is_empty() && width < COMPACT_WIDTH + px(44.));
-        let (fullscreen_glyph, fullscreen_label) = if window.is_fullscreen() {
-            ("exitFullscreen", "controls.exitFullscreen")
-        } else {
-            ("fullscreen", "contextMenu.fullscreen")
-        };
-        let ui = &self.ui;
+        let layout = self.playback_toolbar_layout(window.viewport_size().width);
+        let compact = layout.compact;
         let palette = self.palette;
         let (position, current_time, total_time) = self.timeline();
         let label_width = (total_time.len() as f32 * 7.5).max(48.);
-        let tip = |element, label| tooltip(element, ui.label(label), palette);
-        let toggle_time = |id, value: &String| {
+        let toggle_time = |id, value: String| {
+            let label = if self.ui.time_display_frames {
+                "controls.showTime"
+            } else {
+                "controls.showFrames"
+            };
             command(
-                tip(
+                tooltip(
                     button_feedback(
                         div()
                             .id(id)
@@ -44,18 +38,15 @@ impl PlayerView {
                             .font_family("Consolas")
                             .text_size(px(12.5))
                             .text_color(palette.accent)
-                            .child(value.clone()),
+                            .child(value),
                         palette,
                     ),
-                    if ui.time_display_frames {
-                        "controls.showTime"
-                    } else {
-                        "controls.showFrames"
-                    },
+                    self.ui.label(label),
+                    palette,
                 ),
                 "toggleTime",
                 Value::Null,
-                ui.loaded,
+                self.ui.loaded,
                 cx,
             )
         };
@@ -63,153 +54,81 @@ impl PlayerView {
             .flex()
             .items_center()
             .gap(px(if compact { 4. } else { 8. }))
-            .child(toggle_time("current-time", &current_time))
-            .when(!compact, |el| {
-                el.child(command(
-                    tip(
-                        icon_button("previous", "previous", palette, false)
-                            .w(px(26.))
-                            .h(px(22.)),
-                        "controls.previousVideo",
-                    ),
-                    "previous",
-                    Value::Null,
-                    ui.queued_previous,
-                    cx,
-                ))
-            })
-            .child(tip(
-                slider("seek", position, ui.duration, palette, cx),
-                "controls.seek",
-            ))
-            .when(!compact, |el| {
-                el.child(command(
-                    tip(
-                        icon_button("next", "next", palette, false)
-                            .w(px(26.))
-                            .h(px(22.)),
-                        "controls.nextVideo",
-                    ),
-                    "next",
-                    Value::Null,
-                    ui.queued_next,
-                    cx,
-                ))
-            })
-            .child(toggle_time("duration", &total_time));
-        let button = |kind, name, label, active, enabled| {
-            command(
-                tip(icon_button(kind, name, palette, active), label),
-                kind,
-                Value::Null,
-                enabled,
-                cx,
+            .child(toggle_time("current-time", current_time))
+            .when(
+                layout.timeline_contains(NativePlaybackControl::Previous),
+                |el| {
+                    el.child(self.native_toolbar_icon(NativePlaybackControl::Previous, window, cx))
+                },
             )
+            .child(tooltip(
+                slider("seek", position, self.ui.duration, palette, cx),
+                self.ui.label("controls.seek"),
+                palette,
+            ))
+            .when(
+                layout.timeline_contains(NativePlaybackControl::Next),
+                |el| el.child(self.native_toolbar_icon(NativePlaybackControl::Next, window, cx)),
+            )
+            .child(toggle_time("duration", total_time));
+        let (play_glyph, play_label) = if self.ui.playing {
+            ("pause", "controls.pause")
+        } else {
+            ("play", "controls.play")
         };
-        let strip = div()
+        let play = command(
+            tooltip(
+                icon_button("togglePlayback", play_glyph, palette, true),
+                self.ui.label(play_label),
+                palette,
+            ),
+            "togglePlayback",
+            Value::Null,
+            !self.picker_open || self.ui.loaded,
+            cx,
+        );
+        let gap = px(layout.gap);
+        let leading = div()
             .flex()
             .items_center()
-            .gap(px(if tight { 4. } else { 8. }))
-            .when(compact, |el| el.justify_between())
-            .child(button(
-                "openMedia",
-                "openMedia",
-                "controls.openMedia",
-                false,
-                !self.picker_open,
-            ))
-            .when(!compact, |el| {
-                el.child(button(
-                    "stopPlayback",
-                    "stop",
-                    "controls.stop",
-                    false,
-                    ui.loaded,
-                ))
-            })
-            .child(button(
-                "togglePlayback",
-                if ui.playing { "pause" } else { "play" },
-                if ui.playing {
-                    "controls.pause"
-                } else {
-                    "controls.play"
-                },
-                true,
-                !self.picker_open || ui.loaded,
-            ))
-            .when(!compact, |el| {
-                el.child(button(
-                    "toggleLoop",
-                    "repeat",
-                    "controls.openLoopMode",
-                    ui.panel == Some(MediaPanel::Loop),
-                    true,
-                ))
-            })
-            .child(volume)
-            .when_some(decode, |el, decode| {
-                let speed_open = ui.panel == Some(MediaPanel::Speed);
-                let speed = tip(
-                    text_button("toggleSpeed", ui.speed_label.clone(), palette, speed_open)
-                        .h(px(34.))
-                        .min_w(px(36.))
-                        .px(px(4.))
-                        .when(!speed_open, |el| {
-                            el.bg(gpui::transparent_black())
-                                .border_color(gpui::transparent_black())
-                        })
-                        .text_color(palette.accent)
-                        .font_weight(FontWeight::SEMIBOLD),
-                    "controls.openPlaybackSpeed",
-                );
-                el.child(command(speed, "toggleSpeed", Value::Null, true, cx))
-                    .child(decode)
-                    .child(button(
-                        "toggleTracks",
-                        "subtitles",
-                        "controls.openTracks",
-                        ui.panel == Some(MediaPanel::Tracks),
-                        true,
-                    ))
-                    .child(div().flex_1())
-            })
-            .children(plugin_buttons)
-            .when(!compact, |el| {
-                el.child(button(
-                    "togglePlaylist",
-                    "list",
-                    if ui.playlist {
-                        "controls.hidePlaylist"
-                    } else {
-                        "controls.showPlaylist"
-                    },
-                    ui.playlist,
-                    true,
-                ))
-            })
-            .child(tip(
-                icon_button("fullscreen", fullscreen_glyph, palette, false)
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)),
+            .gap(gap)
+            .children(
+                layout
+                    .controls_at(ControlPosition::BeforePlay)
+                    .map(|control| self.native_toolbar_icon(control, window, cx)),
+            )
+            .child(play)
+            .children(
+                layout
+                    .controls_at(ControlPosition::AfterPlay)
+                    .map(|control| self.native_toolbar_button(control, volume_allowed, window, cx)),
+            );
+        let tail = div()
+            .flex()
+            .items_center()
+            .gap(gap)
+            .children(self.playback_control_buttons(layout.inline_plugin_count, cx))
+            .children(
+                layout
+                    .controls_at(ControlPosition::Tail)
+                    .map(|control| self.native_toolbar_icon(control, window, cx)),
+            )
+            .when(layout.has_overflow, |el| {
+                el.child(command(
+                    tooltip(
+                        icon_button(
+                            "more-playback-controls",
+                            "more",
+                            palette,
+                            self.playback_overflow_open(),
+                        ),
+                        self.ui.label("controls.morePlaybackControls"),
+                        palette,
                     ),
-                fullscreen_label,
-            ))
-            .when(compact, |el| {
-                let menu_open = ui
-                    .context
-                    .as_ref()
-                    .is_some_and(|menu| matches!(menu.position, MenuPosition::PlaybackControls));
-                el.child(tip(
-                    command(
-                        icon_button("more-playback-controls", "more", palette, menu_open),
-                        "compactContext",
-                        Value::Null,
-                        true,
-                        cx,
-                    ),
-                    "controls.morePlaybackControls",
+                    "togglePlaybackPlugin",
+                    Value::Null,
+                    true,
+                    cx,
                 ))
             });
         div()
@@ -226,6 +145,84 @@ impl PlayerView {
             .bg(palette.transport)
             .occlude()
             .child(timeline)
-            .child(strip)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(gap)
+                    .child(leading)
+                    .child(tail),
+            )
+    }
+
+    fn native_toolbar_icon(
+        &self,
+        control: NativePlaybackControl,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (label, glyph, active) = control.presentation(&self.ui, window.is_fullscreen());
+        let element = icon_button(control.action(), glyph, self.palette, active)
+            .when(control.position() == ControlPosition::Timeline, |button| {
+                button.w(px(26.)).h(px(22.))
+            });
+        let element = tooltip(element, self.ui.label(label), self.palette);
+        if control == NativePlaybackControl::Fullscreen {
+            command(element, "contextItem", json!(control.action()), true, cx)
+        } else {
+            command(
+                element,
+                control.action(),
+                Value::Null,
+                control.enabled(&self.ui, self.picker_open),
+                cx,
+            )
+        }
+    }
+
+    fn native_toolbar_button(
+        &mut self,
+        control: NativePlaybackControl,
+        volume_allowed: bool,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match control {
+            NativePlaybackControl::Volume => self
+                .volume_button(volume_allowed, window, cx)
+                .into_any_element(),
+            NativePlaybackControl::Decode => self.decode_button(window, cx).into_any_element(),
+            NativePlaybackControl::Speed => {
+                let palette = self.palette;
+                let active = self.ui.panel == Some(MediaPanel::Speed);
+                let button = text_button(
+                    control.action(),
+                    self.ui.speed_label.clone(),
+                    palette,
+                    active,
+                )
+                .h(px(34.))
+                .w(px(36.))
+                .px(px(3.))
+                .when(!active, |el| {
+                    el.bg(gpui::transparent_black())
+                        .border_color(gpui::transparent_black())
+                })
+                .text_color(palette.accent)
+                .font_weight(FontWeight::SEMIBOLD);
+                command(
+                    tooltip(button, self.ui.label(control.label()), palette),
+                    control.action(),
+                    Value::Null,
+                    true,
+                    cx,
+                )
+                .into_any_element()
+            }
+            _ => self
+                .native_toolbar_icon(control, window, cx)
+                .into_any_element(),
+        }
     }
 }

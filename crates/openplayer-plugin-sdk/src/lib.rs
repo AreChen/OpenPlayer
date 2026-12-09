@@ -3,7 +3,11 @@
 #[cfg(feature = "manifest")]
 mod manifest;
 #[cfg(feature = "manifest")]
+mod media;
+#[cfg(feature = "manifest")]
 pub use manifest::*;
+#[cfg(feature = "manifest")]
+pub use media::*;
 
 pub const API_VERSION: u32 = 2;
 

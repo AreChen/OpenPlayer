@@ -1,4 +1,6 @@
 //! SDK 2 package discovery and permission-checked action dispatch.
+mod updates;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -10,7 +12,10 @@ use std::{
 pub use openplayer_plugin_sdk::{HostAction, PlaybackContext};
 use openplayer_plugin_sdk::{LocalizedText, PluginManifest};
 use sha2::{Digest, Sha256};
-use wasmi::{Config, EnforcedLimits, Engine, Linker, Module, Store, StoreLimitsBuilder};
+pub(crate) use updates::PluginUpdate;
+use wasmi::{
+    Config, EnforcedLimits, Engine, ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType,
+};
 
 const PACKAGE_SUFFIX: &str = ".opplugin.json";
 const MAX_MANIFEST: usize = 64 * 1024;
@@ -46,21 +51,36 @@ struct Guest {
 }
 
 impl Guest {
+    fn compile(bytes: &[u8]) -> Result<Module, String> {
+        let mut config = Config::default();
+        config
+            .consume_fuel(true)
+            .enforced_limits(EnforcedLimits::strict());
+        let engine = Engine::new(&config);
+        let module = Module::new(&engine, bytes).map_err(|error| error.to_string())?;
+        if module.imports().next().is_some() {
+            return Err("SDK 2 guests cannot import external functions or memory".into());
+        }
+        let Some(ExternType::Func(invoke)) = module.get_export("openplayer_invoke_v2") else {
+            return Err("SDK 2 guest is missing its entry point".into());
+        };
+        let parameters = [
+            ValType::I32,
+            ValType::I32,
+            ValType::I64,
+            ValType::I64,
+            ValType::F64,
+        ];
+        if invoke.params() != parameters || invoke.results() != [ValType::I32] {
+            return Err("SDK 2 guest entry point has the wrong signature".into());
+        }
+        Ok(module)
+    }
+
     fn invoke(&self, action: usize, ctx: PlaybackContext) -> anyhow::Result<usize> {
         let module = self
             .module
-            .get_or_init(|| {
-                let mut config = Config::default();
-                config
-                    .consume_fuel(true)
-                    .enforced_limits(EnforcedLimits::strict());
-                let engine = Engine::new(&config);
-                let module = Module::new(&engine, &self.bytes).map_err(|e| e.to_string())?;
-                if module.imports().next().is_some() {
-                    return Err("SDK 2 guests cannot import external functions or memory".into());
-                }
-                Ok(module)
-            })
+            .get_or_init(|| Self::compile(&self.bytes))
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let limits = StoreLimitsBuilder::new()
@@ -98,6 +118,33 @@ struct Package {
     approval_key: String,
 }
 
+impl Package {
+    fn new(manifest: PluginManifest, wasm: Option<Vec<u8>>, bundled: bool) -> Result<Self, String> {
+        if manifest.runtime.is_some() != wasm.is_some() {
+            return Err("manifest and guest module disagree".into());
+        }
+        let approval_key = if bundled {
+            manifest.id.clone()
+        } else {
+            let mut digest = Sha256::new();
+            digest.update(manifest.to_json()?.as_bytes());
+            digest.update([0]);
+            digest.update(wasm.as_deref().unwrap_or_default());
+            format!("{}@{}", manifest.id, hex::encode(digest.finalize()))
+        };
+        let guest = wasm.map(|bytes| Guest {
+            bytes,
+            module: OnceLock::new(),
+        });
+        Ok(Self {
+            manifest,
+            guest,
+            bundled,
+            approval_key,
+        })
+    }
+}
+
 pub struct PluginAction<'a> {
     pub plugin_id: &'a str,
     pub id: &'a str,
@@ -127,6 +174,13 @@ impl PluginRegistry {
         }
         if let Err(error) = registry.scan(directory) {
             registry.diagnostics.push(error.to_string());
+        }
+        for (id, package) in &mut registry.packages {
+            match updates::load(directory, package) {
+                Ok(Some(replacement)) => *package = replacement,
+                Ok(None) => {}
+                Err(error) => registry.diagnostics.push(format!("{id} update: {error:#}")),
+            }
         }
         registry
     }
@@ -194,31 +248,9 @@ impl PluginRegistry {
         if self.packages.contains_key(&manifest.id) {
             return Err(format!("duplicate plugin ID {}", manifest.id));
         }
-        if manifest.runtime.is_some() != wasm.is_some() {
-            return Err("manifest and guest module disagree".into());
-        }
-        let approval_key = if bundled {
-            manifest.id.clone()
-        } else {
-            let mut digest = Sha256::new();
-            digest.update(manifest.to_json()?.as_bytes());
-            digest.update([0]);
-            digest.update(wasm.as_deref().unwrap_or_default());
-            format!("{}@{}", manifest.id, hex::encode(digest.finalize()))
-        };
-        let guest = wasm.map(|bytes| Guest {
-            bytes,
-            module: OnceLock::new(),
-        });
-        self.packages.insert(
-            manifest.id.clone(),
-            Package {
-                manifest,
-                guest,
-                bundled,
-                approval_key,
-            },
-        );
+        let id = manifest.id.clone();
+        self.packages
+            .insert(id, Package::new(manifest, wasm, bundled)?);
         Ok(())
     }
 
@@ -276,7 +308,7 @@ impl PluginRegistry {
         if !manifest.permissions.contains(&action.command.permission()) {
             return Err("plugin lacks the required permission".into());
         }
-        Ok(action.command)
+        Ok(action.command.clone())
     }
 }
 
@@ -307,6 +339,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openplayer_plugin_sdk::{NativePanel, PanelSlot, PlaybackControlIcon};
     use tempfile::tempdir;
 
     const SUBTITLES: &str = "dev.openplayer.subtitle.typography";
@@ -331,18 +364,47 @@ mod tests {
             Ok(HostAction::CaptureScreenshot)
         );
         assert_eq!(
+            registry.invoke(CAPTURE, "open-capture", context),
+            Ok(HostAction::OpenPanel {
+                panel: NativePanel::Capture
+            })
+        );
+        assert!(
+            registry
+                .plugin(CAPTURE)
+                .unwrap()
+                .playback_control
+                .as_ref()
+                .unwrap()
+                .default_visible
+        );
+        assert_eq!(
             registry.invoke("dev.openplayer.network.stream", "open-stream", context),
             Ok(HostAction::OpenStreamDialog)
         );
         #[cfg(all(windows, target_arch = "x86_64"))]
         assert_eq!(
             registry.invoke("dev.openplayer.xefg", "open-frame-generation", context),
-            Ok(HostAction::OpenFrameGeneration {})
+            Ok(HostAction::OpenPanel {
+                panel: NativePanel::FrameGeneration
+            })
         );
         #[cfg(all(windows, target_arch = "x86_64"))]
         assert_eq!(
             registry.invoke("dev.openplayer.dlssnr", "open-neural-rendering", context),
-            Ok(HostAction::OpenNeuralRendering {})
+            Ok(HostAction::OpenPanel {
+                panel: NativePanel::NeuralRendering
+            })
+        );
+        let typography = registry.plugin(SUBTITLES).unwrap();
+        let contribution = &typography.panel_contributions[0];
+        assert_eq!(contribution.slot, PanelSlot::Tracks);
+        assert_eq!(contribution.icon, PlaybackControlIcon::Typography);
+        assert_eq!(
+            registry.invoke(SUBTITLES, &contribution.actions[0], context),
+            Ok(HostAction::OpenPanel {
+                panel: NativePanel::SubtitleStyle
+            })
         );
         for (scale, expected) in [(0.8, 1.0), (1.0, 1.25)] {
             let context = PlaybackContext {

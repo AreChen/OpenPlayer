@@ -7,6 +7,7 @@ use std::{
 #[cfg(windows)]
 use anyhow::bail;
 use anyhow::{Result, anyhow};
+use gpui::Pixels;
 use serde_json::Value;
 #[cfg(windows)]
 use std::{iter::once, ptr};
@@ -18,12 +19,13 @@ use super::{
     preferences::{
         ACCENT, DEFAULT_CHORDS, DEFAULT_TITLEBAR_OPACITY, DEFAULT_TRANSPORT_OPACITY,
         FAVORITE_DIRECTORIES, FAVORITE_MEDIA, INCOGNITO, LANGUAGE, LAST_MEDIA_DIRECTORY,
-        MEDIA_BROWSER_OPTIONS, QUIET_KEYBOARD, SHORTCUTS, TITLEBAR_OPACITY, TRANSPORT_OPACITY,
-        default_chords,
+        MEDIA_BROWSER_OPTIONS, NATIVE_PLAYBACK_CONTROLS, PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD,
+        SHORTCUTS, TITLEBAR_OPACITY, TRANSPORT_OPACITY, default_chords,
     },
 };
 use crate::player::{
     locale,
+    toolbar::{NativePlaybackControl, PlaybackToolbarLayout},
     ui_state::{
         ContextMenu, LabeledId, LoopMode, MediaPanel, MenuItem, MenuPosition, NamedItem, Shortcut,
         Speed, StreamDialog, Theme, Version,
@@ -95,8 +97,21 @@ impl Controller {
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
         self.plugin_playback_controls = stored
-            .get(super::preferences::PLUGIN_PLAYBACK_CONTROLS)
+            .get(PLUGIN_PLAYBACK_CONTROLS)
             .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        self.hidden_native_playback_controls = stored
+            .get(NATIVE_PLAYBACK_CONTROLS)
+            .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|action| NativePlaybackControl::from_action(&action))
+            .collect();
+        self.restore_capture_options(stored.get(super::preferences::CAPTURE_OPTIONS));
+        self.subtitle_style = stored
+            .get(super::preferences::SUBTITLE_STYLE)
+            .and_then(|value| serde_json::from_str::<super::SubtitleStyle>(value).ok())
+            .filter(|style| style.validate().is_ok())
             .unwrap_or_default();
         #[cfg(windows)]
         if let Some(parameters) = stored
@@ -400,57 +415,40 @@ impl Controller {
         self.ui.context = Some(ContextMenu { position, items });
     }
 
-    fn toggle_compact_context_menu(&mut self) {
-        if self
-            .ui
-            .context
-            .as_ref()
-            .is_some_and(|menu| matches!(menu.position, MenuPosition::PlaybackControls))
-        {
-            self.ui.context = None;
-            return;
+    pub(in crate::player) fn native_playback_control_visible(
+        &self,
+        control: NativePlaybackControl,
+    ) -> bool {
+        !self.hidden_native_playback_controls.contains(&control)
+    }
+
+    pub(in crate::player) fn playback_toolbar_layout(
+        &self,
+        width: Pixels,
+        plugin_count: usize,
+    ) -> PlaybackToolbarLayout {
+        PlaybackToolbarLayout::new(width, &self.hidden_native_playback_controls, plugin_count)
+    }
+
+    fn toggle_native_playback_control(&mut self, control: NativePlaybackControl) -> Result<()> {
+        if !self.hidden_native_playback_controls.remove(&control) {
+            self.hidden_native_playback_controls.insert(control);
         }
-
-        let (decode_label, decode_icon) = if self.ui.software_decode {
-            ("hardware.switchToHardware", "decodeHardware")
-        } else {
-            ("hardware.switchToSoftware", "decodeSoftware")
-        };
-        let playlist_label = if self.ui.playlist {
-            "controls.hidePlaylist"
-        } else {
-            "controls.showPlaylist"
-        };
-        let items = [
-            ("stopPlayback", "controls.stop", "stop", self.ui.loaded),
-            (
-                "previous",
-                "controls.previousVideo",
-                "previous",
-                self.ui.queued_previous,
-            ),
-            ("next", "controls.nextVideo", "next", self.ui.queued_next),
-            ("toggleLoop", "controls.openLoopMode", "repeat", true),
-            ("toggleSpeed", "controls.openPlaybackSpeed", "speed", true),
-            ("toggleDecode", decode_label, decode_icon, true),
-            ("toggleTracks", "controls.openTracks", "subtitles", true),
-            ("togglePlaylist", playlist_label, "list", true),
-        ]
-        .into_iter()
-        .map(|(action, label, icon, enabled)| MenuItem {
-            id: action.into(),
-            label: Some(locale::label(&self.ui.language, label).into()),
-            icon: Some(icon.into()),
-            shortcut: self.ui.shortcut_bindings.get(action).cloned(),
-            disabled: !enabled,
-            divider: false,
-        })
-        .collect();
-
-        self.ui.context = Some(ContextMenu {
-            position: MenuPosition::PlaybackControls,
-            items,
-        });
+        let hidden: Vec<&str> = self
+            .hidden_native_playback_controls
+            .iter()
+            .map(|control| control.action())
+            .collect();
+        self.preferences.set(
+            NATIVE_PLAYBACK_CONTROLS,
+            if hidden.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&hidden)?)
+            },
+        );
+        self.schedule_settings();
+        Ok(())
     }
 
     pub(super) fn action(&mut self, kind: &str, value: Value) -> Result<()> {
@@ -480,6 +478,7 @@ impl Controller {
                 }
             }
             "stopPlayback" => {
+                self.stop_capture_recording();
                 self.persist_history();
                 if let Some(mpv) = &self.mpv {
                     mpv.command("stop", &[])?;
@@ -530,8 +529,11 @@ impl Controller {
             "frameBackward" | "frameForward" => {
                 if self.ui.loaded
                     && !self.ui.audio_only
-                    && let Some(mpv) = &self.mpv
+                    && let Some(mpv) = self.mpv.clone()
                 {
+                    if kind == "frameBackward" {
+                        self.stop_capture_recording();
+                    }
                     mpv.set_property("pause", true)?;
                     let command = if kind == "frameForward" {
                         "frame-step"
@@ -654,6 +656,11 @@ impl Controller {
             }
             "toggleSpeed" => self.toggle_panel(MediaPanel::Speed),
             "toggleTracks" => self.toggle_panel(MediaPanel::Tracks),
+            "openTracks" => {
+                if self.ui.panel != Some(MediaPanel::Tracks) {
+                    self.toggle_panel(MediaPanel::Tracks);
+                }
+            }
             "toggleLoop" => self.toggle_panel(MediaPanel::Loop),
             "togglePlaylist" => self.ui.playlist = !self.ui.playlist,
             "closePanels" => {
@@ -678,6 +685,18 @@ impl Controller {
             "settingsSection" => {
                 self.ui.settings = value.as_str().map(str::to_owned);
                 self.ui.recording_shortcut = None;
+            }
+            "toggleNativePlaybackControl" => {
+                if let Some(control) = value.as_str().and_then(NativePlaybackControl::from_action) {
+                    self.toggle_native_playback_control(control)?;
+                }
+            }
+            "resetPlaybackBar" => {
+                self.hidden_native_playback_controls.clear();
+                self.plugin_playback_controls.clear();
+                self.preferences.set(NATIVE_PLAYBACK_CONTROLS, None);
+                self.preferences.set(PLUGIN_PLAYBACK_CONTROLS, None);
+                self.schedule_settings();
             }
             "theme" => self.refresh_appearance(),
             "accent" => self.set_accent(value.as_str())?,
@@ -770,7 +789,6 @@ impl Controller {
                     });
                 }
             }
-            "compactContext" => self.toggle_compact_context_menu(),
             "closeContext" => self.ui.context = None,
             "contextItem" => {
                 self.ui.context = None;
@@ -846,7 +864,7 @@ fn valid_accent(text: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn shell_open(target: &str) -> Result<()> {
+pub(super) fn shell_open(target: &str) -> Result<()> {
     let tool = if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {
@@ -860,7 +878,7 @@ fn shell_open(target: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn shell_open(target: &str) -> Result<()> {
+pub(super) fn shell_open(target: &str) -> Result<()> {
     let text = target.encode_utf16().chain(once(0)).collect::<Vec<u16>>();
     let result = unsafe {
         ShellExecuteW(

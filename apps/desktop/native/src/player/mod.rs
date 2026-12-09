@@ -8,6 +8,7 @@ use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 mod browser_options;
+mod capture;
 mod controller;
 mod locale;
 mod media_info;
@@ -15,7 +16,9 @@ mod panels;
 mod player_view;
 mod render_context;
 mod settings;
+mod subtitle_style;
 mod theme;
+mod toolbar;
 mod transport;
 mod ui_state;
 #[cfg(unix)]

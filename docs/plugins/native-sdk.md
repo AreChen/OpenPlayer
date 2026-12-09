@@ -1,12 +1,12 @@
 # Rust plugin SDK 2
 
-Native plugins are available starting with OpenPlayer 2.0.1. Open **Settings → Plugins** to run an action or change which plugins are enabled. [Release notes](../releases/v2.0.1.md)
+OpenPlayer 2.0.1 introduced native plugins. This guide covers the API in the current player source. Expand a row in **Settings → Plugins** to see its description, source, permissions and actions. [Release notes](../releases/v2.0.1.md)
 
 | Bundled plugin | Actions |
 | --- | --- |
 | Network Stream | Open the player's stream URL dialog and play a network source. |
-| Capture Tools | Save a PNG of the current video under Pictures/OpenPlayer. |
-| Subtitle Typography | Decrease, reset or increase subtitle size while playing. A Rust guest chooses the next of three sizes from the current subtitle scale. |
+| Capture Tools | Save PNG, JPEG or WebP screenshots and record the current media as MKV, MP4 or TS. The camera button opens the capture panel. |
+| Subtitle Typography | Extend **Tracks & Subtitles** with font, size, scale, letter spacing, position, color, outline and shadow controls. A Rust guest also offers three quick scale presets in **Settings → Plugins**. |
 | XeFG (development) | Open the player's CUDA XeMFG settings on Windows x64. |
 | DLSS NR (development) | Open the player's neural rendering settings on Windows x64. |
 
@@ -18,32 +18,118 @@ The [official plugin workspace](https://github.com/AreChen/openplayer-plugins/tr
 2. For behavior that depends on playback state, build a Rust `cdylib` for `wasm32-unknown-unknown`. Export a callback using `openplayer_plugin_sdk::export_plugin!`. It receives the chosen action index and a snapshot containing loaded/paused state, position, duration and subtitle scale. Return the index of the declared command to invoke, or `None` to skip it.
 3. In **Settings → Plugins**, open the plugins folder. Copy `your-plugin.opplugin.json` and, for a programmable plugin, its matching `your-plugin.wasm` into this folder. Choose **Rescan plugins**. Review the listed permissions and enable your plugin. The bundled plugins are enabled on first use. OpenPlayer asks you to enable an external package again after its manifest or code changes.
 
-The native host executes guest code with Wasmi. It limits memory and execution fuel. The player handles the declared stream, screenshot, subtitle, frame generation and neural rendering settings commands. [Package and permission definitions](../../crates/openplayer-plugin-sdk/src/manifest.rs)
+The native host executes guest code with Wasmi. It limits memory and execution fuel. OpenPlayer validates each action against the package's permissions and handles native commands on behalf of the plugin. [Package and permission definitions](../../crates/openplayer-plugin-sdk/src/manifest.rs)
 
-## Playback bar controls
+## Repository metadata and updates
 
-Add `playbackControl` to a manifest to offer a control in the player's playback bar. Subtitle Typography lists its three actions in the order they appear in the control panel.
+A manifest can declare an `author` string, a bilingual `description` and a public GitHub `repository`. Expand its row in **Settings → Plugins** to see this metadata and check for an update.
 
 ```json
 {
-  "playbackControl": {
-    "icon": "subtitles",
-    "actions": ["smaller", "reset", "larger"]
+  "author": "OpenPlayer contributors",
+  "description": { "en": "Save video frames.", "zhCn": "保存视频画面。" },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "capture-tools.opplugin.json"
   }
 }
 ```
 
-`actions` must list at least one declared action ID, with each ID appearing once. `icon` accepts `plugin`, `frames`, `sparkles`, `subtitles`, `camera` or `stream` and defaults to `plugin`. `defaultVisible` defaults to `false`.
+Upload the named manifest to a stable GitHub Release with a tag matching the manifest's version, such as `v2.0.0`. Upload the matching `.wasm` asset if the package uses a guest. OpenPlayer checks the package ID, repository, release version, asset sizes and SHA-256 when GitHub or a release checksum provides it. Installing a release stores a single validated replacement in the profile and the new version requires approval in **Settings → Plugins**. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases)
 
-Users show or hide each control in **Settings → Plugins**. OpenPlayer saves their choice in the current profile and uses it in place of the manifest default. Controls are available for enabled plugins on supported platforms. XeFG and DLSS NR start visible on Windows x64. Subtitle Typography and Capture Tools start hidden until the user shows them.
+## Playback bar controls
 
-A native control with a single `openFrameGeneration` or `openNeuralRendering` action can open the same built-in parameter panel from the playback bar. A general control presents the listed actions and invokes them through the same permission checks and Wasm routing as **Settings → Plugins**.
+Add `playbackControl` to a manifest to offer a control in the player's playback bar. When the control lists multiple actions, the player presents them in the declared order.
+
+```json
+{
+  "playbackControl": {
+    "icon": "camera",
+    "actions": ["open-capture"],
+    "defaultVisible": true
+  }
+}
+```
+
+`actions` must list at least one declared action ID, with each ID appearing once. `icon` accepts `plugin`, `frames`, `sparkles`, `subtitles`, `typography`, `camera` or `stream` and defaults to `plugin`. `defaultVisible` defaults to `false`.
+
+Users manage player and plugin buttons together in **Settings → Playback bar**. OpenPlayer saves their choices in the current profile and moves enabled buttons that do not fit into **More playback controls**. Plugin controls are available for enabled plugins on supported platforms. The Capture Tools button starts visible. XeFG and DLSS NR start visible on Windows x64. Subtitle Typography offers an optional shortcut to its track panel.
+
+## Native panel contributions
+
+`openPanel` requests a host-rendered panel. It uses the same command and permission whether invoked from the playback bar, a panel contribution or **Settings → Plugins**. The single-action controls of Capture Tools, XeFG and DLSS NR use it to open their settings.
+
+| `panel` | Permission | Surface |
+| --- | --- | --- |
+| `capture` | `capture` | Screenshot, recording and destination settings |
+| `subtitleStyle` | `subtitleStyle` | Typography section in **Tracks & Subtitles** |
+| `frameGeneration` | `frameGeneration` | XeFG settings on Windows x64 |
+| `neuralRendering` | `neuralRendering` | DLSS NR settings on Windows x64 |
+
+Add `panelContributions` to expose declared actions within a native panel. Use `slot: "tracks"` for **Tracks & Subtitles**. Each plugin can contribute one ordered action list per slot. Contributions use the same icon names and action ID rules as the playback bar. The host owns the layout, theme and action invocation.
+
+```json
+{
+  "apiVersion": 2,
+  "id": "com.example.subtitle.panel",
+  "version": "1.0.0",
+  "name": { "en": "Subtitle Style", "zhCn": "字幕样式" },
+  "permissions": ["subtitleStyle"],
+  "actions": [
+    {
+      "id": "edit-style",
+      "label": { "en": "Edit subtitle style", "zhCn": "编辑字幕样式" },
+      "command": { "type": "openPanel", "panel": "subtitleStyle" }
+    }
+  ],
+  "panelContributions": [
+    { "slot": "tracks", "icon": "typography", "actions": ["edit-style"] }
+  ]
+}
+```
+
+## Capture commands
+
+All capture commands require the `capture` permission. The capture panel defaults to the system Downloads folder. The user can choose a different folder for screenshots and recordings.
+
+| Command `type` | Arguments and behavior |
+| --- | --- |
+| `captureScreenshot` | Saves a PNG of the current video frame. |
+| `captureScreenshotAs` | Saves the frame with `format` set to `png`, `jpg` or `webp`. |
+| `startRecording` | Records the current media with `format` set to `mkv`, `mp4` or `ts`. |
+| `startRecordingEncoded` | Selects a container and an `encoding` with `codec` set to `original`, `h264` or `hevc` and `acceleration` set to `automatic`, `hardware` or `software`. |
+| `stopRecording` | Finishes the active recording and saves it. |
+
+Original mode remuxes the current media's encoded streams. Seekable sources save the buffered interval between the start and stop positions when that full range is available, with cuts aligned to keyframes. Longer recordings keep the continuously written file if the start has left the cache. This file can include packets already buffered ahead of the playback position. Live sources use incoming packets. The selected container must support the source codecs. MKV is the default. [mpv recording and cache commands](https://mpv.io/manual/master/#options-stream-record)
+
+H.264 and HEVC encode the recorded clip in the background after stop. Automatic mode tries hardware before software. Hardware mode uses a supported platform encoder, such as NVENC on Windows. The available encoders depend on libmpv, the graphics driver and any installed FFmpeg. OpenPlayer reports the encoder used and retains the original clip if encoding fails. [NVIDIA hardware encoding](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/ffmpeg-with-nvidia-gpu/index.html)
+
+## Subtitle style commands
+
+All style commands require the `subtitleStyle` permission. Use `setSubtitleStyle` with a typed `setting` containing `property` and `value`, for example `{"type":"setSubtitleStyle","setting":{"property":"fontSize","value":42}}`.
+
+| `property` | Value |
+| --- | --- |
+| `font` | Nonempty system font family name up to 128 bytes |
+| `fontSize` | Base font size from 12 to 96 |
+| `scale` | Size multiplier from 0.25 to 4 |
+| `letterSpacing` | Extra spacing between characters from −10 to 10 |
+| `position` | Vertical position from 0 to 100% |
+| `textColor` | Hex color as `#RRGGBB` |
+| `outline` | Outline thickness from 0 to 12 |
+| `shadow` | Shadow offset from 0 to 12 |
+| `assOverride` | Boolean that applies the player's typography preferences to ASS subtitles. The default preserves authored styles. |
+
+`resetSubtitleStyle` restores the defaults. Existing `setSubtitleScale` commands accept a numeric `scale` from 0.25 to 4. Bitmap subtitles retain their encoded appearance.
+
+## Compute GPU controls
 
 Both Windows video effects have a **Compute GPU** control. Devices are listed by NVIDIA hardware UUID and matched to the current Windows adapter. The PCI address distinguishes cards with the same name. Each effect saves its own selection in the current profile. Automatic selection keeps the effects on one adapter when possible. Different explicit selections exchange frames through D3D12 shared buffers and GPU fences. [D3D12 cross-adapter sharing](https://learn.microsoft.com/en-us/windows/win32/direct3d12/shared-heaps#sharing-heaps-across-adapters)
 
 ## CUDA XeMFG frame generation on Windows x64
 
-The `frameGeneration` permission authorizes the `openFrameGeneration` action. The action takes no arguments and opens the player's GPUI settings panel. The host controls activation, media frames, graphics devices and DLL loading. The official catalog emits the `xefg.opplugin.json` manifest. [Host action](../../crates/openplayer-plugin-sdk/src/manifest.rs)
+The `frameGeneration` permission authorizes `openPanel` with `panel: "frameGeneration"`. Existing packages can continue using `openFrameGeneration`. The host controls activation, media frames, graphics devices and DLL loading. The official catalog emits the `xefg.opplugin.json` manifest. [Host action](../../crates/openplayer-plugin-sdk/src/manifest.rs)
 
 1. Choose the XeFG button on the playback bar and open its runtime folder. The same controls are available under **Settings → Plugins → Open XeFG settings…**. The folder is `storage/video-runtimes/xefg` under the current profile.
 2. Copy `libxess_fg.dll` and `libxell.dll` from your existing CUDA XeMFG runtime into that folder. OpenPlayer verifies the byte lengths and SHA-256 hashes of the pair listed below. [Runtime verification](../../apps/desktop/native/src/player/video/frame_generation.rs)
@@ -58,7 +144,7 @@ The player shares libmpv's D3D11 video frames with D3D12 on the same adapter and
 
 ## DLSS NR on Windows x64
 
-The official catalog emits `dlssnr.opplugin.json` with package ID `dev.openplayer.dlssnr`. The `neuralRendering` permission authorizes the zero-argument `openNeuralRendering` action, which opens the player's GPUI settings panel. The player controls GPU eligibility, runtime validation and activation. [Host action](../../crates/openplayer-plugin-sdk/src/manifest.rs)
+The official catalog emits `dlssnr.opplugin.json` with package ID `dev.openplayer.dlssnr`. The `neuralRendering` permission authorizes `openPanel` with `panel: "neuralRendering"`. Existing packages can continue using `openNeuralRendering`. The player controls GPU eligibility, runtime validation and activation. [Host action](../../crates/openplayer-plugin-sdk/src/manifest.rs)
 
 1. Choose the DLSS NR button on the playback bar or open the same controls under **Settings → Plugins**. Copy the compatible `nvngx_dlssnr.dll` into the profile's `storage/video-runtimes/dlssnr` directory. OpenPlayer uses the Standard preset for the original runtime and automatically chooses Small (preset 2) for the verified RTX 30 optimized runtime. [Runtime verifier](../../apps/desktop/native/src/player/video/nr/abi.rs)
 2. Open a seekable local SDR video with a known frame rate and choose **On**. Select **Standard**, **Natural** or **Cinema** style. Adjust **Strength**, **Texture detail** and **Local tone**, or enable **Automatic skin mask** to tune **Skin detail**. The settings accept 0–100% and persist in the profile. Pause and choose **Show original** or **Show enhanced** to compare the same decoded frame.

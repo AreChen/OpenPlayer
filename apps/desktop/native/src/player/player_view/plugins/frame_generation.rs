@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use gpui::{Context, Div, Task, Window, div, point, prelude::*, px};
+use gpui::{Context, Div, Task, Window, div, prelude::*, px};
 use libmpv2::Mpv;
 use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use crate::player::{
         NeuralRenderingStyle, NeuralRuntimeBusy, VerifiedNrRuntime, VerifiedXeFg, VideoEffect,
         compute_adapters,
     },
-    widgets::{command, heading, icon_button, slider, text_button, tooltip},
+    widgets::{command, icon_button, slider, text_button, tooltip},
 };
 
 const MULTIPLIERS: [FrameGenerationFactor; 3] = [
@@ -199,8 +199,10 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.prepare_video_effect(effect, plugin, cx)?;
-        self.plugin_settings_scroll
-            .set_offset(point(px(0.), px(0.)));
+        self.plugins.expanded_plugin = self
+            .plugins
+            .video_effect_panel(effect)
+            .map(|panel| panel.plugin.clone());
         self.send("openPlugins", Value::Null, cx);
         Ok(())
     }
@@ -403,29 +405,6 @@ impl PlayerView {
             VideoEffect::FrameGeneration => "plugins.xefgTitle",
             VideoEffect::NeuralRendering => "plugins.nrTitle",
         }
-    }
-
-    pub(super) fn video_effect_settings(
-        &self,
-        effect: VideoEffect,
-        panel: &Panel,
-        cx: &Context<Self>,
-    ) -> Div {
-        let palette = self.palette;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded(px(10.))
-            .bg(palette.control)
-            .border_1()
-            .border_color(palette.line)
-            .child(heading(
-                self.ui.label(Self::video_effect_title(effect)),
-                palette,
-            ))
-            .child(self.video_effect_fields(effect, panel, cx))
     }
 
     pub(super) fn video_effect_fields(

@@ -139,7 +139,6 @@ pub(super) struct ContextMenu {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum MenuPosition {
     Pointer { x: f32, y: f32 },
-    PlaybackControls,
 }
 
 #[derive(Clone, Debug)]
