@@ -79,6 +79,8 @@
     "disable": "Disable",
     "rescan": "Rescan plugins",
     "folder": "Open plugin folder",
+    "permissions": "Permissions",
+    "repository": "Source",
     "openRepository": "Open source repository",
     "checkUpdate": "Check for update",
     "updateVersion": "Install v{version}",

@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
 use gpui::{Context, Div, MouseButton, Pixels, Point, Rgba, Window, div, prelude::*, px};
+use gpui_ce_motion::Frame;
 
 use super::super::{EntryKind, PlayerView};
 use crate::player::{theme::icon, widgets::row};
 
+#[derive(Clone, PartialEq)]
 pub(in crate::player::player_view::quick_open) struct QuickEntryContext {
     path: PathBuf,
     kind: EntryKind,
@@ -50,6 +52,7 @@ impl PlayerView {
     pub(super) fn quick_entry_menu(
         &self,
         menu: &QuickEntryContext,
+        motion: Frame,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -128,7 +131,8 @@ impl PlayerView {
                 div()
                     .absolute()
                     .left(left)
-                    .top(top)
+                    .top(top + px(motion.target().y_px()))
+                    .opacity(motion.target().alpha())
                     .w(width)
                     .flex()
                     .flex_col()

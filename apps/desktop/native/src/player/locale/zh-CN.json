@@ -79,6 +79,8 @@
     "disable": "停用",
     "rescan": "重新扫描插件",
     "folder": "打开插件文件夹",
+    "permissions": "权限",
+    "repository": "来源",
     "openRepository": "打开来源仓库",
     "checkUpdate": "检查更新",
     "updateVersion": "安装 v{version}",

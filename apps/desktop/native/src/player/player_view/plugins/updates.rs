@@ -4,9 +4,12 @@ use gpui::{Context, Div, div, prelude::*, px};
 use openplayer_plugin_sdk::PluginManifest;
 use serde_json::json;
 
-use super::PlayerView;
+use super::{PlayerView, settings::METADATA_LABEL_WIDTH};
 use crate::{
-    player::widgets::{command, item_id, text_button, tooltip},
+    player::{
+        theme::icon,
+        widgets::{button_feedback, command, item_id, text_button, tooltip},
+    },
     plugins::{PluginRegistry, PluginUpdate},
 };
 
@@ -64,7 +67,9 @@ impl PlayerView {
                 !self.plugins.busy,
                 cx,
             ),
-        };
+        }
+        .px_2()
+        .text_size(px(12.));
         let note = match status {
             Some(UpdateStatus::Current) => Some((
                 self.ui.label("plugins.currentVersion").to_string(),
@@ -86,19 +91,50 @@ impl PlayerView {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_2()
-                        .child(tooltip(
-                            text_button(
-                                item_id("plugin-repository", id),
-                                format!("{}/{}", source.owner, source.name),
-                                palette,
-                                false,
-                            )
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
-                            self.ui.label("plugins.openRepository"),
-                            palette,
-                        ))
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(METADATA_LABEL_WIDTH)
+                                        .text_size(px(11.))
+                                        .text_color(palette.muted)
+                                        .child(self.ui.label("plugins.repository")),
+                                )
+                                .child(tooltip(
+                                    button_feedback(
+                                        div()
+                                            .id(item_id("plugin-repository", id))
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .min_w_0()
+                                            .px_1()
+                                            .py_1()
+                                            .text_size(px(12.))
+                                            .text_color(palette.accent)
+                                            .child(
+                                                div().min_w_0().truncate().child(format!(
+                                                    "{}/{}",
+                                                    source.owner, source.name
+                                                )),
+                                            )
+                                            .child(icon("externalLink", palette.accent, 12.)),
+                                        palette,
+                                    )
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                                    self.ui.label("plugins.openRepository"),
+                                    palette,
+                                )),
+                        )
                         .child(update_button),
                 )
                 .when_some(note, |el, (text, color)| {

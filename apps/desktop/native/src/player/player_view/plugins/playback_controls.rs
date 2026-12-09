@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use gpui::{Context, Div, Pixels, Stateful, Window, div, prelude::*, px};
+use gpui_ce_motion::Frame;
 use openplayer_plugin_sdk::{Action, HostAction, NativePanel, PlaybackControlIcon, PluginManifest};
 use serde_json::{Value, json};
 
@@ -14,7 +17,7 @@ use crate::player::{
     window_layout::COMPACT_WIDTH,
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum PlaybackControlPopup {
     Plugin {
         id: String,
@@ -413,8 +416,23 @@ impl PlayerView {
             )
     }
 
+    pub(in crate::player::player_view) fn sample_playback_control_popup(
+        &mut self,
+        now: Duration,
+        reduced: bool,
+        window: &mut Window,
+    ) -> Frame {
+        self.plugins.playback_popup_entrance.frame(
+            self.plugins.playback_control_popup.as_ref(),
+            now,
+            reduced,
+            window,
+        )
+    }
+
     pub(in crate::player::player_view) fn playback_control_popup(
         &self,
+        motion: Frame,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -506,7 +524,8 @@ impl PlayerView {
             div()
                 .absolute()
                 .right(side)
-                .bottom(bottom)
+                .bottom(bottom - px(motion.target().y_px()))
+                .opacity(motion.target().alpha())
                 .w((viewport.width - side * 2.).min(px(400.)))
                 .rounded(px(14.))
                 .border_1()

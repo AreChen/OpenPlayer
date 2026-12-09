@@ -51,8 +51,9 @@ use self::{
 use super::{
     VideoRenderer,
     controller::Controller,
+    motion::Entrance,
     theme::{Palette, icon, logo},
-    ui_state::UiState,
+    ui_state::{MediaPanel, MenuPosition, UiState},
     updates::{UpdateSmoke, UpdateStatus},
     widgets::{button_feedback, tooltip},
     window_layout::{FitRequest, observe_manual_resize},
@@ -100,6 +101,9 @@ pub(super) struct PlayerView {
     playback_clock: PlaybackClock,
     chrome_motion: MotionState,
     panel_motion: MotionState,
+    settings_entrance: Entrance<String>,
+    media_panel_entrance: Entrance<MediaPanel>,
+    context_entrance: Entrance<MenuPosition>,
     decode_motion: MotionState,
     volume_control: VolumeControl,
     reduced_motion: bool,
@@ -201,6 +205,9 @@ impl PlayerView {
             clock: now,
             chrome_motion: MotionState::default(),
             panel_motion: MotionState::default(),
+            settings_entrance: Entrance::default(),
+            media_panel_entrance: Entrance::default(),
+            context_entrance: Entrance::default(),
             decode_motion: MotionState::default(),
             volume_control: VolumeControl::default(),
             #[cfg(windows)]
@@ -1060,6 +1067,22 @@ impl Render for PlayerView {
             self.reduced_motion,
             window,
         );
+        let now = self.clock.elapsed();
+        let reduced = self.reduced_motion || cx.reduce_motion();
+        let section_motion =
+            self.settings_entrance
+                .frame(self.ui.settings.as_ref(), now, reduced, window);
+        let media_motion =
+            self.media_panel_entrance
+                .frame(self.ui.panel.as_ref(), now, reduced, window);
+        let context_motion = self.context_entrance.frame(
+            self.ui.context.as_ref().map(|menu| &menu.position),
+            now,
+            reduced,
+            window,
+        );
+        self.animate_plugin_details(now, reduced, window);
+        let playback_popup_motion = self.sample_playback_control_popup(now, reduced, window);
 
         let view = cx.weak_entity();
         let release_view = view.clone();
@@ -1131,7 +1154,7 @@ impl Render for PlayerView {
                 .child(self.transport(target.y_px(), volume_allowed, window, cx));
             overlay = overlay.child(controls);
         }
-        if let Some(popup) = self.playback_control_popup(window, cx) {
+        if let Some(popup) = self.playback_control_popup(playback_popup_motion, window, cx) {
             overlay = overlay.child(popup);
         }
         overlay = overlay
@@ -1140,11 +1163,13 @@ impl Render for PlayerView {
                     window,
                     panel.target().alpha().clamp(0., 1.),
                     panel.target().y_px(),
+                    section_motion,
+                    media_motion,
                     cx,
                 ))
             })
             .when_some(self.ui.context.as_ref(), |el, menu| {
-                el.child(self.context_menu(menu, window, cx))
+                el.child(self.context_menu(menu, context_motion, window, cx))
             })
             .when_some(self.indicator.as_ref(), |el, (glyph, value)| {
                 el.child(

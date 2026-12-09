@@ -46,6 +46,9 @@
   "chevronDown": {
     "path": "m6 9 6 6 6-6"
   },
+  "externalLink": {
+    "path": "M14 4h6v6m0-6-9 9m7 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"
+  },
   "record": {
     "path": "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z",
     "filled": true

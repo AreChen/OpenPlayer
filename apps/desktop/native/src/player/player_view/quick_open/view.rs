@@ -41,6 +41,14 @@ impl PlayerView {
             _ => 0,
         };
         let listing = picker.listing_motion.sample(now, reduced, entry_count);
+        let context_motion =
+            picker
+                .context_entrance
+                .frame(picker.context.as_ref(), now, reduced, window);
+        let toolbar_motion =
+            picker
+                .toolbar_entrance
+                .frame(picker.toolbar_menu.as_ref(), now, reduced, window);
         if (search_frame.is_animating() || picker.listing_motion.is_animating())
             && window.visibility().is_visible()
         {
@@ -158,10 +166,10 @@ impl PlayerView {
                     .child(self.quick_footer(cx)),
             )
             .when_some(picker.context.as_ref(), |el, menu| {
-                el.child(self.quick_entry_menu(menu, window, cx))
+                el.child(self.quick_entry_menu(menu, context_motion, window, cx))
             })
             .when_some(picker.toolbar_menu.as_ref(), |el, menu| {
-                el.child(self.quick_toolbar_menu(menu, window, cx))
+                el.child(self.quick_toolbar_menu(menu, toolbar_motion, window, cx))
             })
     }
 

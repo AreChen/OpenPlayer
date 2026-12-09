@@ -136,7 +136,7 @@ pub(super) struct ContextMenu {
     pub items: Vec<MenuItem>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum MenuPosition {
     Pointer { x: f32, y: f32 },
 }

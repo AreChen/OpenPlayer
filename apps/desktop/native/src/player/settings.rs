@@ -5,6 +5,7 @@ use gpui::{
     Context, Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, Window, div,
     prelude::*, px, rgba,
 };
+use gpui_ce_motion::Frame;
 use serde_json::{Value, json};
 
 #[cfg(windows)]
@@ -22,6 +23,7 @@ impl PlayerView {
     pub(super) fn settings_dialog(
         &self,
         section: &str,
+        motion: Frame,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -37,11 +39,16 @@ impl PlayerView {
         ];
         let size = window.viewport_size();
         let compact = size.width < COMPACT_WIDTH;
+        let width = (size.width - px(if compact { 20. } else { 56. })).min(px(760.));
+        let nav_width = px(if compact { 108. } else { 158. });
+        let content_padding = px(if compact { 8. } else { 16. });
         let content = match section {
             "playback" => self.playback_settings(cx),
             "toolbar" => self.toolbar_settings(cx),
             "shortcuts" => self.shortcut_settings(cx),
-            "plugins" => self.plugin_settings(cx),
+            "plugins" => {
+                self.plugin_settings(width - nav_width - content_padding * 2. >= px(430.), cx)
+            }
             "about" => self.about(cx),
             _ => self.appearance(cx),
         };
@@ -51,8 +58,13 @@ impl PlayerView {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(if compact { 8. } else { 16. }))
-            .child(content);
+            .p(content_padding)
+            .child(
+                content
+                    .relative()
+                    .top(px(motion.target().y_px()))
+                    .opacity(motion.target().alpha()),
+            );
         #[cfg(windows)]
         let content = content.when(section == "plugins", |content| {
             content.track_scroll(&self.plugin_settings_scroll)
@@ -71,7 +83,7 @@ impl PlayerView {
             )
             .child(
                 div()
-                    .w((size.width - px(if compact { 20. } else { 56. })).min(px(760.)))
+                    .w(width)
                     .h((size.height - px(56.)).min(px(640.)))
                     .flex()
                     .flex_col()
@@ -129,10 +141,10 @@ impl PlayerView {
                             .child(
                                 div()
                                     .id("settings-navigation")
-                                    .w(px(if compact { 108. } else { 158. }))
+                                    .w(nav_width)
                                     .flex_none()
                                     .overflow_y_scroll()
-                                    .p_3()
+                                    .p(px(if compact { 8. } else { 12. }))
                                     .flex()
                                     .flex_col()
                                     .gap_1()
@@ -143,10 +155,15 @@ impl PlayerView {
                                         command(
                                             row(id, palette, id == section)
                                                 .gap_2()
+                                                .when(compact, |item| {
+                                                    item.px_2().text_size(px(12.))
+                                                })
                                                 .when(!compact, |item| {
                                                     item.child(icon(glyph, palette.accent, 17.))
                                                 })
-                                                .child(ui.label(&format!("settings.nav.{id}"))),
+                                                .child(div().min_w_0().truncate().child(
+                                                    ui.label(&format!("settings.nav.{id}")),
+                                                )),
                                             "settingsSection",
                                             json!(id),
                                             true,

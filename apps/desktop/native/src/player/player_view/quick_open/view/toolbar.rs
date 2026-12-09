@@ -2,6 +2,7 @@ use gpui::{
     Context, Div, ElementId, MouseButton, Pixels, Point, Rgba, SharedString, Stateful, Window, div,
     prelude::*, px,
 };
+use gpui_ce_motion::Frame;
 
 use super::{
     super::{PlayerView, QuickOpenMode},
@@ -13,13 +14,13 @@ use crate::player::{
     widgets::{icon_button_box, row},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(in crate::player::player_view::quick_open) struct ToolbarMenu {
     kind: MenuKind,
     anchor: Point<Pixels>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum MenuKind {
     Sort,
     Category,
@@ -168,6 +169,7 @@ impl PlayerView {
     pub(super) fn quick_toolbar_menu(
         &self,
         menu: &ToolbarMenu,
+        motion: Frame,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -220,7 +222,8 @@ impl PlayerView {
                 div()
                     .absolute()
                     .left(left)
-                    .top(top)
+                    .top(top + px(motion.target().y_px()))
+                    .opacity(motion.target().alpha())
                     .w(width)
                     .p_1()
                     .gap_1()

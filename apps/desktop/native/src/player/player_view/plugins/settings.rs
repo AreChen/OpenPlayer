@@ -1,0 +1,463 @@
+use std::{cell::Cell, f32::consts::FRAC_PI_2, rc::Rc, time::Duration};
+
+use gpui::{
+    Context, Div, FontWeight, Pixels, Stateful, Transformation, Window, canvas, div, prelude::*,
+    px, radians,
+};
+use gpui_ce_motion::MotionState;
+use openplayer_plugin_sdk::{Permission, PluginManifest};
+use serde_json::{Value, json};
+
+use super::{PlayerView, playback_controls};
+#[cfg(windows)]
+use crate::player::video::VideoEffect;
+use crate::player::{
+    locale,
+    motion::disclosure_frame,
+    theme::icon,
+    widgets::{command, heading, item_id, text_button, tooltip},
+};
+
+pub(super) const METADATA_LABEL_WIDTH: Pixels = px(68.);
+
+#[derive(Default)]
+pub(super) struct DetailMotion {
+    state: MotionState,
+    height: Rc<Cell<Pixels>>,
+    progress: f32,
+    animating: bool,
+}
+
+impl DetailMotion {
+    fn body(&self, details: Div, open: bool) -> Div {
+        let height = self.height.clone();
+        let animating = self.animating;
+        let measure = canvas(
+            move |bounds, window, _| {
+                if height.replace(bounds.size.height) != bounds.size.height
+                    && animating
+                    && window.visibility().is_visible()
+                {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .overflow_hidden()
+            .opacity(self.progress)
+            .when(self.animating, |el| {
+                el.h((self.height.get() * self.progress).max(px(0.5)))
+            })
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .child(details)
+                    .child(measure),
+            )
+            .when(!open, |el| el.child(div().absolute().inset_0().occlude()))
+    }
+}
+
+impl PlayerView {
+    pub(in crate::player::player_view) fn animate_plugin_details(
+        &mut self,
+        now: Duration,
+        reduced: bool,
+        window: &mut Window,
+    ) {
+        if self.ui.settings.as_deref() != Some("plugins") {
+            return;
+        }
+        let details = &mut self.plugins.detail_motion;
+        let expanded = self.plugins.expanded_plugin.as_ref();
+        if let Some(id) = expanded.filter(|id| !details.contains_key(*id)) {
+            details.insert(id.clone(), DetailMotion::default());
+        }
+        details.retain(|id, motion| {
+            let frame = disclosure_frame(
+                &mut motion.state,
+                expanded == Some(id),
+                now,
+                reduced,
+                window,
+            );
+            motion.progress = frame.target().alpha();
+            motion.animating = frame.is_animating();
+            frame.is_mounted()
+        });
+    }
+
+    pub(in crate::player) fn plugin_settings(&self, wide: bool, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        let ui = &self.ui;
+        let chinese = locale::resolve_language(&ui.language) == "zh-CN";
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .pb_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(heading(ui.label("settings.nav.plugins"), palette)),
+                    )
+                    .child(command(
+                        text_button(
+                            "manage-playback-bar",
+                            ui.label("settings.toolbar.manage"),
+                            palette,
+                            false,
+                        ),
+                        "settingsSection",
+                        json!("toolbar"),
+                        true,
+                        cx,
+                    ))
+                    .child(command(
+                        text_button("plugins-folder", ui.label("plugins.folder"), palette, false),
+                        "openPluginDirectory",
+                        Value::Null,
+                        true,
+                        cx,
+                    ))
+                    .child(command(
+                        text_button("rescan-plugins", ui.label("plugins.rescan"), palette, false),
+                        "reloadPlugins",
+                        Value::Null,
+                        !self.plugins.busy,
+                        cx,
+                    )),
+            )
+            .when(self.plugins.busy, |el| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(ui.label("plugins.working")),
+                )
+            })
+            .when_some(self.plugins.message.as_ref(), |el, message| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette.accent)
+                        .child(message.clone()),
+                )
+            });
+        let Some(registry) = &self.plugins.registry else {
+            return panel;
+        };
+        panel
+            .children(registry.plugins().map(|plugin| {
+                let open = self.plugins.expanded_plugin.as_deref() == Some(plugin.id.as_str());
+                let enabled = self.is_plugin_enabled(registry, &plugin.id);
+                let motion = self.plugins.detail_motion.get(&plugin.id);
+                let progress = motion.map_or(0., |motion| motion.progress);
+                div()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(px(12.))
+                    .bg(palette.strong)
+                    .border_1()
+                    .border_color(palette.line)
+                    .child(self.plugin_summary(plugin, chinese, enabled, wide, progress, cx))
+                    .when_some(motion, |card, motion| {
+                        card.child(motion.body(
+                            self.plugin_details(plugin, enabled, chinese, wide, cx),
+                            open,
+                        ))
+                    })
+            }))
+            .children(registry.diagnostics().iter().map(|message| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.danger)
+                    .child(message.clone())
+            }))
+    }
+
+    fn plugin_summary(
+        &self,
+        plugin: &PluginManifest,
+        chinese: bool,
+        enabled: bool,
+        wide: bool,
+        progress: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = self.palette;
+        let glyph = plugin
+            .playback_control
+            .as_ref()
+            .map_or("plugin", |control| {
+                playback_controls::control_icon(control.icon)
+            });
+        let name = plugin.name.get(chinese).to_owned();
+        let status = self.ui.label(if enabled {
+            "plugins.enabled"
+        } else {
+            "plugins.disabled"
+        });
+        let status_color = if enabled {
+            palette.accent
+        } else {
+            palette.muted
+        };
+        let caret = icon("chevronRight", palette.muted, 13.)
+            .with_transformation(Transformation::rotate(radians(FRAC_PI_2 * progress)));
+        let header = div()
+            .id(item_id("plugin-details", &plugin.id))
+            .flex()
+            .items_center()
+            .min_h(px(46.))
+            .gap_2()
+            .px_3()
+            .py_1()
+            .hover(move |style| style.bg(palette.control))
+            .active(move |style| style.bg(palette.accent_soft))
+            .child(
+                div()
+                    .size(px(28.))
+                    .flex_none()
+                    .rounded(px(7.))
+                    .bg(palette.accent_soft)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(glyph, palette.accent, 16.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name.clone()),
+            )
+            .when(wide, |el| {
+                el.when_some(plugin.author.as_ref(), |el, author| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(140.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(palette.muted)
+                            .child(author.clone()),
+                    )
+                })
+            })
+            .child(
+                div()
+                    .max_w(px(65.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(palette.faint)
+                    .child(format!("v{}", plugin.version)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded_full()
+                    .bg(if enabled {
+                        palette.accent_soft
+                    } else {
+                        palette.control
+                    })
+                    .px_2()
+                    .py(px(3.))
+                    .text_size(px(11.))
+                    .text_color(status_color)
+                    .child(div().size(px(5.)).rounded_full().bg(status_color))
+                    .child(status),
+            )
+            .child(caret);
+        command(
+            tooltip(header, format!("{name} · {}", plugin.id), palette),
+            "expandPluginSettings",
+            json!(plugin.id),
+            true,
+            cx,
+        )
+    }
+
+    fn plugin_details(
+        &self,
+        plugin: &PluginManifest,
+        enabled: bool,
+        chinese: bool,
+        wide: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = self.palette;
+        let ui = &self.ui;
+        let actions = plugin
+            .actions
+            .iter()
+            .filter(|action| enabled && playback_controls::action_supported(&action.command))
+            .map(|action| {
+                command(
+                    text_button(
+                        item_id(&plugin.id, &action.id),
+                        action.label.get(chinese).to_owned(),
+                        palette,
+                        action.command.panel().is_some(),
+                    )
+                    .px_2(),
+                    "runPluginAction",
+                    json!([plugin.id, action.id]),
+                    !self.plugins.busy,
+                    cx,
+                )
+            });
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pt_3()
+            .pb_3()
+            .mx_3()
+            .border_t_1()
+            .border_color(palette.line)
+            .when_some(plugin.description.as_ref(), |el, description| {
+                el.child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .child(description.get(chinese).to_owned()),
+                )
+            })
+            .when(!wide, |el| {
+                el.when_some(plugin.author.as_ref(), |el, author| {
+                    el.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child(author.clone()),
+                    )
+                })
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w(METADATA_LABEL_WIDTH)
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(palette.muted)
+                            .child(ui.label("plugins.permissions")),
+                    )
+                    .children(plugin.permissions.iter().map(|permission| {
+                        div()
+                            .rounded(px(5.))
+                            .bg(palette.control)
+                            .px_2()
+                            .py(px(3.))
+                            .text_size(px(11.))
+                            .child(ui.label(permission_label(*permission)))
+                    })),
+            )
+            .children(self.plugin_repository_controls(plugin, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(palette.line)
+                    .child(div().flex().min_w_0().flex_wrap().gap_2().children(actions))
+                    .child(command(
+                        text_button(
+                            item_id("plugin-enabled", &plugin.id),
+                            ui.label(if enabled {
+                                "plugins.disable"
+                            } else {
+                                "plugins.enable"
+                            }),
+                            palette,
+                            !enabled,
+                        )
+                        .px_2(),
+                        "togglePlugin",
+                        json!(plugin.id),
+                        !self.plugins.busy,
+                        cx,
+                    )),
+            );
+        #[cfg(windows)]
+        let body = body.children(
+            [VideoEffect::FrameGeneration, VideoEffect::NeuralRendering]
+                .into_iter()
+                .filter_map(|effect| {
+                    self.plugins
+                        .video_effect_panel(effect)
+                        .filter(|panel| panel.plugin == plugin.id)
+                        .map(|panel| (effect, panel))
+                })
+                .map(|(effect, panel)| {
+                    div()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(palette.line)
+                        .child(self.video_effect_fields(effect, panel, cx))
+                }),
+        );
+        body
+    }
+
+    pub(in crate::player::player_view) fn toggle_plugin_details(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugins.expanded_plugin.as_deref() == Some(id) {
+            self.plugins.expanded_plugin = None;
+        } else if self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.plugin(id))
+            .is_some()
+        {
+            self.plugins.expanded_plugin = Some(id.to_owned());
+        }
+        cx.notify();
+    }
+}
+
+fn permission_label(permission: Permission) -> &'static str {
+    match permission {
+        Permission::OpenStream => "plugins.openStream",
+        Permission::Capture => "plugins.capture",
+        Permission::SubtitleStyle => "plugins.subtitleStyle",
+        Permission::FrameGeneration => "plugins.frameGeneration",
+        Permission::NeuralRendering => "plugins.neuralRendering",
+    }
+}

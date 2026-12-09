@@ -12,6 +12,7 @@ mod capture;
 mod controller;
 mod locale;
 mod media_info;
+mod motion;
 mod panels;
 mod player_view;
 mod render_context;

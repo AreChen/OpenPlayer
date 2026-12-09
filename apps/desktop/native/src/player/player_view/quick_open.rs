@@ -21,7 +21,10 @@ use serde_json::json;
 use super::PlayerView;
 use crate::{
     media_paths::is_supported_media_path,
-    player::browser_options::{BrowserOptions, Sort},
+    player::{
+        browser_options::{BrowserOptions, Sort},
+        motion::Entrance,
+    },
 };
 
 use address::AddressInput;
@@ -47,6 +50,8 @@ pub(super) struct QuickOpen {
     show_media_favorites: bool,
     context: Option<view::QuickEntryContext>,
     toolbar_menu: Option<view::ToolbarMenu>,
+    context_entrance: Entrance<view::QuickEntryContext>,
+    toolbar_entrance: Entrance<view::ToolbarMenu>,
     selected: BTreeSet<usize>,
     scroll: UniformListScrollHandle,
     history: Vec<PathBuf>,
@@ -160,6 +165,8 @@ impl PlayerView {
             show_media_favorites: false,
             context: None,
             toolbar_menu: None,
+            context_entrance: Entrance::default(),
+            toolbar_entrance: Entrance::default(),
             selected: BTreeSet::new(),
             scroll: UniformListScrollHandle::new(),
             history: vec![directory.clone()],

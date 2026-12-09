@@ -1,4 +1,5 @@
 use gpui::{Context, Div, FontWeight, Pixels, SharedString, Window, div, prelude::*, px, rgba};
+use gpui_ce_motion::Frame;
 use serde_json::{Value, json};
 
 use super::{
@@ -19,6 +20,8 @@ impl PlayerView {
         window: &Window,
         opacity: f32,
         slide: f32,
+        section_motion: Frame,
+        media_motion: Frame,
         cx: &Context<Self>,
     ) -> Div {
         let mut surface = div().absolute().inset_0().opacity(opacity);
@@ -26,10 +29,10 @@ impl PlayerView {
             surface = surface.child(self.playlist(window, slide, cx));
         }
         if let Some(panel) = self.ui.panel {
-            surface = surface.child(self.media_panel(panel, window, slide, cx));
+            surface = surface.child(self.media_panel(panel, window, media_motion, cx));
         }
         if let Some(section) = self.ui.settings.as_deref() {
-            surface = surface.child(self.settings_dialog(section, window, cx));
+            surface = surface.child(self.settings_dialog(section, section_motion, window, cx));
         }
         if let Some(stream) = self.ui.stream.as_ref() {
             surface = surface.child(self.stream_dialog(stream, window, cx));
@@ -40,6 +43,7 @@ impl PlayerView {
     pub(super) fn context_menu(
         &self,
         menu: &ContextMenu,
+        motion: Frame,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -53,7 +57,8 @@ impl PlayerView {
         div()
             .absolute()
             .left(x)
-            .top(y)
+            .top(y + px(motion.target().y_px()))
+            .opacity(motion.target().alpha())
             .w(px(250.))
             .max_h(height)
             .rounded(px(12.))
@@ -259,13 +264,13 @@ impl PlayerView {
         &self,
         panel: MediaPanel,
         window: &Window,
-        slide: f32,
+        motion: Frame,
         cx: &Context<Self>,
     ) -> Div {
         let ui = &self.ui;
         let palette = self.palette;
         let viewport = window.viewport_size();
-        let bottom = panel_bottom(viewport.width, 117.) - px(slide);
+        let bottom = panel_bottom(viewport.width, 117.) - px(motion.target().y_px());
         let (title, kind, width, body) =
             match panel {
                 MediaPanel::Speed => {
@@ -333,6 +338,7 @@ impl PlayerView {
                 px(24.)
             })
             .bottom(bottom)
+            .opacity(motion.target().alpha())
             .w(px(width).min(viewport.width - px(20.)))
             .rounded(px(14.))
             .bg(palette.strong)
