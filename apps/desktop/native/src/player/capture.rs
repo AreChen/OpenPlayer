@@ -54,7 +54,32 @@ pub(super) fn save_screenshot(
 ) -> Result<PathBuf> {
     ensure_source(mpv, source)?;
     let file = reserve_file(directory, "OpenPlayer-", format.extension())?;
-    let path = file_path(&file)?;
+    if let Err(error) = write_screenshot(mpv, &file, format) {
+        let output_format = match format {
+            ImageFormat::Png => return Err(error),
+            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+            ImageFormat::Webp => image::ImageFormat::WebP,
+        };
+        // Distribution builds can omit the FFmpeg encoder for the requested format.
+        let fallback = (|| -> Result<()> {
+            ensure_source(mpv, source)?;
+            let png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
+            write_screenshot(mpv, &png, ImageFormat::Png)?;
+            image::open(&png)?.save_with_format(&file, output_format)?;
+            Ok(())
+        })();
+        fallback.with_context(|| format!("Could not use the image encoder after {error:#}"))?;
+    }
+    ensure_source(mpv, source)?;
+    ensure!(
+        file.metadata()?.len() > 0,
+        "Could not capture the current frame"
+    );
+    Ok(file.keep()?)
+}
+
+fn write_screenshot(mpv: &Mpv, file: &Path, format: ImageFormat) -> Result<()> {
+    let path = file_path(file)?;
     // mpv detaches screenshot writing from its core using a copy of these options.
     let fast_compression = match format {
         ImageFormat::Png => Some(("screenshot-png-compression", 2)),
@@ -69,13 +94,7 @@ pub(super) fn save_screenshot(
     if let Some((name, previous)) = restore {
         let _ = mpv.set_property(name, previous);
     }
-    result?;
-    ensure_source(mpv, source)?;
-    ensure!(
-        file.metadata()?.len() > 0,
-        "Could not capture the current frame"
-    );
-    Ok(file.keep()?)
+    result.with_context(|| format!("Write {} screenshot with mpv", format.extension()))
 }
 
 fn ensure_source(mpv: &Mpv, source: &str) -> Result<()> {
