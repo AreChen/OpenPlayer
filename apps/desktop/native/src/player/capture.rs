@@ -20,6 +20,7 @@ pub(super) use encoder::recording_encoding_available;
 
 const LIVE_TRAILER_TIMEOUT: Duration = Duration::from_secs(2);
 const MINIMUM_CLIP_LENGTH: f64 = 0.05;
+pub(super) const LOCAL_RECORDING_PREROLL: &str = "4MiB";
 // The buffer advances to the next keyframe if playback starts between keyframes.
 const CLIP_KEYFRAME_MARGIN: f64 = 2.;
 const CLIP_CACHE: [(&str, &str); 3] = [
@@ -452,6 +453,8 @@ mod tests {
             init.set_option("vo", "null")?;
             init.set_option("ao", "null")?;
             init.set_option("keep-open", true)?;
+            init.set_option("demuxer-seekable-cache", "yes")?;
+            init.set_option("demuxer-max-back-bytes", LOCAL_RECORDING_PREROLL)?;
             init.set_option("pause", true)
         })?)
     }
@@ -522,7 +525,10 @@ mod tests {
             .map(|(name, _)| mpv.get_property::<String>(name))
             .collect::<libmpv2::Result<Vec<_>>>()?;
         mpv.command("loadfile", &[file_path(&source)?])?;
-        wait_for(&mpv, || playback_time(&mpv).is_ok())?;
+        mpv.set_property("pause", false)?;
+        wait_for(&mpv, || playback_time(&mpv).is_ok_and(|time| time >= 3.))?;
+        mpv.set_property("pause", true)?;
+        let start = playback_time(&mpv)?;
 
         let mut capture = Recording::start(
             &mpv,
@@ -531,7 +537,9 @@ mod tests {
             RecordingFormat::Mkv,
         )?;
         mpv.set_property("pause", false)?;
-        wait_for(&mpv, || playback_time(&mpv).is_ok_and(|time| time >= 2.))?;
+        wait_for(&mpv, || {
+            playback_time(&mpv).is_ok_and(|time| time >= start + 2.)
+        })?;
         capture.stop(&mpv)?;
         mpv.command("seek", &["8", "absolute+exact"])?;
         mpv.command("loadfile", &[file_path(&replacement)?])?;
@@ -539,7 +547,7 @@ mod tests {
         let clip = probe_local(&path)?;
         let duration = clip.duration_seconds.context("Clip duration unavailable")?;
         assert!(
-            (1.0..4.0).contains(&duration),
+            (1.5..4.0).contains(&duration),
             "Clip duration was {duration}"
         );
         assert_eq!(

@@ -2,12 +2,24 @@ use std::{collections::HashMap, path::Path};
 
 use libmpv2::Mpv;
 
-use crate::media_paths::{discover_sidecar_subtitles, is_hls_manifest_media_url};
+use crate::{
+    media_paths::{discover_sidecar_subtitles, is_hls_manifest_media_url},
+    player::capture::LOCAL_RECORDING_PREROLL,
+};
 
 use super::Media;
 
 pub(super) fn loadfile(mpv: &Mpv, media: &Media, resume: f64) -> libmpv2::Result<()> {
-    let options = if media.network && is_hls_manifest_media_url(&media.source) {
+    let options = if !media.network {
+        // Keep packets already consumed by the decoder available when recording starts.
+        let preroll =
+            format!("demuxer-seekable-cache=yes,demuxer-max-back-bytes={LOCAL_RECORDING_PREROLL}");
+        if resume > 0. {
+            Some(format!("{preroll},start={resume}"))
+        } else {
+            Some(preroll)
+        }
+    } else if is_hls_manifest_media_url(&media.source) {
         // Keep live manifests in the HLS demuxer as their media window advances.
         Some("demuxer=+lavf,demuxer-lavf-format=hls".to_owned())
     } else if resume > 0. {
@@ -160,6 +172,11 @@ mod tests {
                 break;
             }
         }
+        assert_eq!(
+            mpv.get_property::<String>("demuxer-seekable-cache")
+                .unwrap(),
+            "yes"
+        );
 
         let existing = external_subtitles(&mpv);
         assert!(
