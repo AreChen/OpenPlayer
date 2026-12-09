@@ -26,6 +26,8 @@ use crate::{
 };
 
 use self::preferences::{Preferences, storage_directory};
+#[cfg(windows)]
+use super::video::{ComputeGpuId, ComputeGpuPreferences, NeuralRenderingParameters, VideoEffect};
 use super::{
     browser_options::BrowserOptions,
     ui_state::{HistoryEntry, NamedItem, Track, UiState},
@@ -84,6 +86,11 @@ pub(super) struct Controller {
     store_path: PathBuf,
     preferences: Preferences,
     plugin_enablement: BTreeMap<String, bool>,
+    plugin_playback_controls: BTreeMap<String, bool>,
+    #[cfg(windows)]
+    neural_rendering: NeuralRenderingParameters,
+    #[cfg(windows)]
+    compute_gpus: ComputeGpuPreferences,
     favorite_directories: Vec<PathBuf>,
     favorite_media: Vec<PathBuf>,
     media_browser_options: BrowserOptions,
@@ -117,6 +124,11 @@ impl Controller {
             store_path,
             preferences,
             plugin_enablement: BTreeMap::new(),
+            plugin_playback_controls: BTreeMap::new(),
+            #[cfg(windows)]
+            neural_rendering: NeuralRenderingParameters::default(),
+            #[cfg(windows)]
+            compute_gpus: ComputeGpuPreferences::default(),
             favorite_directories: Vec::new(),
             favorite_media: Vec::new(),
             media_browser_options: BrowserOptions::default(),
@@ -219,9 +231,73 @@ impl Controller {
         self.schedule_settings();
     }
 
+    pub(super) fn plugin_playback_control_visible(&self, id: &str, default: bool) -> bool {
+        self.plugin_playback_controls
+            .get(id)
+            .copied()
+            .unwrap_or(default)
+    }
+
+    pub(super) fn set_plugin_playback_control_visible(&mut self, id: &str, visible: bool) {
+        self.plugin_playback_controls.insert(id.to_owned(), visible);
+        self.preferences.set(
+            preferences::PLUGIN_PLAYBACK_CONTROLS,
+            Some(
+                serde_json::to_string(&self.plugin_playback_controls).expect("boolean preferences"),
+            ),
+        );
+        self.schedule_settings();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn neural_rendering_parameters(&self) -> NeuralRenderingParameters {
+        self.neural_rendering
+    }
+
+    #[cfg(windows)]
+    pub(super) fn compute_gpus(&self) -> ComputeGpuPreferences {
+        self.compute_gpus
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_compute_gpu(&mut self, effect: VideoEffect, id: Option<ComputeGpuId>) {
+        if self.compute_gpus.selected(effect) == id {
+            return;
+        }
+        self.compute_gpus.set(effect, id);
+        self.preferences.set(
+            preferences::COMPUTE_GPUS,
+            Some(serde_json::to_string(&self.compute_gpus).expect("GPU UUID preferences")),
+        );
+        self.schedule_settings();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_neural_rendering_parameters(
+        &mut self,
+        parameters: NeuralRenderingParameters,
+    ) {
+        let parameters = parameters.bounded();
+        if self.neural_rendering == parameters {
+            return;
+        }
+        self.neural_rendering = parameters;
+        self.preferences.set(
+            preferences::NEURAL_RENDERING,
+            Some(serde_json::to_string(&parameters).expect("numeric neural rendering preferences")),
+        );
+        self.schedule_settings();
+    }
+
     pub(super) fn plugin_media(&self) -> Option<(Arc<Mpv>, &str)> {
         self.ui.loaded.then_some(())?;
         Some((self.mpv.clone()?, &self.current.as_ref()?.source))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn plugin_local_video(&self) -> Option<(Arc<Mpv>, &str)> {
+        (!self.current.as_ref()?.network && !self.ui.audio_only).then_some(())?;
+        self.plugin_media()
     }
 
     pub(super) fn media_browser_options(&self) -> BrowserOptions {
@@ -764,6 +840,9 @@ impl Controller {
             _ => return Ok(()),
         };
         Self::apply_track(&mpv, property, id)?;
+        if property == "vid" {
+            self.reanchor_timeline();
+        }
         if property == "sid"
             && !self.private_playback
             && let Some(media) = self.current.as_ref().filter(|media| !media.network)

@@ -44,5 +44,13 @@
         "scale": 1.25
       }
     }
-  ]
+  ],
+  "playbackControl": {
+    "icon": "subtitles",
+    "actions": [
+      "smaller",
+      "reset",
+      "larger"
+    ]
+  }
 }

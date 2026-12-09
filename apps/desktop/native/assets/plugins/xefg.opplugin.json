@@ -1,0 +1,31 @@
+{
+  "apiVersion": 2,
+  "id": "dev.openplayer.xefg",
+  "version": "2.0.0",
+  "name": {
+    "en": "XeFG",
+    "zhCn": "XeFG 插帧"
+  },
+  "permissions": [
+    "frameGeneration"
+  ],
+  "actions": [
+    {
+      "id": "open-frame-generation",
+      "label": {
+        "en": "Open XeFG settings…",
+        "zhCn": "打开 XeFG 设置…"
+      },
+      "command": {
+        "type": "openFrameGeneration"
+      }
+    }
+  ],
+  "playbackControl": {
+    "icon": "frames",
+    "actions": [
+      "open-frame-generation"
+    ],
+    "defaultVisible": true
+  }
+}

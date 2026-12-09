@@ -1,4 +1,10 @@
-use std::{ffi::c_void, rc::Rc, sync::Arc};
+mod adapters;
+mod frame_generation;
+mod nr;
+mod source_pacing;
+mod xefg;
+
+use std::{cell::RefCell, ffi::c_void, rc::Rc, sync::Arc};
 
 use super::render_context::{RenderContext, mpv_result, param_end, render_param};
 use anyhow::{Context, Result, anyhow};
@@ -25,6 +31,16 @@ use windows::{
     core::{IUnknown, Interface},
 };
 
+pub(super) use adapters::{ComputeAdapter, ComputeGpuId, ComputeGpuPreferences, compute_adapters};
+pub(super) use frame_generation::{
+    EnhancementConfig, EnhancementFrame, EnhancementPlayback, EnhancementSession,
+    FrameGenerationActivity, VerifiedXeFg, VideoEffect,
+};
+pub(super) use nr::{
+    NR_FRAME_LIMITS, NeuralRenderingParameters, NeuralRenderingStyle, NeuralRuntimeBusy,
+    VerifiedNrRuntime,
+};
+
 // libmpv2-sys predates the D3D11 declarations in mpv 0.42.0's render.h and
 // render_d3d11.h. The two C parameter structs each contain one COM pointer.
 const D3D11_INIT_PARAMS: sys::mpv_render_param_type = 21;
@@ -41,12 +57,35 @@ pub(super) struct VideoRenderer {
     device: ID3D11Device,
     immediate: ID3D11DeviceContext,
     surface: Option<VideoSurface>,
+    enhancement: Option<EnhancementSession>,
+    redraw: bool,
 }
 
 struct VideoSurface {
     portal: WindowCompositionSurface,
     swap_chain: IDXGISwapChain1,
+    visible_chain: Rc<RefCell<IDXGISwapChain1>>,
     bounds: Bounds<DevicePixels>,
+}
+
+impl VideoSurface {
+    fn show(&self, window: &Window, chain: &IDXGISwapChain1) -> Result<()> {
+        let composition = window.enable_window_composition()?;
+        let attachment = self.portal.platform_surface()?;
+        set_visual_content(attachment.platform_handle()?, chain)?;
+        // GPUI skips unchanged bounds. Reapplying layer order commits the new content.
+        let overlay = composition.overlay_surface();
+        if let Err(error) = composition.place_below(self.portal.id(), overlay) {
+            let previous = self.visible_chain.borrow();
+            if let Ok(handle) = attachment.platform_handle() {
+                let _ = set_visual_content(handle, &previous);
+            }
+            let _ = composition.place_below(self.portal.id(), overlay);
+            return Err(error);
+        }
+        *self.visible_chain.borrow_mut() = chain.clone();
+        Ok(())
+    }
 }
 
 impl VideoRenderer {
@@ -59,6 +98,8 @@ impl VideoRenderer {
                 device,
                 immediate,
                 surface: None,
+                enhancement: None,
+                redraw: false,
             },
             updates,
         ))
@@ -88,12 +129,16 @@ impl VideoRenderer {
         };
         let composition = window.enable_window_composition()?;
         let portal = composition.create_native_surface()?;
+        let visible_chain = Rc::new(RefCell::new(swap_chain.clone()));
         let attach = (|| {
             let attachment = portal.platform_surface()?;
             set_visual_content(attachment.platform_handle()?, &swap_chain)?;
-            let chain = swap_chain.clone();
+            let visible_chain = Rc::downgrade(&visible_chain);
             attachment.set_compositor_recreated_callback(Rc::new(move |visual| {
-                set_visual_content(visual, &chain)
+                if let Some(chain) = visible_chain.upgrade() {
+                    set_visual_content(visual, &chain.borrow())?;
+                }
+                Ok(())
             }))?;
             attachment.set_bounds(bounds)
         })();
@@ -104,6 +149,7 @@ impl VideoRenderer {
         self.surface = Some(VideoSurface {
             portal,
             swap_chain,
+            visible_chain,
             bounds,
         });
         eprintln!("D3D11 video swap chain attached to the GPUI window");
@@ -111,6 +157,9 @@ impl VideoRenderer {
     }
 
     pub(super) fn detach(&mut self, window: &Window) {
+        if let Err(error) = self.stop_enhancement(window) {
+            eprintln!("Stop video enhancement: {error:#}");
+        }
         if let Some(surface) = self.surface.take()
             && let Err(error) = window
                 .enable_window_composition()
@@ -147,7 +196,10 @@ impl VideoRenderer {
             surface.bounds = bounds;
         }
         let flags = unsafe { sys::mpv_render_context_update(self.render.raw.as_ptr()) };
-        if resized || flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0 {
+        if std::mem::take(&mut self.redraw)
+            || resized
+            || flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
+        {
             let texture = unsafe { surface.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };
             self.render.draw(&texture)?;
             unsafe {
@@ -246,5 +298,25 @@ impl RenderContext {
             sys::mpv_render_context_render(self.raw.as_ptr(), params.as_mut_ptr())
         })
         .context("render video into the DXGI back buffer")
+    }
+
+    fn skip_frame(&self) -> Result<()> {
+        let mut enabled = 1_i32;
+        let mut block_for_target_time = 0_i32;
+        let mut params = [
+            render_param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
+                &mut enabled,
+            ),
+            render_param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                &mut block_for_target_time,
+            ),
+            param_end(),
+        ];
+        let raw = self.raw.as_ptr();
+        mpv_result(unsafe { sys::mpv_render_context_render(raw, params.as_mut_ptr()) })?;
+        unsafe { sys::mpv_render_context_report_swap(raw) };
+        Ok(())
     }
 }

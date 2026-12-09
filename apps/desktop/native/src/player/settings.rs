@@ -41,6 +41,18 @@ impl PlayerView {
             "about" => self.about(cx),
             _ => self.appearance(cx),
         };
+        let content = div()
+            .id(SharedString::from(format!("settings-{section}")))
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(if compact { 8. } else { 16. }))
+            .child(content);
+        #[cfg(windows)]
+        let content = content.when(section == "plugins", |content| {
+            content.track_scroll(&self.plugin_settings_scroll)
+        });
         div()
             .absolute()
             .inset_0()
@@ -136,16 +148,7 @@ impl PlayerView {
                                         )
                                     })),
                             )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("settings-{section}")))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .p(px(if compact { 8. } else { 16. }))
-                                    .child(content),
-                            ),
+                            .child(content),
                     ),
             )
     }

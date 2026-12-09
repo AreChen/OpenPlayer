@@ -1,0 +1,668 @@
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, ensure};
+use openplayer_plugin_sdk::FrameGenerationFactor;
+use windows::{
+    Win32::{
+        Foundation::{HWND, LUID},
+        Graphics::{
+            Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D},
+            Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource},
+            Dxgi::{
+                Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
+                DXGI_MATRIX_3X2_F, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain4,
+            },
+        },
+    },
+    core::Interface,
+};
+
+use super::{
+    frame_generation::EnhancementConfig,
+    nr::{NeuralRenderingParameters, NrPreset, NrProcessor},
+};
+
+#[path = "xefg/abi.rs"]
+mod abi;
+#[path = "xefg/gpu.rs"]
+mod gpu;
+
+use abi::{Engine, Marker, ResourceKind, trace, trace_frame};
+use gpu::{COLOR_FORMAT, FrameTextures, Gpu};
+
+const SWAP_CHAIN_BUFFER_COUNT: u32 = 3;
+const MAX_PENDING_PRESENTS: u32 = SWAP_CHAIN_BUFFER_COUNT - 1;
+const STALL_LIMIT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PresentStatus {
+    pub(super) frames_presented: u32,
+    pub(super) frame_generation_result: i32,
+    pub(super) generation_enabled: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct NeuralRenderingFailed;
+
+impl fmt::Display for NeuralRenderingFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DLSS NR failed")
+    }
+}
+
+impl std::error::Error for NeuralRenderingFailed {}
+
+#[derive(Debug)]
+pub(super) struct EnhancementQueueStalled;
+
+impl fmt::Display for EnhancementQueueStalled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("video enhancement queue stalled")
+    }
+}
+
+impl std::error::Error for EnhancementQueueStalled {}
+
+pub(super) struct XeFgSurface {
+    session: Option<Session>,
+}
+
+struct Session {
+    // Release the proxy before destroying the context. The tagged textures
+    // remain alive until after the vendor context has been destroyed.
+    swap_chain: IDXGISwapChain4,
+    engine: Option<Engine>,
+    composition_chain: IDXGISwapChain1,
+    nr_output: Option<ID3D12Resource>,
+    nr: Option<NrProcessor>,
+    textures: FrameTextures,
+    gpu: Gpu,
+    presentation: Option<PresentationBacklog>,
+    viewport: [u32; 2],
+    frame_id: u32,
+    reset_history: bool,
+}
+
+struct PresentationBacklog {
+    observed: u32,
+    pending: u32,
+    last_progress: Instant,
+}
+
+impl PresentationBacklog {
+    fn new(observed: u32) -> Self {
+        Self {
+            observed,
+            pending: 0,
+            last_progress: Instant::now(),
+        }
+    }
+
+    fn observe(&mut self, count: u32, allowed_pending: u32) -> Result<bool> {
+        let completed = count.wrapping_sub(self.observed);
+        if completed != 0 {
+            self.observed = count;
+            self.pending = self.pending.saturating_sub(completed);
+            self.last_progress = Instant::now();
+        }
+        if self.pending <= allowed_pending {
+            return Ok(true);
+        }
+        if self.last_progress.elapsed() >= STALL_LIMIT {
+            return Err(anyhow!(
+                "XeMFG presentation stopped advancing with {} native presents pending (DXGI count {count})",
+                self.pending
+            ))
+            .context(EnhancementQueueStalled);
+        }
+        Ok(false)
+    }
+
+    fn submitted(&mut self, presents: u32) {
+        if self.pending == 0 {
+            self.last_progress = Instant::now();
+        }
+        self.pending = self.pending.saturating_add(presents);
+    }
+}
+
+impl XeFgSurface {
+    pub(super) fn new(
+        hwnd: HWND,
+        device: &ID3D11Device,
+        immediate: &ID3D11DeviceContext,
+        config: &EnhancementConfig,
+        [width, height]: [u32; 2],
+        adapters: [Option<LUID>; 2],
+    ) -> Result<Self> {
+        ensure!(
+            width != 0 && height != 0,
+            "empty enhanced video output size"
+        );
+        let viewport = [width, height];
+        let generation = config.frame_generation();
+        let neural_rendering = config.neural_rendering();
+        let frame_generation = generation.is_some();
+        let [width, height] = if frame_generation {
+            trace("create video effects D3D12 devices, queues and fences");
+            frame_generation_extent(viewport)
+        } else {
+            viewport
+        };
+        let (gpu, factory) = Gpu::new(
+            device,
+            immediate,
+            frame_generation && neural_rendering.is_some(),
+            adapters,
+        )?;
+        ensure!(
+            !frame_generation || gpu.adapter_vendor == 0x10de,
+            "CUDA XeMFG requires an NVIDIA video adapter"
+        );
+        let nr = neural_rendering
+            .map(|runtime| {
+                if frame_generation {
+                    trace("initialize DLSS NR on its processing queue");
+                }
+                NrProcessor::new(
+                    runtime.clone(),
+                    gpu.neural_device(),
+                    gpu.neural_queue(),
+                    width,
+                    height,
+                    NrPreset::Standard,
+                )
+                .context("initialize neural rendering")
+            })
+            .transpose()
+            .context(NeuralRenderingFailed)?;
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width,
+            Height: height,
+            Format: COLOR_FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferCount: SWAP_CHAIN_BUFFER_COUNT,
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            ..Default::default()
+        };
+        let composition_chain = unsafe {
+            if frame_generation {
+                trace("associate the DXGI factory with the video window");
+            }
+            factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
+            if frame_generation {
+                trace("create the DirectComposition swap chain");
+            }
+            factory.CreateSwapChainForComposition(gpu.presentation_queue(), &desc, None)?
+        };
+        let (engine, swap_chain) = if let Some((runtime, factor)) = generation {
+            let mut engine = Engine::new(&runtime.directory, &gpu.device)?;
+            let swap_chain =
+                engine.swap_chain(gpu.presentation_queue(), &composition_chain, factor)?;
+            trace("set the DirectComposition swap chain scale");
+            scale_for_viewport(&composition_chain, viewport, [width, height])?;
+            (Some(engine), swap_chain)
+        } else {
+            (None, composition_chain.cast()?)
+        };
+        if frame_generation {
+            trace("allocate the shared source and guide textures");
+        }
+        let textures = FrameTextures::new(&gpu, width, height, frame_generation, nr.is_some())?;
+        let presentation = frame_generation
+            .then(|| present_count(&composition_chain).map(PresentationBacklog::new))
+            .transpose()?;
+        let mut surface = Self {
+            session: Some(Session {
+                swap_chain,
+                engine,
+                composition_chain,
+                nr_output: None,
+                nr,
+                textures,
+                gpu,
+                presentation,
+                viewport,
+                frame_id: 1,
+                reset_history: true,
+            }),
+        };
+        let session = surface.session.as_mut().unwrap();
+        if frame_generation {
+            trace("initialize the motion and depth guides");
+        }
+        session.textures.initialize_guides(&mut session.gpu)?;
+        if frame_generation {
+            trace("surface ready for portal attachment");
+        }
+        Ok(surface)
+    }
+
+    pub(super) fn composition_chain(&self) -> &IDXGISwapChain1 {
+        &self.session.as_ref().unwrap().composition_chain
+    }
+
+    pub(super) fn input_texture(&self) -> &ID3D11Texture2D {
+        &self.session.as_ref().unwrap().textures.input
+    }
+
+    pub(super) fn set_nr_controls(&mut self, controls: NeuralRenderingParameters) -> bool {
+        let session = self.session.as_mut().unwrap();
+        let Some(nr) = &mut session.nr else {
+            return false;
+        };
+        let changed = nr.set_parameters(controls);
+        if changed {
+            session.nr_output = None;
+            session.reset_history = true;
+        }
+        changed
+    }
+
+    /// Returns false while submitted work still uses the old multiplier.
+    pub(super) fn set_multiplier(&mut self, factor: FrameGenerationFactor) -> Result<bool> {
+        let session = self.session.as_mut().unwrap();
+        if session.engine.as_ref().and_then(Engine::multiplier) == Some(factor) {
+            return Ok(true);
+        }
+        if !session.drained_presentation()? {
+            return Ok(false);
+        }
+        let engine = session.engine.as_mut().context("XeMFG is not active")?;
+        engine.set_multiplier(factor)?;
+        session.reset_history = true;
+        Ok(true)
+    }
+
+    pub(super) fn prepare(&mut self) -> Result<bool> {
+        let session = self.session.as_mut().unwrap();
+        let frame = session.frame_id;
+        let source_available = trace_frame(frame, "poll source completion", || {
+            session.gpu.prepare_input(session.engine.is_some())
+        })?;
+        let output_available = match &mut session.presentation {
+            Some(presentation) => presentation.observe(
+                trace_frame(frame, "read native present count", || {
+                    present_count(&session.composition_chain)
+                })?,
+                MAX_PENDING_PRESENTS,
+            )?,
+            None => true,
+        };
+        if !source_available || !output_available {
+            return Ok(false);
+        }
+        if let Some(engine) = &session.engine {
+            trace_frame(frame, "XeLL sleep", || engine.sleep(frame))?;
+            trace_frame(frame, "XeLL simulation markers", || {
+                engine.marker(frame, Marker::SimulationStart)?;
+                engine.marker(frame, Marker::SimulationEnd)?;
+                engine.marker(frame, Marker::RenderSubmitStart)
+            })?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn timeline_discontinuity_ready(&mut self) -> Result<bool> {
+        let session = self.session.as_mut().unwrap();
+        if !trace_frame(session.frame_id, "check timeline drain", || {
+            session.drained_presentation()
+        })? {
+            return Ok(false);
+        }
+        session.reset_history = true;
+        Ok(true)
+    }
+
+    pub(super) fn present(
+        &mut self,
+        frame_ms: f32,
+        reset_history: bool,
+        generate: bool,
+        process: bool,
+    ) -> Result<PresentStatus> {
+        let session = self.session.as_mut().unwrap();
+        let frame_id = session.frame_id;
+        let mut engine = session.engine.as_mut();
+        let textures = &session.textures;
+        if let Some(engine) = &mut engine {
+            trace_frame(frame_id, "set frame generation enabled", || {
+                engine.set_enabled(generate)
+            })?;
+        }
+        let chain = &session.swap_chain;
+        let back_buffer: ID3D12Resource =
+            trace_frame(frame_id, "get swap chain back buffer", || unsafe {
+                chain.GetBuffer(chain.GetCurrentBackBufferIndex())
+            })?;
+        let reset_nr = reset_history || session.nr_output.is_none();
+        let evaluate = session
+            .nr
+            .as_mut()
+            .filter(|_| process || reset_nr)
+            .map(|nr| {
+                move |list: &ID3D12GraphicsCommandList| {
+                    nr.process(list, textures.neural_input(), reset_nr)
+                        .context("evaluate neural rendering")
+                }
+            });
+        let enhanced = trace_frame(frame_id, "record and submit source frame", || {
+            session.gpu.copy_input(
+                frame_id,
+                textures,
+                session.nr_output.as_ref(),
+                &back_buffer,
+                |list| {
+                    if generate
+                        && let Some(engine) = &engine
+                        && let Some(guides) = &textures.guides
+                    {
+                        engine.tag_resource(
+                            list,
+                            frame_id,
+                            ResourceKind::MotionVector,
+                            &guides.motion,
+                            textures.extent,
+                        )?;
+                        engine.tag_resource(
+                            list,
+                            frame_id,
+                            ResourceKind::Depth,
+                            &guides.depth,
+                            textures.extent,
+                        )?;
+                        let frame_ms = if frame_ms.is_finite() && frame_ms > 0. {
+                            frame_ms
+                        } else {
+                            0.
+                        };
+                        engine.tag_frame(
+                            frame_id,
+                            frame_ms,
+                            session.reset_history || reset_history,
+                        )?;
+                    }
+                    Ok(())
+                },
+                evaluate,
+            )
+        })?;
+        if enhanced.is_some() {
+            session.nr_output = enhanced;
+        }
+        if let Some(engine) = &engine {
+            trace_frame(frame_id, "tag the next presentation", || {
+                engine.marker(frame_id, Marker::RenderSubmitEnd)?;
+                engine.set_present_id(frame_id)?;
+                engine.marker(frame_id, Marker::PresentStart)
+            })?;
+        }
+        let presented = trace_frame(frame_id, "swap chain Present", || unsafe {
+            chain.Present(0, DXGI_PRESENT(0)).ok()
+        });
+        let end = engine.as_ref().map(|engine| {
+            trace_frame(frame_id, "XeLL present end", || {
+                engine.marker(frame_id, Marker::PresentEnd)
+            })
+        });
+        presented.context("present video effects swap chain")?;
+        end.transpose()?;
+        let status = engine.map_or(
+            PresentStatus {
+                frames_presented: 1,
+                frame_generation_result: 0,
+                generation_enabled: false,
+            },
+            |engine| {
+                trace_frame(frame_id, "read XeMFG present status", || {
+                    engine.present_status()
+                })
+            },
+        );
+        if let Some(presentation) = &mut session.presentation {
+            let presents = if generate && status.generation_enabled {
+                status.frames_presented.max(1)
+            } else {
+                1
+            };
+            presentation.submitted(presents);
+        }
+        session.frame_id = frame_id.checked_add(1).unwrap_or(1);
+        session.reset_history = !generate || session.frame_id == 1;
+        Ok(status)
+    }
+
+    /// Returns false while a size change is waiting for existing native presents.
+    pub(super) fn resize(&mut self, width: u32, height: u32) -> Result<bool> {
+        ensure!(
+            width != 0 && height != 0,
+            "empty enhanced video output size"
+        );
+        let session = self.session.as_mut().unwrap();
+        let viewport = [width, height];
+        if session.viewport == viewport {
+            return Ok(true);
+        }
+        let frame_generation = session.engine.is_some();
+        let extent = if frame_generation {
+            frame_generation_extent(viewport)
+        } else {
+            viewport
+        };
+        if session.textures.extent != extent {
+            if frame_generation {
+                // The CUDA presenter can still issue native presents after the
+                // application's last source copy has finished. Let those frames
+                // leave the old buffers before resizing the proxy.
+                if !session.drained_presentation()? {
+                    return Ok(false);
+                }
+            }
+            let [width, height] = extent;
+            let textures = FrameTextures::new(
+                &session.gpu,
+                width,
+                height,
+                frame_generation,
+                session.nr.is_some(),
+            )?;
+            if let Some(engine) = &mut session.engine {
+                engine.set_enabled(false)?;
+            }
+            session.gpu.resize_barrier()?;
+            unsafe {
+                session.swap_chain.ResizeBuffers(
+                    0,
+                    width,
+                    height,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )
+            }
+            .context("resize video effects swap chain")?;
+            if let Some(presentation) = &mut session.presentation {
+                *presentation =
+                    PresentationBacklog::new(present_count(&session.composition_chain)?);
+            }
+            session.textures = textures;
+            session.textures.initialize_guides(&mut session.gpu)?;
+            session.nr_output = None;
+            if let Some(nr) = &mut session.nr {
+                nr.resize(width, height)
+                    .context("resize neural rendering")
+                    .context(NeuralRenderingFailed)?;
+            }
+        }
+        if frame_generation {
+            scale_for_viewport(&session.composition_chain, viewport, extent)?;
+        }
+        session.viewport = viewport;
+        session.reset_history = true;
+        Ok(true)
+    }
+}
+
+impl Session {
+    fn drained_presentation(&mut self) -> Result<bool> {
+        let source_available = self.gpu.prepare_input(self.engine.is_some())?;
+        let output_drained = match &mut self.presentation {
+            Some(presentation) => {
+                presentation.observe(present_count(&self.composition_chain)?, 0)?
+            }
+            None => true,
+        };
+        Ok(source_available && output_drained)
+    }
+}
+
+fn present_count(chain: &IDXGISwapChain1) -> Result<u32> {
+    unsafe { chain.GetLastPresentCount() }.context("read the XeMFG DirectComposition present count")
+}
+
+fn frame_generation_extent([width, height]: [u32; 2]) -> [u32; 2] {
+    let [max_width, max_height] = if width >= height {
+        [1280, 720]
+    } else {
+        [720, 1280]
+    };
+    if width <= max_width && height <= max_height {
+        return [width, height];
+    }
+    let [width, height, max_width, max_height] =
+        [width, height, max_width, max_height].map(u64::from);
+    if width * max_height >= height * max_width {
+        [max_width as u32, (height * max_width / width).max(1) as u32]
+    } else {
+        [
+            (width * max_height / height).max(1) as u32,
+            max_height as u32,
+        ]
+    }
+}
+
+fn scale_for_viewport(
+    chain: &IDXGISwapChain1,
+    [width, height]: [u32; 2],
+    [render_width, render_height]: [u32; 2],
+) -> Result<()> {
+    let chain: IDXGISwapChain2 = chain.cast()?;
+    let scale = DXGI_MATRIX_3X2_F {
+        _11: width as f32 / render_width as f32,
+        _22: height as f32 / render_height as f32,
+        ..Default::default()
+    };
+    unsafe { chain.SetMatrixTransform(&scale) }.context("scale XeMFG output to the video viewport")
+}
+
+impl Drop for XeFgSurface {
+    fn drop(&mut self) {
+        let Some(mut session) = self.session.take() else {
+            return;
+        };
+        if let Err(error) = session.gpu.wait_idle(40) {
+            if session.gpu.device_removed() {
+                eprintln!("drain XeFG GPU queue after device removal: {error:#}");
+            } else {
+                eprintln!("retire XeFG GPU queue in the background: {error:#}");
+                retire(session);
+            }
+        }
+    }
+}
+
+fn retire(session: Session) {
+    let (send, receive) = std::sync::mpsc::channel::<Session>();
+    let worker = std::thread::Builder::new()
+        .name("xefg-teardown".into())
+        .spawn(move || {
+            if let Ok(session) = receive.recv() {
+                retire_queues(session);
+            }
+        });
+    match worker {
+        Ok(_) => {
+            if let Err(error) = send.send(session) {
+                std::mem::forget(error.0);
+            }
+        }
+        Err(error) => {
+            eprintln!("start XeFG teardown worker: {error}");
+            std::mem::forget(session);
+        }
+    }
+}
+
+fn retire_queues(mut session: Session) {
+    if let Err(error) = session.gpu.wait_neural_idle(u32::MAX) {
+        if !session.gpu.device_removed() {
+            eprintln!("retire video effects: {error:#}");
+            std::mem::forget(session);
+        }
+        return;
+    }
+    if session.engine.is_some() {
+        // The independent producer no longer references NGX. This lets another
+        // NR session start while an older vendor presentation queue retires.
+        session.nr = None;
+    }
+    if let Err(error) = session.gpu.wait_presentation_idle(u32::MAX)
+        && !session.gpu.device_removed()
+    {
+        eprintln!("retire video effects: {error:#}");
+        // The driver did not confirm completion. Keep submitted resources
+        // alive until process exit.
+        std::mem::forget(session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EnhancementQueueStalled, MAX_PENDING_PRESENTS, PresentationBacklog, STALL_LIMIT,
+        frame_generation_extent,
+    };
+
+    #[test]
+    fn frame_generation_fits_landscape_and_portrait_viewports() {
+        assert_eq!(frame_generation_extent([640, 479]), [640, 479]);
+        assert_eq!(frame_generation_extent([3840, 2160]), [1280, 720]);
+        assert_eq!(frame_generation_extent([1440, 2560]), [720, 1280]);
+        assert_eq!(frame_generation_extent([3440, 1440]), [1280, 535]);
+        assert_eq!(frame_generation_extent([1, 4096]), [1, 1280]);
+    }
+
+    #[test]
+    fn presentation_backpressure_releases_as_native_presents_advance_and_wrap() {
+        let mut backlog = PresentationBacklog::new(u32::MAX - 1);
+        backlog.submitted(4);
+        assert!(!backlog.observe(u32::MAX - 1, MAX_PENDING_PRESENTS).unwrap());
+        assert!(!backlog.observe(u32::MAX, MAX_PENDING_PRESENTS).unwrap());
+        assert!(backlog.observe(0, MAX_PENDING_PRESENTS).unwrap());
+        assert_eq!(backlog.pending, 2);
+        assert!(!backlog.observe(0, 0).unwrap());
+        assert!(backlog.observe(2, 0).unwrap());
+        assert!(backlog.observe(5, MAX_PENDING_PRESENTS).unwrap());
+        assert_eq!(backlog.pending, 0);
+
+        backlog.submitted(6);
+        backlog.last_progress -= STALL_LIMIT;
+        assert!(
+            backlog
+                .observe(5, MAX_PENDING_PRESENTS)
+                .unwrap_err()
+                .is::<EnhancementQueueStalled>()
+        );
+        assert!(!backlog.observe(6, MAX_PENDING_PRESENTS).unwrap());
+    }
+}

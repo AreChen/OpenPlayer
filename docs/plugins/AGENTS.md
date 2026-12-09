@@ -1,6 +1,8 @@
 # Plugin documentation guide
 
-SDK 1.6 material describes the WebView-based plugin host. The GPUI player on main shares one UI across platforms. The 2.x SDK is deferred.
+The Rust SDK 2 guide describes the GPUI player's typed host actions, permissions and optional Wasm guests. Keep the documented permissions and actions aligned with the SDK manifest, native dispatch and official catalog in the sibling `openplayer-plugins/native` workspace. State platform restrictions, user activation steps and what has been verified on hardware. [Rust SDK 2 guide](native-sdk.md)
+
+The SDK 1.6 material describes the previous WebView-based plugin host.
 
 - Keep [the SDK developer guide](sdk-1.6-developer-guide.md) aligned with the host bridge and the SDK types in the sibling `openplayer-plugins` repository.
 - Document the actual manifest validator, permission allowlists, declared event subscriptions and host-owned redb storage. Use capability checks for optional features and distinguish experiments from released APIs.

@@ -20,5 +20,11 @@
         "type": "captureScreenshot"
       }
     }
-  ]
+  ],
+  "playbackControl": {
+    "icon": "camera",
+    "actions": [
+      "save-screenshot"
+    ]
+  }
 }

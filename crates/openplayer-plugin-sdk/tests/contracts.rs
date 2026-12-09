@@ -1,8 +1,13 @@
 #![cfg(feature = "manifest")]
 
 use openplayer_plugin_sdk::{
-    API_VERSION, Action, HostAction, LocalizedText, Permission, PluginManifest,
+    API_VERSION, Action, FrameGenerationFactor, HostAction, LocalizedText, Permission,
+    PlaybackControl, PlaybackControlIcon, PluginManifest, Runtime,
 };
+use serde_json::{Value, json};
+
+#[path = "../examples/smart_capture.rs"]
+mod smart_capture;
 
 fn subtitles() -> PluginManifest {
     PluginManifest {
@@ -17,6 +22,7 @@ fn subtitles() -> PluginManifest {
             label: LocalizedText::new("Reset", "重置"),
             command: HostAction::SetSubtitleScale { scale: 1.0 },
         }],
+        playback_control: None,
     }
 }
 
@@ -56,4 +62,181 @@ fn ids_and_subtitle_values_are_validated_before_execution() {
         manifest.actions[0].command = HostAction::SetSubtitleScale { scale };
         assert!(manifest.validate().is_err());
     }
+}
+
+#[test]
+fn playback_control_defaults_and_action_order_round_trip() {
+    let mut manifest = subtitles();
+    manifest.actions.push(Action {
+        id: "larger".into(),
+        label: LocalizedText::new("Larger", "放大"),
+        command: HostAction::SetSubtitleScale { scale: 1.25 },
+    });
+    let mut json = serde_json::to_value(&manifest).unwrap();
+    assert!(json.get("playbackControl").is_none());
+    json["playbackControl"] = json!({ "actions": ["larger", "reset"] });
+    let mut parsed = PluginManifest::from_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(
+        parsed.playback_control,
+        Some(PlaybackControl {
+            icon: PlaybackControlIcon::Plugin,
+            actions: vec!["larger".into(), "reset".into()],
+            default_visible: false,
+        })
+    );
+    let json: Value = serde_json::from_str(&parsed.to_json().unwrap()).unwrap();
+    assert_eq!(
+        json["playbackControl"],
+        json!({ "icon": "plugin", "actions": ["larger", "reset"] })
+    );
+    let control = parsed.playback_control.as_mut().unwrap();
+    control.icon = PlaybackControlIcon::Subtitles;
+    control.default_visible = true;
+    let encoded = parsed.to_json().unwrap();
+    let json: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(
+        json["playbackControl"],
+        json!({ "icon": "subtitles", "actions": ["larger", "reset"], "defaultVisible": true })
+    );
+    assert_eq!(
+        PluginManifest::from_json(encoded.as_bytes()).unwrap(),
+        parsed
+    );
+}
+
+#[test]
+fn playback_control_requires_unique_declared_action_ids() {
+    let mut json = serde_json::to_value(subtitles()).unwrap();
+    for (actions, error) in [
+        (json!([]), "expected at least one playback control action"),
+        (json!([""]), "unknown playback control action"),
+        (json!(["other"]), "unknown playback control action"),
+        (
+            json!(["reset", "reset"]),
+            "duplicate playback control action",
+        ),
+    ] {
+        json["playbackControl"] = json!({ "icon": "subtitles", "actions": actions });
+        assert!(
+            PluginManifest::from_json(&serde_json::to_vec(&json).unwrap())
+                .unwrap_err()
+                .contains(error)
+        );
+    }
+}
+
+#[test]
+fn frame_generation_opens_host_settings_with_its_own_permission() {
+    let mut manifest = subtitles();
+    manifest.actions[0].command = HostAction::OpenFrameGeneration {};
+    assert!(
+        manifest
+            .validate()
+            .unwrap_err()
+            .contains("required permission")
+    );
+
+    manifest.permissions = vec![Permission::FrameGeneration];
+    let json = manifest.to_json().unwrap();
+    let mut value: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["permissions"], json!(["frameGeneration"]));
+    assert_eq!(
+        value["actions"][0]["command"],
+        json!({ "type": "openFrameGeneration" })
+    );
+    assert_eq!(
+        PluginManifest::from_json(json.as_bytes()).unwrap(),
+        manifest
+    );
+
+    for (key, payload) in [("factor", json!(2)), ("runtimePath", json!("library.dll"))] {
+        value["actions"][0]["command"][key] = payload;
+        assert!(PluginManifest::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        value["actions"][0]["command"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+}
+
+#[test]
+fn neural_rendering_opens_host_settings_with_its_own_permission() {
+    let mut manifest = subtitles();
+    manifest.actions[0].command = HostAction::OpenNeuralRendering {};
+    manifest.permissions = vec![Permission::FrameGeneration];
+    assert!(
+        manifest
+            .validate()
+            .unwrap_err()
+            .contains("required permission")
+    );
+
+    manifest.permissions = vec![Permission::NeuralRendering];
+    let json = manifest.to_json().unwrap();
+    let value: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["permissions"], json!(["neuralRendering"]));
+    assert_eq!(
+        value["actions"][0]["command"],
+        json!({ "type": "openNeuralRendering" })
+    );
+    assert_eq!(
+        PluginManifest::from_json(json.as_bytes()).unwrap(),
+        manifest
+    );
+
+    for (key, payload) in [
+        ("enabled", json!(true)),
+        ("strength", json!(0.5)),
+        ("runtimePath", json!("library.dll")),
+    ] {
+        let mut invalid = value.clone();
+        invalid["actions"][0]["command"][key] = payload;
+        assert!(PluginManifest::from_json(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn frame_generation_factors_use_a_checked_numeric_range() {
+    for multiplier in 2..=6 {
+        let factor = FrameGenerationFactor::from_multiplier(multiplier).unwrap();
+        assert_eq!(factor.multiplier(), multiplier);
+        assert_eq!(
+            FrameGenerationFactor::max_supported(multiplier - 1),
+            Some(factor)
+        );
+        let value = serde_json::to_value(factor).unwrap();
+        assert_eq!(value, json!(multiplier));
+        assert_eq!(
+            serde_json::from_value::<FrameGenerationFactor>(value).unwrap(),
+            factor
+        );
+    }
+    for multiplier in [0, 1, 7, u32::MAX] {
+        assert_eq!(FrameGenerationFactor::from_multiplier(multiplier), None);
+        assert!(serde_json::from_value::<FrameGenerationFactor>(json!(multiplier)).is_err());
+    }
+    assert_eq!(FrameGenerationFactor::max_supported(0), None);
+    assert_eq!(
+        FrameGenerationFactor::max_supported(u32::MAX),
+        Some(FrameGenerationFactor::X6)
+    );
+}
+
+#[test]
+fn existing_wasm_package_and_entry_point_keep_the_same_contract() {
+    let manifest =
+        PluginManifest::from_json(include_bytes!("../examples/smart-capture.opplugin.json"))
+            .unwrap();
+    assert_eq!(manifest.runtime, Some(Runtime::Wasm));
+    assert!(manifest.playback_control.is_none());
+    assert_eq!(
+        manifest.permissions,
+        [Permission::Capture, Permission::OpenStream]
+    );
+    assert_eq!(manifest.actions[0].command, HostAction::CaptureScreenshot);
+    assert_eq!(manifest.actions[1].command, HostAction::OpenStreamDialog);
+
+    assert_eq!(smart_capture::openplayer_invoke_v2(0, 1, 0, 0, 1.0), 0);
+    assert_eq!(smart_capture::openplayer_invoke_v2(0, 0, 0, 0, 1.0), 1);
+    assert_eq!(smart_capture::openplayer_invoke_v2(2, 1, 0, 0, 1.0), -1);
 }

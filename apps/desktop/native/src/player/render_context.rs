@@ -39,6 +39,20 @@ impl RenderContext {
         }
         Ok((render, receiver))
     }
+
+    #[cfg(windows)]
+    pub(super) fn frame_lateness(&self, target_time: i64) -> std::time::Duration {
+        if target_time <= 0 {
+            return std::time::Duration::ZERO;
+        }
+        // The pinned libmpv returns render target timestamps in nanoseconds.
+        let now_us = unsafe { sys::mpv_get_time_us(self._mpv.ctx.as_ptr()) };
+        let elapsed_ns = now_us
+            .saturating_mul(1000)
+            .saturating_sub(target_time)
+            .max(0);
+        std::time::Duration::from_nanos(elapsed_ns as u64)
+    }
 }
 
 impl Drop for RenderContext {

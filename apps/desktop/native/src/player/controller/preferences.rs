@@ -19,6 +19,9 @@ pub(super) const FAVORITE_MEDIA: &str = "mediaFavoriteFiles";
 pub(super) const LAST_MEDIA_DIRECTORY: &str = "lastMediaBrowserDirectory";
 pub(super) const MEDIA_BROWSER_OPTIONS: &str = "mediaBrowserOptions";
 pub(super) const PLUGIN_ENABLEMENT: &str = "nativePluginEnablement";
+pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls";
+pub(super) const NEURAL_RENDERING: &str = "nativeNeuralRendering";
+pub(super) const COMPUTE_GPUS: &str = "nativeComputeGpus";
 pub(super) const DEFAULT_TITLEBAR_OPACITY: f64 = 0.42;
 pub(super) const DEFAULT_TRANSPORT_OPACITY: f64 = 0.54;
 
@@ -139,6 +142,9 @@ impl Preferences {
             LAST_MEDIA_DIRECTORY,
             MEDIA_BROWSER_OPTIONS,
             PLUGIN_ENABLEMENT,
+            PLUGIN_PLAYBACK_CONTROLS,
+            NEURAL_RENDERING,
+            COMPUTE_GPUS,
         ] {
             if let Some(value) = table.get(key)? {
                 values.insert(key, value.value().to_owned());

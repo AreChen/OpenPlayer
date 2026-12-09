@@ -36,6 +36,8 @@ pub enum Permission {
     OpenStream,
     Capture,
     SubtitleStyle,
+    FrameGeneration,
+    NeuralRendering,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -43,7 +45,13 @@ pub enum Permission {
 pub enum HostAction {
     OpenStreamDialog,
     CaptureScreenshot,
-    SetSubtitleScale { scale: f64 },
+    SetSubtitleScale {
+        scale: f64,
+    },
+    /// Open the player's frame generation settings.
+    OpenFrameGeneration {},
+    /// Open the player's neural rendering settings.
+    OpenNeuralRendering {},
 }
 
 impl HostAction {
@@ -52,7 +60,61 @@ impl HostAction {
             Self::OpenStreamDialog => Permission::OpenStream,
             Self::CaptureScreenshot => Permission::Capture,
             Self::SetSubtitleScale { .. } => Permission::SubtitleStyle,
+            Self::OpenFrameGeneration {} => Permission::FrameGeneration,
+            Self::OpenNeuralRendering {} => Permission::NeuralRendering,
         }
+    }
+}
+
+/// Output frames per source frame for an enabled frame generation mode.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+#[serde(try_from = "u32", into = "u32")]
+pub enum FrameGenerationFactor {
+    X2 = 2,
+    X3 = 3,
+    X4 = 4,
+    X5 = 5,
+    X6 = 6,
+}
+
+impl FrameGenerationFactor {
+    pub const fn from_multiplier(multiplier: u32) -> Option<Self> {
+        match multiplier {
+            2 => Some(Self::X2),
+            3 => Some(Self::X3),
+            4 => Some(Self::X4),
+            5 => Some(Self::X5),
+            6 => Some(Self::X6),
+            _ => None,
+        }
+    }
+
+    pub const fn multiplier(self) -> u32 {
+        self as u32
+    }
+
+    /// Bound the backend's additional-frame count to the factors the player can offer.
+    pub const fn max_supported(max_interpolations: u32) -> Option<Self> {
+        if max_interpolations >= Self::X6.multiplier() - 1 {
+            Some(Self::X6)
+        } else {
+            Self::from_multiplier(max_interpolations + 1)
+        }
+    }
+}
+
+impl TryFrom<u32> for FrameGenerationFactor {
+    type Error = &'static str;
+
+    fn try_from(multiplier: u32) -> Result<Self, Self::Error> {
+        Self::from_multiplier(multiplier).ok_or("frame generation factor must be between 2 and 6")
+    }
+}
+
+impl From<FrameGenerationFactor> for u32 {
+    fn from(factor: FrameGenerationFactor) -> Self {
+        factor.multiplier()
     }
 }
 
@@ -70,6 +132,31 @@ pub enum Runtime {
     Wasm,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackControlIcon {
+    #[default]
+    Plugin,
+    Frames,
+    Sparkles,
+    Subtitles,
+    Camera,
+    Stream,
+}
+
+/// A host-rendered playback bar control for this plugin's declared actions.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlaybackControl {
+    #[serde(default)]
+    pub icon: PlaybackControlIcon,
+    /// Action IDs in display order.
+    pub actions: Vec<String>,
+    /// Initial visibility before the user chooses whether to show this control.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_visible: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginManifest {
@@ -81,6 +168,8 @@ pub struct PluginManifest {
     pub runtime: Option<Runtime>,
     pub permissions: Vec<Permission>,
     pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_control: Option<PlaybackControl>,
 }
 
 fn identifier(text: &str) -> bool {
@@ -114,7 +203,7 @@ impl PluginManifest {
         }
         let mut ids = HashSet::new();
         for action in &self.actions {
-            if !identifier(&action.id) || !ids.insert(&action.id) || !action.label.valid() {
+            if !identifier(&action.id) || !ids.insert(action.id.as_str()) || !action.label.valid() {
                 return Err(format!("invalid or duplicate action {}", action.id));
             }
             if !self.permissions.contains(&action.command.permission()) {
@@ -127,6 +216,20 @@ impl PluginManifest {
                 && !(0.25..=4.0).contains(&scale)
             {
                 return Err("subtitle scale must be between 0.25 and 4".into());
+            }
+        }
+        if let Some(control) = &self.playback_control {
+            if control.actions.is_empty() {
+                return Err("expected at least one playback control action".into());
+            }
+            let mut selected = HashSet::new();
+            for id in &control.actions {
+                if !ids.contains(id.as_str()) {
+                    return Err(format!("unknown playback control action {id}"));
+                }
+                if !selected.insert(id.as_str()) {
+                    return Err(format!("duplicate playback control action {id}"));
+                }
             }
         }
         Ok(())

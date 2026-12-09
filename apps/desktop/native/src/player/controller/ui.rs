@@ -94,6 +94,24 @@ impl Controller {
             .get(super::preferences::PLUGIN_ENABLEMENT)
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
+        self.plugin_playback_controls = stored
+            .get(super::preferences::PLUGIN_PLAYBACK_CONTROLS)
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        #[cfg(windows)]
+        if let Some(parameters) = stored
+            .get(super::preferences::NEURAL_RENDERING)
+            .and_then(|value| serde_json::from_str::<super::NeuralRenderingParameters>(value).ok())
+        {
+            self.neural_rendering = parameters.bounded();
+        }
+        #[cfg(windows)]
+        {
+            self.compute_gpus = stored
+                .get(super::preferences::COMPUTE_GPUS)
+                .and_then(|value| serde_json::from_str(value).ok())
+                .unwrap_or_default();
+        }
         self.last_media_directory = stored
             .get(LAST_MEDIA_DIRECTORY)
             .map(PathBuf::from)

@@ -16,9 +16,12 @@ impl PlayerView {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
-        let compact = window.viewport_size().width < COMPACT_WIDTH;
+        let width = window.viewport_size().width;
+        let compact = width < COMPACT_WIDTH;
         let volume = self.volume_button(volume_allowed, window, cx);
         let decode = (!compact).then(|| self.decode_button(window, cx));
+        let plugin_buttons = self.playback_control_buttons(width, cx);
+        let tight = compact || (!plugin_buttons.is_empty() && width < COMPACT_WIDTH + px(44.));
         let (fullscreen_glyph, fullscreen_label) = if window.is_fullscreen() {
             ("exitFullscreen", "controls.exitFullscreen")
         } else {
@@ -106,7 +109,7 @@ impl PlayerView {
         let strip = div()
             .flex()
             .items_center()
-            .gap(px(if compact { 4. } else { 8. }))
+            .gap(px(if tight { 4. } else { 8. }))
             .when(compact, |el| el.justify_between())
             .child(button(
                 "openMedia",
@@ -170,17 +173,20 @@ impl PlayerView {
                         true,
                     ))
                     .child(div().flex_1())
-                    .child(button(
-                        "togglePlaylist",
-                        "list",
-                        if ui.playlist {
-                            "controls.hidePlaylist"
-                        } else {
-                            "controls.showPlaylist"
-                        },
-                        ui.playlist,
-                        true,
-                    ))
+            })
+            .children(plugin_buttons)
+            .when(!compact, |el| {
+                el.child(button(
+                    "togglePlaylist",
+                    "list",
+                    if ui.playlist {
+                        "controls.hidePlaylist"
+                    } else {
+                        "controls.showPlaylist"
+                    },
+                    ui.playlist,
+                    true,
+                ))
             })
             .child(tip(
                 icon_button("fullscreen", fullscreen_glyph, palette, false)

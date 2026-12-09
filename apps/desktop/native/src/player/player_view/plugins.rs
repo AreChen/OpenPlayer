@@ -1,3 +1,11 @@
+#[cfg(windows)]
+mod frame_generation;
+mod playback_controls;
+
+#[cfg(windows)]
+pub(super) use frame_generation::EffectChoice;
+use playback_controls::PlaybackControlPopup;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -11,6 +19,8 @@ use openplayer_plugin_sdk::Permission;
 use serde_json::{Value, json};
 
 use super::PlayerView;
+#[cfg(windows)]
+use crate::player::video::{ComputeAdapter, VideoEffect};
 use crate::{
     player::{
         locale,
@@ -24,14 +34,37 @@ pub(super) struct PluginPanel {
     registry: Option<Arc<PluginRegistry>>,
     busy: bool,
     message: Option<String>,
+    playback_control_popup: Option<PlaybackControlPopup>,
+    #[cfg(windows)]
+    frame_generation: Option<frame_generation::Panel>,
+    #[cfg(windows)]
+    neural_rendering: Option<frame_generation::Panel>,
+    #[cfg(windows)]
+    enhancement_start: Option<frame_generation::Startup>,
+    #[cfg(windows)]
+    last_enhancement_selection: Option<VideoEffect>,
+    #[cfg(windows)]
+    compute_adapters: Option<Result<Vec<ComputeAdapter>, String>>,
+    #[cfg(windows)]
+    compute_adapters_scan: Option<gpui::Task<()>>,
+    #[cfg(windows)]
+    enhancement_support: Option<bool>,
 }
 
 impl PluginPanel {
     pub(super) fn needs_discovery(&self) -> bool {
         self.registry.is_none() && !self.busy
     }
-}
 
+    #[cfg(windows)]
+    fn retain_video_effects(&mut self, keep: impl Fn(&frame_generation::Panel) -> bool) {
+        for panel in [&mut self.frame_generation, &mut self.neural_rendering] {
+            if panel.as_ref().is_some_and(|panel| !keep(panel)) {
+                *panel = None;
+            }
+        }
+    }
+}
 impl PlayerView {
     pub(in crate::player) fn plugin_settings(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
@@ -69,6 +102,14 @@ impl PlayerView {
             .when_some(self.plugins.message.as_ref(), |el, message| {
                 el.child(div().text_color(palette.accent).child(message.clone()))
             });
+        #[cfg(windows)]
+        let panel = panel
+            .when_some(self.plugins.frame_generation.as_ref(), |view, controls| {
+                view.child(self.video_effect_settings(VideoEffect::FrameGeneration, controls, cx))
+            })
+            .when_some(self.plugins.neural_rendering.as_ref(), |view, controls| {
+                view.child(self.video_effect_settings(VideoEffect::NeuralRendering, controls, cx))
+            });
         let Some(registry) = &self.plugins.registry else {
             return panel;
         };
@@ -83,6 +124,8 @@ impl PlayerView {
                             Permission::OpenStream => "plugins.openStream",
                             Permission::Capture => "plugins.capture",
                             Permission::SubtitleStyle => "plugins.subtitleStyle",
+                            Permission::FrameGeneration => "plugins.frameGeneration",
+                            Permission::NeuralRendering => "plugins.neuralRendering",
                         })
                         .to_string()
                     })
@@ -147,6 +190,10 @@ impl PlayerView {
                                 )
                             }),
                         ))
+                        .when_some(
+                            self.playback_control_visibility_button(plugin, cx),
+                            |card, button| card.child(div().child(button)),
+                        )
                     })
             }))
             .children(
@@ -170,8 +217,13 @@ impl PlayerView {
         cx.spawn(async move |view, cx| {
             let registry = task.await;
             let _ = view.update(cx, |view, cx| {
+                #[cfg(windows)]
+                view.plugins.retain_video_effects(|panel| {
+                    registry.approval_key(&panel.plugin) == Some(&panel.approval)
+                });
                 view.plugins.registry = Some(Arc::new(registry));
                 view.plugins.busy = false;
+                view.reconcile_playback_control_popup();
                 cx.notify();
             });
         })
@@ -191,6 +243,12 @@ impl PlayerView {
         }
         let enabled = self.is_plugin_enabled(registry, id);
         self.controller.set_plugin_enabled(key, !enabled);
+        #[cfg(windows)]
+        if enabled {
+            self.plugins
+                .retain_video_effects(|panel| panel.plugin != id);
+        }
+        self.reconcile_playback_control_popup();
         self.plugins.message = None;
     }
 
@@ -225,6 +283,7 @@ impl PlayerView {
         };
         self.plugins.busy = true;
         self.plugins.message = None;
+        let invoked_plugin = plugin.clone();
         let task = cx
             .background_executor()
             .spawn(async move { registry.invoke(&plugin, &action, context) });
@@ -232,9 +291,9 @@ impl PlayerView {
             let effect = task.await;
             let _ = view.update(cx, |view, cx| {
                 view.plugins.busy = false;
-                let result = effect
-                    .map_err(anyhow::Error::msg)
-                    .and_then(|effect| view.apply_plugin_action(effect, source.as_deref(), cx));
+                let result = effect.map_err(anyhow::Error::msg).and_then(|effect| {
+                    view.apply_plugin_action(effect, &invoked_plugin, source.as_deref(), cx)
+                });
                 if let Err(error) = result {
                     view.plugins.message = Some(format!("{error:#}"));
                 }
@@ -248,6 +307,7 @@ impl PlayerView {
     fn apply_plugin_action(
         &mut self,
         effect: HostAction,
+        _plugin: &str,
         source: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
@@ -255,6 +315,21 @@ impl PlayerView {
             self.send("closeSettings", Value::Null, cx);
             self.send("openNetworkStream", Value::Null, cx);
             return Ok(());
+        }
+        if matches!(
+            effect,
+            HostAction::OpenFrameGeneration {} | HostAction::OpenNeuralRendering {}
+        ) {
+            #[cfg(windows)]
+            {
+                let effect = match effect {
+                    HostAction::OpenFrameGeneration {} => VideoEffect::FrameGeneration,
+                    _ => VideoEffect::NeuralRendering,
+                };
+                return self.open_video_effect(effect, _plugin, cx);
+            }
+            #[cfg(not(windows))]
+            anyhow::bail!("{}", self.ui.label("plugins.enhancementWindows"));
         }
         let (mpv, active) = self
             .controller
@@ -304,7 +379,9 @@ impl PlayerView {
                 })
                 .detach();
             }
-            HostAction::OpenStreamDialog => unreachable!(),
+            HostAction::OpenStreamDialog
+            | HostAction::OpenFrameGeneration {}
+            | HostAction::OpenNeuralRendering {} => unreachable!(),
         }
         Ok(())
     }

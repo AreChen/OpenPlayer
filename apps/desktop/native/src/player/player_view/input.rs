@@ -41,6 +41,12 @@ impl PlayerView {
             self.send("closeContext", Value::Null, cx);
             return;
         }
+        if self.close_playback_control_popup() {
+            self.drag_origin = None;
+            self.last_stage_click = None;
+            cx.notify();
+            return;
+        }
         let now = Instant::now();
         let double_click = self.last_stage_click.take().is_some_and(|(at, position)| {
             let distance = event.position - position;
@@ -149,6 +155,8 @@ impl PlayerView {
                 self.send("closeSettings", Value::Null, cx);
             } else if self.ui.stream.is_some() {
                 self.send("closeNetworkStream", Value::Null, cx);
+            } else if self.has_playback_control_popup() {
+                self.close_playback_control_popup();
             } else if window.is_fullscreen() {
                 window.toggle_fullscreen();
             }

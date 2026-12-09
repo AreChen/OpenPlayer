@@ -31,6 +31,13 @@ const BUILTINS: &[Builtin] = &[
         include_bytes!("../assets/plugins/subtitle-typography.opplugin.json"),
         Some(include_bytes!("../assets/plugins/subtitle-typography.wasm")),
     ),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    (include_bytes!("../assets/plugins/xefg.opplugin.json"), None),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    (
+        include_bytes!("../assets/plugins/dlssnr.opplugin.json"),
+        None,
+    ),
 ];
 
 struct Guest {
@@ -219,6 +226,10 @@ impl PluginRegistry {
         self.packages.values().map(|p| &p.manifest)
     }
 
+    pub fn plugin(&self, id: &str) -> Option<&PluginManifest> {
+        self.packages.get(id).map(|package| &package.manifest)
+    }
+
     pub fn actions(&self) -> impl Iterator<Item = PluginAction<'_>> {
         self.plugins().flat_map(|p| {
             p.actions.iter().map(|a| PluginAction {
@@ -322,6 +333,16 @@ mod tests {
         assert_eq!(
             registry.invoke("dev.openplayer.network.stream", "open-stream", context),
             Ok(HostAction::OpenStreamDialog)
+        );
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        assert_eq!(
+            registry.invoke("dev.openplayer.xefg", "open-frame-generation", context),
+            Ok(HostAction::OpenFrameGeneration {})
+        );
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        assert_eq!(
+            registry.invoke("dev.openplayer.dlssnr", "open-neural-rendering", context),
+            Ok(HostAction::OpenNeuralRendering {})
         );
         for (scale, expected) in [(0.8, 1.0), (1.0, 1.25)] {
             let context = PlaybackContext {

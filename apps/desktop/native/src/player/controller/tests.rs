@@ -15,6 +15,98 @@ fn test_controller(directory: &Path) -> Result<Controller> {
 }
 
 #[test]
+fn plugin_playback_control_preferences_survive_restart_independently() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    let hidden = "dev.openplayer.xefg";
+    let shown = "dev.openplayer.capture.tools";
+    assert!(controller.plugin_playback_control_visible(hidden, true));
+    assert!(!controller.plugin_playback_control_visible(shown, false));
+
+    controller.set_plugin_playback_control_visible(hidden, false);
+    controller.set_plugin_playback_control_visible(shown, true);
+    drop(controller);
+
+    let restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert!(!restored.plugin_playback_control_visible(hidden, true));
+    assert!(restored.plugin_playback_control_visible(shown, false));
+    assert!(restored.plugin_enabled(hidden, true));
+    assert!(!restored.plugin_enabled(shown, false));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn each_effect_restores_its_own_physical_gpu() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    controller.set_compute_gpu(VideoEffect::NeuralRendering, Some(ComputeGpuId([7; 16])));
+    controller.set_compute_gpu(VideoEffect::FrameGeneration, Some(ComputeGpuId([1; 16])));
+    drop(controller);
+
+    let mut restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert_eq!(
+        restored.compute_gpus().neural_rendering,
+        Some(ComputeGpuId([7; 16]))
+    );
+    assert_eq!(
+        restored.compute_gpus().frame_generation,
+        Some(ComputeGpuId([1; 16]))
+    );
+    restored.set_compute_gpu(VideoEffect::FrameGeneration, None);
+    drop(restored);
+    let restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert_eq!(
+        restored.compute_gpus().neural_rendering,
+        Some(ComputeGpuId([7; 16]))
+    );
+    assert_eq!(restored.compute_gpus().frame_generation, None);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn neural_rendering_parameters_are_clamped_and_restored() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    assert_eq!(controller.neural_rendering_parameters().strength, 75);
+    assert_eq!(controller.neural_rendering_parameters().detail, 100);
+
+    controller.set_neural_rendering_parameters(NeuralRenderingParameters {
+        strength: 120,
+        detail: 48,
+        tone: 72,
+        skin_detail: 65,
+        skin_mask: true,
+        style: crate::player::video::NeuralRenderingStyle::Cinema,
+        max_fps: 24,
+    });
+    drop(controller);
+
+    let restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert_eq!(restored.neural_rendering_parameters().strength, 100);
+    assert_eq!(restored.neural_rendering_parameters().detail, 48);
+    assert_eq!(restored.neural_rendering_parameters().tone, 72);
+    assert_eq!(restored.neural_rendering_parameters().skin_detail, 65);
+    assert!(restored.neural_rendering_parameters().skin_mask);
+    assert_eq!(
+        restored.neural_rendering_parameters().style,
+        crate::player::video::NeuralRenderingStyle::Cinema
+    );
+    assert_eq!(restored.neural_rendering_parameters().max_fps, 24);
+    let legacy: NeuralRenderingParameters = serde_json::from_str(r#"{"strength":80,"detail":52}"#)?;
+    assert_eq!(
+        legacy,
+        NeuralRenderingParameters {
+            strength: 80,
+            detail: 52,
+            ..NeuralRenderingParameters::default()
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn incognito_keeps_saved_history_visible_and_skips_new_streams() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let directory = profile.path();

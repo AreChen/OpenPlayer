@@ -39,6 +39,8 @@ use windows::{
     core::BOOL,
 };
 
+#[cfg(windows)]
+use self::plugins::EffectChoice;
 use self::{
     media_properties::{MediaProperties, MediaPropertiesStatus},
     quick_open::{QuickOpen, QuickOpenMode},
@@ -55,7 +57,7 @@ use super::{
     window_layout::{FitRequest, observe_manual_resize},
 };
 #[cfg(windows)]
-use super::{hwnd, settings::ExplorerPreview};
+use super::{hwnd, settings::ExplorerPreview, video::VideoEffect};
 
 const CHROME_IDLE: Duration = Duration::from_secs(3);
 const FEEDBACK_TIME: Duration = Duration::from_millis(1100);
@@ -75,6 +77,8 @@ pub(super) struct PlayerView {
     video_adapter: Option<u32>,
     controller: Controller,
     plugins: plugins::PluginPanel,
+    #[cfg(windows)]
+    pub(super) plugin_settings_scroll: gpui::ScrollHandle,
     platform: Rc<dyn Platform>,
     pub(super) ui: Arc<UiState>,
     pub(super) palette: Palette,
@@ -174,6 +178,8 @@ impl PlayerView {
             video_adapter,
             controller,
             plugins: plugins::PluginPanel::default(),
+            #[cfg(windows)]
+            plugin_settings_scroll: gpui::ScrollHandle::new(),
             platform,
             palette: palette_for(&ui),
             playback_clock: PlaybackClock::new(&ui),
@@ -228,6 +234,7 @@ impl PlayerView {
         view.schedule_samples(cx);
         view.arm_idle(cx);
         view.start_update_checks(cx);
+        view.load_plugins(cx);
         view
     }
 
@@ -285,6 +292,17 @@ impl PlayerView {
         self.schedule_samples(cx);
     }
 
+    fn draw_video(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> anyhow::Result<()> {
+        #[cfg(windows)]
+        if self.draw_video_enhancements(window, _cx)? {
+            return Ok(());
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.draw(window)?;
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, state: Arc<UiState>, cx: &mut Context<Self>, from_command: bool) {
         let transition = self.ui.timeline_generation != state.timeline_generation
             || self.ui.loaded != state.loaded
@@ -304,6 +322,19 @@ impl PlayerView {
             || self.ui.transport_opacity != state.transport_opacity
         {
             self.palette = palette_for(&state);
+        }
+        #[cfg(windows)]
+        {
+            if self.ui.loaded != state.loaded
+                || selected_video_track(&self.ui) != selected_video_track(&state)
+            {
+                self.plugins.reset_enhancement_support();
+            }
+            if (!state.loaded && !state.loading && (self.ui.loaded || self.ui.loading))
+                || (!self.ui.audio_only && state.audio_only)
+            {
+                self.plugins.stop_video_effects();
+            }
         }
         let aspect_changed = self.ui.video_aspect_ratio != state.video_aspect_ratio;
         self.playback_clock.update(&state);
@@ -459,10 +490,101 @@ impl PlayerView {
                     self.toggle_plugin(id);
                 }
             }
+            "togglePluginPlaybackControl" => {
+                if let Some(id) = value.as_str() {
+                    self.toggle_plugin_playback_control(id);
+                }
+            }
+            "togglePlaybackPlugin" | "choosePlaybackPlugin" => {
+                self.open_playback_control_popup(
+                    value.as_str(),
+                    kind == "togglePlaybackPlugin",
+                    cx,
+                );
+                return;
+            }
+            "closePlaybackPlugin" => {
+                if self.close_playback_control_popup() {
+                    self.activity(cx);
+                    cx.notify();
+                }
+                return;
+            }
             "runPluginAction" => {
                 if let (Some(plugin), Some(action)) = (value[0].as_str(), value[1].as_str()) {
                     self.run_plugin_action(plugin.to_owned(), action.to_owned(), cx);
                 }
+                return;
+            }
+            #[cfg(windows)]
+            "setFrameGeneration" => {
+                if let Ok(factor) = serde_json::from_value::<
+                    Option<openplayer_plugin_sdk::FrameGenerationFactor>,
+                >(value)
+                {
+                    self.select_video_effect(
+                        VideoEffect::FrameGeneration,
+                        factor.map(EffectChoice::FrameGeneration),
+                        cx,
+                    );
+                }
+                return;
+            }
+            #[cfg(windows)]
+            "setNeuralRendering" => {
+                if let Some(enabled) = value.as_bool() {
+                    self.select_video_effect(
+                        VideoEffect::NeuralRendering,
+                        enabled.then_some(EffectChoice::NeuralRendering),
+                        cx,
+                    );
+                }
+                return;
+            }
+            #[cfg(windows)]
+            "setFrameGenerationGpu" | "setNeuralRenderingGpu" => {
+                if let Ok(gpu) = serde_json::from_value(value) {
+                    let effect = if kind == "setFrameGenerationGpu" {
+                        VideoEffect::FrameGeneration
+                    } else {
+                        VideoEffect::NeuralRendering
+                    };
+                    self.select_compute_gpu(effect, gpu, cx);
+                }
+                return;
+            }
+            #[cfg(windows)]
+            "refreshComputeGpus" => {
+                self.refresh_compute_adapters(cx);
+                return;
+            }
+            #[cfg(windows)]
+            "setNeuralRenderingStrength"
+            | "setNeuralRenderingDetail"
+            | "setNeuralRenderingTone"
+            | "setNeuralRenderingSkinDetail"
+            | "setNeuralRenderingSkinMask"
+            | "setNeuralRenderingStyle"
+            | "setNeuralRenderingRate" => {
+                self.update_neural_rendering_controls(kind, value, cx);
+                return;
+            }
+            #[cfg(windows)]
+            "compareNeuralRendering" => {
+                if let Some(original) = value.as_bool() {
+                    self.compare_neural_rendering(original);
+                    cx.notify();
+                }
+                return;
+            }
+            #[cfg(windows)]
+            "openEnhancementRuntime" => {
+                let effect = match value.as_str() {
+                    Some("xefg") => VideoEffect::FrameGeneration,
+                    Some("dlssnr") => VideoEffect::NeuralRendering,
+                    _ => return,
+                };
+                self.open_enhancement_runtime(effect, cx);
                 return;
             }
             "checkForUpdates" => {
@@ -820,8 +942,7 @@ impl Render for PlayerView {
         }
         self.sync_playback_core(window, cx);
         if self.video_error.is_none()
-            && let Some(renderer) = &mut self.renderer
-            && let Err(error) = renderer.draw(window)
+            && let Err(error) = self.draw_video(window, cx)
         {
             self.video_error = Some(error.to_string());
             eprintln!("Video draw failed: {error:#}");
@@ -837,12 +958,15 @@ impl Render for PlayerView {
             || self.ui.playlist
             || self.ui.settings.is_some()
             || self.ui.stream.is_some();
-        let pinned = has_panel
+        let modal = has_panel
             || self.ui.context.is_some()
             || self.picker_open
             || self.quick_open.is_some()
-            || self.media_properties.is_some()
-            || self.seek_preview.is_some();
+            || self.media_properties.is_some();
+        if modal {
+            self.close_playback_control_popup();
+        }
+        let pinned = modal || self.has_playback_control_popup() || self.seek_preview.is_some();
         let hovered = window.is_window_hovered();
         if hovered && !self.was_hovered {
             self.last_activity = Instant::now();
@@ -859,6 +983,7 @@ impl Render for PlayerView {
             && self.ui.context.is_none()
             && self.ui.settings.is_none()
             && self.ui.stream.is_none()
+            && !self.has_playback_control_popup()
             && !self.picker_open
             && self.quick_open.is_none()
             && self.media_properties.is_none();
@@ -956,6 +1081,9 @@ impl Render for PlayerView {
                 .child(self.transport(target.y_px(), volume_allowed, window, cx));
             overlay = overlay.child(controls);
         }
+        if let Some(popup) = self.playback_control_popup(window, cx) {
+            overlay = overlay.child(popup);
+        }
         overlay = overlay
             .when(has_panel && panel.is_mounted(), |el| {
                 el.child(self.panels(
@@ -1031,6 +1159,15 @@ impl Render for PlayerView {
             .bg(rgb(0x000000))
             .child(deferred(overlay).priority(1))
     }
+}
+
+#[cfg(windows)]
+fn selected_video_track(state: &UiState) -> Option<i32> {
+    state
+        .tracks
+        .iter()
+        .find(|track| track.selected && track.kind == "video")
+        .map(|track| track.id)
 }
 
 fn palette_for(state: &UiState) -> Palette {
