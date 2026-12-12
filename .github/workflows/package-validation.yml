@@ -112,7 +112,29 @@ jobs:
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
           if ! command -v ffmpeg; then
-            brew install ffmpeg
+            if [[ "$RUNNER_ARCH" == X64 ]]; then
+              tools="$RUNNER_TEMP/openplayer-media-fixtures"
+              mkdir -p "$tools"
+              archive="$tools/ffmpeg.tgz"
+              curl --fail --location --retry 3 \
+                https://registry.npmjs.org/@ffmpeg-installer/darwin-x64/-/darwin-x64-4.1.0.tgz \
+                -o "$archive"
+              node --input-type=module - "$archive" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          const actual = createHash('sha512').update(readFileSync(process.argv[2])).digest('base64');
+          if (actual !== 'Z4EyG3cIFjdhlY8wI9aLUXuH8nVt7E9SlMVZtWvSPnm2sm37/yC2CwjUzyCQbJbySnef1tQwGG2Sx+uWhd9IAw==') {
+            throw new Error('FFmpeg fixture tool checksum mismatch');
+          }
+          JS
+              tar -xzf "$archive" -C "$tools" package/ffmpeg
+              chmod 755 "$tools/package/ffmpeg"
+              lipo "$tools/package/ffmpeg" -verify_arch x86_64
+              "$tools/package/ffmpeg" -version
+              echo "$tools/package" >> "$GITHUB_PATH"
+            else
+              brew install ffmpeg
+            fi
           fi
 
       - name: Exercise the exact candidate packages
