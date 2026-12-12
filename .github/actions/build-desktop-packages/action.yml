@@ -58,6 +58,9 @@ runs:
     - name: Install macOS packaging dependencies
       if: runner.os == 'macOS' && inputs.install-dependencies == 'true'
       shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_UPGRADE: "1"
       run: |
         brew install mpv pkg-config
         prefix="$(brew --prefix mpv)"

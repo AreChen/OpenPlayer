@@ -107,6 +107,9 @@ jobs:
       - name: Install macOS media fixture tools
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
           if ! command -v ffmpeg; then
             brew install ffmpeg
