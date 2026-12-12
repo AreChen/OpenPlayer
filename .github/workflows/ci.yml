@@ -44,8 +44,7 @@ jobs:
       - name: Install macOS libmpv
         if: runner.os == 'macOS'
         run: |
-          brew install mpv pkg-config
-          echo "OPENPLAYER_MPV_DIR=$(brew --prefix mpv)" >> "$GITHUB_ENV"
+          bash apps/desktop/scripts/restore-macos-mpv.sh
       - name: Check formatting and release metadata
         if: runner.os == 'Linux'
         run: |

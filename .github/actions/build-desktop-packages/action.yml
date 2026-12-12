@@ -62,8 +62,8 @@ runs:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_UPGRADE: "1"
       run: |
-        brew install mpv pkg-config
-        prefix="$(brew --prefix mpv)"
+        bash apps/desktop/scripts/restore-macos-mpv.sh
+        prefix="$(sed -n 's/^OPENPLAYER_MPV_DIR=//p' "$GITHUB_ENV" | tail -n 1)"
         for file in "$prefix/include/mpv/render.h" "$prefix/lib/libmpv.dylib"; do
           if [[ ! -f "$file" ]]; then
             echo "Missing libmpv packaging dependency: $file" >&2

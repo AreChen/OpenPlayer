@@ -1,5 +1,9 @@
 # Native runtimes
 
+Intel macOS builds restore the libmpv dependency tree from the published OpenPlayer 2.0.4 x64 DMG. The restore script verifies the image SHA-256 and app signature, restores development install names and verifies x86_64 libraries before linking. Packaging relocates and signs the new app and runs the existing runtime load checks. The DMG SHA-256 is `fa6593469f31dcfcd61ffa216a61e62022ff9f4655c7a57b39cfd5afc64b824a`. Public rendering headers come from mpv v0.42.0.
+
+[Runtime restore script](../../apps/desktop/scripts/restore-macos-mpv.sh) · [Source package](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.4)
+
 | Platform | libmpv source |
 | --- | --- |
 | Windows x64 | Official LGPLv3 build, restored from [the pinned artifact metadata](mpv-windows-x64.json). |
