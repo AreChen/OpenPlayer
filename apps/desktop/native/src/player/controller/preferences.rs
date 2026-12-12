@@ -23,6 +23,7 @@ pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls"
 pub(super) const NATIVE_PLAYBACK_CONTROLS: &str = "hiddenNativePlaybackControls";
 pub(super) const CAPTURE_OPTIONS: &str = "nativeCaptureOptions";
 pub(super) const SUBTITLE_STYLE: &str = "nativeSubtitleStyle";
+pub(super) const FRAME_GENERATION_RESOLUTION: &str = "nativeFrameGenerationResolution";
 pub(super) const NEURAL_RENDERING: &str = "nativeNeuralRendering";
 pub(super) const COMPUTE_GPUS: &str = "nativeComputeGpus";
 pub(super) const DEFAULT_TITLEBAR_OPACITY: f64 = 0.42;
@@ -149,6 +150,7 @@ impl Preferences {
             NATIVE_PLAYBACK_CONTROLS,
             CAPTURE_OPTIONS,
             SUBTITLE_STYLE,
+            FRAME_GENERATION_RESOLUTION,
             NEURAL_RENDERING,
             COMPUTE_GPUS,
         ] {

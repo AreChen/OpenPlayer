@@ -98,6 +98,8 @@
     "xefgTitle": "CUDA XeMFG 插帧",
     "xefgMissingRuntime": "请将受支持的 CUDA 版 libxess_fg.dll 和 libxell.dll 放入运行库文件夹。",
     "xefgTarget": "输入 {source} fps · 插帧目标 {target} fps",
+    "xefgResolution": "处理分辨率",
+    "xefgOriginalResolution": "原画",
     "xefgDisplay": "屏幕刷新率 {refresh} Hz",
     "xefgPaused": "继续播放后恢复插帧。",
     "xefgWaiting": "正在准备插帧…",

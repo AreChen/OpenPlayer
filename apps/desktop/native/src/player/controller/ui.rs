@@ -122,6 +122,10 @@ impl Controller {
         }
         #[cfg(windows)]
         {
+            self.frame_generation_resolution = stored
+                .get(super::preferences::FRAME_GENERATION_RESOLUTION)
+                .and_then(|value| serde_json::from_str(value).ok())
+                .unwrap_or_default();
             self.compute_gpus = stored
                 .get(super::preferences::COMPUTE_GPUS)
                 .and_then(|value| serde_json::from_str(value).ok())

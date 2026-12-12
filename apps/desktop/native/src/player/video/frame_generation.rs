@@ -29,7 +29,7 @@ use super::{
     nr::{NeuralRenderingParameters, VerifiedNrRuntime},
     render_param,
     source_pacing::SourcePacing,
-    xefg::XeFgSurface,
+    xefg::{FrameGenerationResolution, XeFgSurface},
 };
 
 const CUDA_RUNTIME: [(&str, u64, &str); 2] = [
@@ -137,6 +137,7 @@ impl VideoEffect {
 #[derive(Clone, Default)]
 pub(in crate::player) struct EnhancementConfig {
     pub frame_generation: Option<(Arc<VerifiedXeFg>, FrameGenerationFactor)>,
+    pub frame_generation_resolution: FrameGenerationResolution,
     pub neural_rendering: Option<Arc<VerifiedNrRuntime>>,
     pub gpus: ComputeGpuPreferences,
 }
@@ -182,8 +183,10 @@ impl EnhancementConfig {
 pub(in crate::player) struct EnhancementPlayback {
     pub advancing: bool,
     pub generation: u64,
-    pub source_frame_ms: f32,
+    // Inverting a rounded frame interval can make an equal NR cap appear lower.
+    pub source_fps: f32,
     pub multiplier: Option<FrameGenerationFactor>,
+    pub frame_generation_resolution: FrameGenerationResolution,
     pub neural_rendering: NeuralRenderingParameters,
 }
 
@@ -433,7 +436,7 @@ impl VideoRenderer {
         playback: EnhancementPlayback,
     ) -> Result<Option<EnhancementFrames>> {
         ensure!(
-            playback.source_frame_ms.is_finite() && playback.source_frame_ms > 0.,
+            playback.source_fps.is_finite() && playback.source_fps > 0.,
             "Video enhancement requires a known source cadence"
         );
         let generation = self
@@ -445,16 +448,16 @@ impl VideoRenderer {
             generation.generation = None;
             return Ok(None);
         }
-        let resized = bounds != generation.bounds;
+        let resolution = playback.frame_generation_resolution;
+        let resized = bounds != generation.bounds
+            || resolution != generation.config.frame_generation_resolution;
         if resized {
             unsafe {
                 self.immediate.ClearState();
                 self.immediate.Flush();
             }
-            if !generation
-                .surface
-                .resize(bounds.size.width.0 as u32, bounds.size.height.0 as u32)?
-            {
+            let viewport = [bounds.size.width.0 as u32, bounds.size.height.0 as u32];
+            if !generation.surface.resize(viewport, resolution)? {
                 window.request_animation_frame();
                 return Ok(None);
             }
@@ -465,10 +468,28 @@ impl VideoRenderer {
                 .platform_surface()?
                 .set_bounds(bounds)?;
             generation.bounds = bounds;
+            generation.config.frame_generation_resolution = resolution;
+            generation.timeline_interrupted = true;
         }
+        let factor = playback.multiplier;
+        let controls = playback.neural_rendering;
+        let nr_active = generation.config.neural_rendering().is_some();
+        let source_fps = playback.source_fps;
+        let input_fps = if nr_active {
+            controls.input_fps(source_fps)
+        } else {
+            source_fps
+        };
+        let nr_rate_changed = nr_active
+            && generation
+                .last_rendered_controls
+                .is_some_and(|last| last.input_fps(source_fps) != input_fps);
+        let generation_rate_changed = factor.is_some() && nr_rate_changed;
         let timeline_changed =
             generation.timeline_interrupted || generation.generation != Some(playback.generation);
-        if timeline_changed
+        let generation_discontinuity = timeline_changed || generation_rate_changed;
+        // Complete output generated at the previous cadence before changing vendor timing.
+        if generation_discontinuity
             && generation.generation.is_some()
             && !generation.surface.timeline_discontinuity_ready()?
         {
@@ -476,7 +497,6 @@ impl VideoRenderer {
             return Ok(None);
         }
         let raw = self.render.raw.as_ptr();
-        let factor = playback.multiplier;
         if let Some(factor) = factor
             && !generation.surface.set_multiplier(factor)?
         {
@@ -486,9 +506,7 @@ impl VideoRenderer {
         let updated = unsafe { sys::mpv_render_context_update(raw) }
             & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME)
             != 0;
-        let reset = resized || timeline_changed;
-        let controls = playback.neural_rendering;
-        let nr_active = generation.config.neural_rendering().is_some();
+        let reset = generation_discontinuity;
         let controls_pending = nr_active && generation.last_rendered_controls != Some(controls);
         if !updated
             && !reset
@@ -517,20 +535,10 @@ impl VideoRenderer {
         let redraw_or_repeat = redraw | repeat;
         let new_frame = info.flags & (present | redraw_or_repeat) == present;
         let now = Instant::now();
-        let source_fps = 1000. / playback.source_frame_ms;
-        let input_fps = if nr_active {
-            controls.input_fps(source_fps)
-        } else {
-            source_fps
-        };
         let frame_ms = 1000. / input_fps;
         let interval = Duration::from_secs_f32((frame_ms / 1000.).clamp(0.001, 10.));
         let limit = (nr_active && input_fps < source_fps).then_some(interval);
-        if reset
-            || generation
-                .last_rendered_controls
-                .is_some_and(|last| last.max_fps != controls.max_fps)
-        {
+        if reset || nr_rate_changed {
             generation.pacing = SourcePacing::default();
         }
         let factor_changed = factor != generation.last_drawn_multiplier;
@@ -564,7 +572,7 @@ impl VideoRenderer {
                 && new_frame
                 && self.render.frame_lateness(info.target_time) > interval.saturating_mul(2));
         let controls_changed = generation.surface.set_nr_controls(controls);
-        let generate = factor.is_some() && playback.advancing && new_frame && !late;
+        let generate = factor.is_some() && playback.advancing && new_frame && !late && !reset;
         let process = reset
             || new_frame
             || info.flags & redraw != 0

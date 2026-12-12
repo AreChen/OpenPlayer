@@ -40,6 +40,7 @@ pub(super) use nr::{
     NR_FRAME_LIMITS, NeuralRenderingParameters, NeuralRenderingStyle, NeuralRuntimeBusy,
     VerifiedNrRuntime,
 };
+pub(super) use xefg::FrameGenerationResolution;
 
 // libmpv2-sys predates the D3D11 declarations in mpv 0.42.0's render.h and
 // render_d3d11.h. The two C parameter structs each contain one COM pointer.

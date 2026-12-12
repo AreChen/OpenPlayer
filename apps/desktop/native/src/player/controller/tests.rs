@@ -14,6 +14,27 @@ fn test_controller(directory: &Path) -> Result<Controller> {
     Ok(Controller::with_storage(directory.to_owned(), Vec::new()))
 }
 
+#[cfg(windows)]
+#[test]
+fn frame_generation_resolution_defaults_to_original_and_survives_restart() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    assert_eq!(
+        controller.frame_generation_resolution(),
+        FrameGenerationResolution::Original
+    );
+
+    controller.set_frame_generation_resolution(FrameGenerationResolution::P1080);
+    drop(controller);
+
+    let restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert_eq!(
+        restored.frame_generation_resolution(),
+        FrameGenerationResolution::P1080
+    );
+    Ok(())
+}
+
 #[test]
 fn plugin_playback_control_preferences_survive_restart_independently() -> Result<()> {
     let profile = tempfile::tempdir()?;

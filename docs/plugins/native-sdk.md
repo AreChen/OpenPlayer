@@ -134,13 +134,14 @@ The `frameGeneration` permission authorizes `openPanel` with `panel: "frameGener
 1. Choose the XeFG button on the playback bar and open its runtime folder. The same controls are available under **Settings → Plugins → Open XeFG settings…**. The folder is `storage/video-runtimes/xefg` under the current profile.
 2. Copy `libxess_fg.dll` and `libxell.dll` from your existing CUDA XeMFG runtime into that folder. OpenPlayer verifies the byte lengths and SHA-256 hashes of the pair listed below. [Runtime verification](../../apps/desktop/native/src/player/video/frame_generation.rs)
 3. Play a seekable local SDR video with a known frame rate and choose **2×**, **4×** or **6×**. The target is the rate entering frame generation multiplied by the selected factor. A 30 fps input with 4× selected targets 120 fps. If NR is limited to 15 fps, the same multiplier targets 60 fps. The panel shows the screen refresh separately. Switching multipliers drains submitted frames and reuses the active swap chain. A late input can still be presented as a base frame, and interpolation resumes when timely inputs return. If a graphics queue stalls, playback continues and the panel reports the failing stage.
+4. Under **Processing resolution**, choose **Original**, **1080p** or **720p**. Original is the default and uses the playback area's physical pixel size. The other options fit the picture within 1920 × 1080 or 1280 × 720 in landscape and swap the limits in portrait. This setting also applies to DLSS NR when both effects are active. OpenPlayer remembers the selection.
 
 | Runtime file | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `libxess_fg.dll` | 6,684,160 | `2ae29529f926036708e5908dc5a902f4db05578ae860c4958e39600659a8e415` |
 | `libxell.dll` | 415,368 | `d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7` |
 
-The player shares libmpv's D3D11 video frames with D3D12 on the same adapter and uses GPUI for the controls. With frame generation enabled, the working image fits within 1280 × 720 in landscape or 720 × 1280 in portrait. The compositor scales the result to the current viewport. A window capture of a 720p10 clip on an RTX 3080 Ti and a 60 Hz display measured 10.1 moving frames per second with the effect off, 20.0 at 2×, 40.1 at 4× and 59.6 at 6×. Pixel samples confirmed intermediate positions between source frames. [Player regression checks](../architecture/regression-checks.md#cuda-xemfg-and-dlss-nr-on-windows-x64)
+The player shares libmpv's D3D11 video frames with D3D12 on the same adapter and uses GPUI for the controls. The compositor scales capped output to the current viewport. A window capture of a 720p10 clip on an RTX 3080 Ti and a 60 Hz display measured 10.1 moving frames per second with the effect off, 20.0 at 2×, 40.1 at 4× and 59.6 at 6×. Pixel samples confirmed intermediate positions between source frames. [Player regression checks](../architecture/regression-checks.md#cuda-xemfg-and-dlss-nr-on-windows-x64)
 
 ## DLSS NR on Windows x64
 

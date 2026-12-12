@@ -29,7 +29,10 @@ use crate::{
 
 use self::preferences::{Preferences, storage_directory};
 #[cfg(windows)]
-use super::video::{ComputeGpuId, ComputeGpuPreferences, NeuralRenderingParameters, VideoEffect};
+use super::video::{
+    ComputeGpuId, ComputeGpuPreferences, FrameGenerationResolution, NeuralRenderingParameters,
+    VideoEffect,
+};
 use super::{
     browser_options::BrowserOptions,
     subtitle_style::{SubtitleStyle, apply_setting},
@@ -95,6 +98,8 @@ pub(super) struct Controller {
     capture: capture::Capture,
     subtitle_style: SubtitleStyle,
     #[cfg(windows)]
+    frame_generation_resolution: FrameGenerationResolution,
+    #[cfg(windows)]
     neural_rendering: NeuralRenderingParameters,
     #[cfg(windows)]
     compute_gpus: ComputeGpuPreferences,
@@ -135,6 +140,8 @@ impl Controller {
             hidden_native_playback_controls: Default::default(),
             capture: capture::Capture::default(),
             subtitle_style: SubtitleStyle::default(),
+            #[cfg(windows)]
+            frame_generation_resolution: FrameGenerationResolution::default(),
             #[cfg(windows)]
             neural_rendering: NeuralRenderingParameters::default(),
             #[cfg(windows)]
@@ -298,6 +305,29 @@ impl Controller {
             self.schedule_settings();
         }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn frame_generation_resolution(&self) -> FrameGenerationResolution {
+        self.frame_generation_resolution
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_frame_generation_resolution(
+        &mut self,
+        resolution: FrameGenerationResolution,
+    ) {
+        if self.frame_generation_resolution == resolution {
+            return;
+        }
+        self.frame_generation_resolution = resolution;
+        self.preferences.set(
+            preferences::FRAME_GENERATION_RESOLUTION,
+            Some(
+                serde_json::to_string(&resolution).expect("frame generation resolution preference"),
+            ),
+        );
+        self.schedule_settings();
     }
 
     #[cfg(windows)]

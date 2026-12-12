@@ -16,9 +16,9 @@ use super::{PlayerView, PluginPanel};
 use crate::player::{
     video::{
         ComputeGpuId, ComputeGpuPreferences, EnhancementConfig, EnhancementFrame,
-        EnhancementPlayback, EnhancementSession, FrameGenerationActivity, NR_FRAME_LIMITS,
-        NeuralRenderingStyle, NeuralRuntimeBusy, VerifiedNrRuntime, VerifiedXeFg, VideoEffect,
-        compute_adapters,
+        EnhancementPlayback, EnhancementSession, FrameGenerationActivity,
+        FrameGenerationResolution, NR_FRAME_LIMITS, NeuralRenderingStyle, NeuralRuntimeBusy,
+        VerifiedNrRuntime, VerifiedXeFg, VideoEffect, compute_adapters,
     },
     widgets::{command, icon_button, slider, text_button, tooltip},
 };
@@ -36,6 +36,13 @@ pub(super) struct Startup {
     config: EnhancementConfig,
     started: Instant,
     result: Option<Result<EnhancementSession>>,
+}
+
+impl Startup {
+    fn matches(&self, config: &EnhancementConfig) -> bool {
+        self.config.same_runtimes(config)
+            && self.config.frame_generation_resolution == config.frame_generation_resolution
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,7 +165,11 @@ impl PluginPanel {
         }
     }
 
-    fn enhancement_config(&self, mut gpus: ComputeGpuPreferences) -> Option<EnhancementConfig> {
+    fn enhancement_config(
+        &self,
+        mut gpus: ComputeGpuPreferences,
+        mut resolution: FrameGenerationResolution,
+    ) -> Option<EnhancementConfig> {
         let frame_generation = match self
             .frame_generation
             .as_ref()
@@ -179,12 +190,14 @@ impl PluginPanel {
         };
         if frame_generation.is_none() {
             gpus.frame_generation = None;
+            resolution = FrameGenerationResolution::default();
         }
         if neural_rendering.is_none() {
             gpus.neural_rendering = None;
         }
         (frame_generation.is_some() || neural_rendering.is_some()).then_some(EnhancementConfig {
             frame_generation,
+            frame_generation_resolution: resolution,
             neural_rendering,
             gpus,
         })
@@ -565,6 +578,9 @@ impl PlayerView {
                         cx,
                     )),
             )
+            .when(effect == VideoEffect::FrameGeneration, |el| {
+                el.child(self.frame_generation_resolution_controls(cx))
+            })
             .when_some(status, |el, label| {
                 el.child(div().text_sm().text_color(palette.muted).child(label))
             })
@@ -604,6 +620,46 @@ impl PlayerView {
                         }),
                 )
             })
+    }
+
+    fn frame_generation_resolution_controls(&self, cx: &Context<Self>) -> Div {
+        let selected = self.controller.frame_generation_resolution();
+        let palette = self.palette;
+        let resolutions = [
+            (
+                FrameGenerationResolution::Original,
+                "original",
+                self.ui.label("plugins.xefgOriginalResolution"),
+            ),
+            (FrameGenerationResolution::P1080, "1080p", "1080p".into()),
+            (FrameGenerationResolution::P720, "720p", "720p".into()),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(palette.muted)
+                    .child(self.ui.label("plugins.xefgResolution")),
+            )
+            .child(div().flex().flex_wrap().gap_2().children(resolutions.map(
+                |(resolution, id, label)| {
+                    command(
+                        text_button(
+                            format!("xefg-resolution-{id}"),
+                            label,
+                            palette,
+                            selected == resolution,
+                        ),
+                        "setFrameGenerationResolution",
+                        json!(resolution),
+                        true,
+                        cx,
+                    )
+                },
+            )))
     }
 
     fn neural_rendering_controls(&self, panel: &Panel, cx: &Context<Self>) -> Div {
@@ -903,13 +959,11 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
+        let config = self.enhancement_config();
         let Some(renderer) = &mut self.renderer else {
             return Ok(false);
         };
-        let Some(config) = self
-            .plugins
-            .enhancement_config(self.controller.compute_gpus())
-        else {
+        let Some(config) = config else {
             renderer.stop_enhancement(window)?;
             return Ok(false);
         };
@@ -972,8 +1026,9 @@ impl PlayerView {
         let playback = EnhancementPlayback {
             generation: self.ui.timeline_generation,
             advancing: self.ui.advancing && window.visibility().is_visible(),
-            source_frame_ms: (1000. / (fps * self.ui.speed)) as f32,
+            source_fps: (fps * self.ui.speed) as f32,
             multiplier: config.frame_generation.as_ref().map(|(_, factor)| *factor),
+            frame_generation_resolution: config.frame_generation_resolution,
             neural_rendering,
         };
         let (result, failed_effect) = match self.ensure_enhancement(window, &config, cx) {
@@ -1021,17 +1076,20 @@ impl PlayerView {
                         });
                     }
                 }
-                if self
-                    .plugins
-                    .enhancement_config(self.controller.compute_gpus())
-                    .is_some()
-                {
+                if self.enhancement_config().is_some() {
                     window.request_animation_frame();
                 }
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn enhancement_config(&self) -> Option<EnhancementConfig> {
+        self.plugins.enhancement_config(
+            self.controller.compute_gpus(),
+            self.controller.frame_generation_resolution(),
+        )
     }
 
     fn ensure_enhancement(
@@ -1050,7 +1108,7 @@ impl PlayerView {
         }
         let slot = &mut self.plugins.enhancement_start;
         if let Some(start) = slot.take_if(|start| start.result.is_some()) {
-            if start.config.same_runtimes(config) {
+            if start.matches(config) {
                 renderer
                     .attach_enhancement(window, start.result.context("Missing GPU result")??)?;
                 return Ok(true);
@@ -1105,14 +1163,12 @@ impl PlayerView {
                 .context("The GPU initialization worker exited")
                 .and_then(|result| result);
             let _ = view.update(cx, |view, cx| {
-                let still_selected = view
-                    .plugins
-                    .enhancement_config(view.controller.compute_gpus());
+                let still_selected = view.enhancement_config();
                 let slot = &mut view.plugins.enhancement_start;
                 if slot.as_ref().is_some_and(|start| {
                     still_selected
                         .as_ref()
-                        .is_some_and(|selected| start.config.same_runtimes(selected))
+                        .is_some_and(|selected| start.matches(selected))
                 }) {
                     if let Some(start) = slot {
                         start.result = Some(result);

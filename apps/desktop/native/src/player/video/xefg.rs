@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use openplayer_plugin_sdk::FrameGenerationFactor;
+use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
         Foundation::{HWND, LUID},
@@ -150,7 +151,7 @@ impl XeFgSurface {
         let frame_generation = generation.is_some();
         let [width, height] = if frame_generation {
             trace("create video effects D3D12 devices, queues and fences");
-            frame_generation_extent(viewport)
+            config.frame_generation_resolution.extent(viewport)
         } else {
             viewport
         };
@@ -321,6 +322,14 @@ impl XeFgSurface {
         })? {
             return Ok(false);
         }
+        if let Some(engine) = &mut session.engine {
+            // XeLL must see the base frame with generation disabled after the old output drains.
+            trace_frame(
+                session.frame_id,
+                "disable generation for discontinuity",
+                || engine.set_enabled(false),
+            )?;
+        }
         session.reset_history = true;
         Ok(true)
     }
@@ -444,22 +453,22 @@ impl XeFgSurface {
     }
 
     /// Returns false while a size change is waiting for existing native presents.
-    pub(super) fn resize(&mut self, width: u32, height: u32) -> Result<bool> {
-        ensure!(
-            width != 0 && height != 0,
-            "empty enhanced video output size"
-        );
+    pub(super) fn resize(
+        &mut self,
+        viewport: [u32; 2],
+        resolution: FrameGenerationResolution,
+    ) -> Result<bool> {
+        ensure!(!viewport.contains(&0), "empty enhanced video output size");
         let session = self.session.as_mut().unwrap();
-        let viewport = [width, height];
-        if session.viewport == viewport {
-            return Ok(true);
-        }
         let frame_generation = session.engine.is_some();
         let extent = if frame_generation {
-            frame_generation_extent(viewport)
+            resolution.extent(viewport)
         } else {
             viewport
         };
+        if session.viewport == viewport && session.textures.extent == extent {
+            return Ok(true);
+        }
         if session.textures.extent != extent {
             if frame_generation {
                 // The CUDA presenter can still issue native presents after the
@@ -530,24 +539,38 @@ fn present_count(chain: &IDXGISwapChain1) -> Result<u32> {
     unsafe { chain.GetLastPresentCount() }.context("read the XeMFG DirectComposition present count")
 }
 
-fn frame_generation_extent([width, height]: [u32; 2]) -> [u32; 2] {
-    let [max_width, max_height] = if width >= height {
-        [1280, 720]
-    } else {
-        [720, 1280]
-    };
-    if width <= max_width && height <= max_height {
-        return [width, height];
-    }
-    let [width, height, max_width, max_height] =
-        [width, height, max_width, max_height].map(u64::from);
-    if width * max_height >= height * max_width {
-        [max_width as u32, (height * max_width / width).max(1) as u32]
-    } else {
-        [
-            (width * max_height / height).max(1) as u32,
-            max_height as u32,
-        ]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::player) enum FrameGenerationResolution {
+    #[default]
+    Original,
+    P1080,
+    P720,
+}
+
+impl FrameGenerationResolution {
+    fn extent(self, [width, height]: [u32; 2]) -> [u32; 2] {
+        let [mut max_width, mut max_height] = match self {
+            Self::Original => return [width, height],
+            Self::P1080 => [1920, 1080],
+            Self::P720 => [1280, 720],
+        };
+        if width < height {
+            std::mem::swap(&mut max_width, &mut max_height);
+        }
+        if width <= max_width && height <= max_height {
+            return [width, height];
+        }
+        let [width, height, max_width, max_height] =
+            [width, height, max_width, max_height].map(u64::from);
+        if width * max_height >= height * max_width {
+            [max_width as u32, (height * max_width / width).max(1) as u32]
+        } else {
+            [
+                (width * max_height / height).max(1) as u32,
+                max_height as u32,
+            ]
+        }
     }
 }
 
@@ -629,17 +652,29 @@ fn retire_queues(mut session: Session) {
 #[cfg(test)]
 mod tests {
     use super::{
-        EnhancementQueueStalled, MAX_PENDING_PRESENTS, PresentationBacklog, STALL_LIMIT,
-        frame_generation_extent,
+        EnhancementQueueStalled, FrameGenerationResolution, MAX_PENDING_PRESENTS,
+        PresentationBacklog, STALL_LIMIT,
     };
 
     #[test]
+    fn frame_generation_defaults_to_the_full_viewport() {
+        let original = FrameGenerationResolution::default();
+        assert_eq!(original.extent([3840, 2160]), [3840, 2160]);
+        assert_eq!(original.extent([1440, 2560]), [1440, 2560]);
+    }
+
+    #[test]
     fn frame_generation_fits_landscape_and_portrait_viewports() {
-        assert_eq!(frame_generation_extent([640, 479]), [640, 479]);
-        assert_eq!(frame_generation_extent([3840, 2160]), [1280, 720]);
-        assert_eq!(frame_generation_extent([1440, 2560]), [720, 1280]);
-        assert_eq!(frame_generation_extent([3440, 1440]), [1280, 535]);
-        assert_eq!(frame_generation_extent([1, 4096]), [1, 1280]);
+        let hd = FrameGenerationResolution::P720;
+        let full_hd = FrameGenerationResolution::P1080;
+        assert_eq!(hd.extent([640, 479]), [640, 479]);
+        assert_eq!(hd.extent([3840, 2160]), [1280, 720]);
+        assert_eq!(hd.extent([1440, 2560]), [720, 1280]);
+        assert_eq!(hd.extent([3440, 1440]), [1280, 535]);
+        assert_eq!(hd.extent([1, 4096]), [1, 1280]);
+        assert_eq!(full_hd.extent([1280, 720]), [1280, 720]);
+        assert_eq!(full_hd.extent([3840, 2160]), [1920, 1080]);
+        assert_eq!(full_hd.extent([1440, 2560]), [1080, 1920]);
     }
 
     #[test]

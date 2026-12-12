@@ -581,6 +581,14 @@ impl PlayerView {
                 return;
             }
             #[cfg(windows)]
+            "setFrameGenerationResolution" => {
+                if let Ok(resolution) = serde_json::from_value(value) {
+                    self.controller.set_frame_generation_resolution(resolution);
+                    cx.notify();
+                }
+                return;
+            }
+            #[cfg(windows)]
             "setNeuralRendering" => {
                 if let Some(enabled) = value.as_bool() {
                     self.select_video_effect(

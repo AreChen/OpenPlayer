@@ -98,6 +98,8 @@
     "xefgTitle": "CUDA XeMFG",
     "xefgMissingRuntime": "Place the supported CUDA versions of libxess_fg.dll and libxell.dll in the runtime folder.",
     "xefgTarget": "{source} fps input · {target} fps interpolation target",
+    "xefgResolution": "Processing resolution",
+    "xefgOriginalResolution": "Original",
     "xefgDisplay": "Display {refresh} Hz",
     "xefgPaused": "Frame generation resumes with playback.",
     "xefgWaiting": "Preparing interpolation…",
