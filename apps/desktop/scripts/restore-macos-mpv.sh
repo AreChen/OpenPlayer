@@ -52,7 +52,7 @@ while IFS= read -r -d '' binary; do
 done < <(find "$prefix/lib" -type f \( -name '*.dylib' -o -name '*.so' -o -perm +111 \) -print0)
 
 curl --fail --location --retry 3 \
-  https://raw.githubusercontent.com/mpv-player/mpv/v0.42.0/include/mpv/render.h \
+  https://raw.githubusercontent.com/mpv-player/mpv/v0.42.0/libmpv/render.h \
   -o "$prefix/include/mpv/render.h"
 echo "OPENPLAYER_MPV_DIR=$prefix" >> "$GITHUB_ENV"
 echo "Restored Intel macOS libmpv from the verified OpenPlayer 2.0.4 package"
