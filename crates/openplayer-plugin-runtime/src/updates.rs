@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{Guest, MAX_MANIFEST, MAX_WASM, PACKAGE_SUFFIX, Package, PluginRegistry, read_file};
-use crate::updater::{github_release_client, parse_checksum, small_body};
+use openplayer_updater::{github_release_client, parse_checksum, small_body};
 
 const RELEASE_PAGE_SIZE: usize = 50;
 const RELEASE_LIST_LIMIT: usize = 4 * 1024 * 1024;
@@ -71,7 +71,7 @@ impl Release {
 
 /// A candidate verified against the registered repository and the current package.
 #[derive(Clone, Debug)]
-pub(crate) struct PluginUpdate {
+pub struct PluginUpdate {
     pub version: String,
     previous_approval: String,
     tag: String,
@@ -87,7 +87,7 @@ struct StoredUpdate {
 }
 
 impl PluginRegistry {
-    pub(crate) fn check_update(&self, id: &str) -> Result<Option<PluginUpdate>> {
+    pub fn check_update(&self, id: &str) -> Result<Option<PluginUpdate>> {
         let package = self.packages.get(id).context("Unknown plugin")?;
         let Some(repository) = &package.manifest.repository else {
             return Ok(None);
@@ -123,12 +123,7 @@ impl PluginRegistry {
         })
     }
 
-    pub(crate) fn install_update(
-        &self,
-        id: &str,
-        update: &PluginUpdate,
-        directory: &Path,
-    ) -> Result<()> {
+    pub fn install_update(&self, id: &str, update: &PluginUpdate, directory: &Path) -> Result<()> {
         let package = self.packages.get(id).context("Unknown plugin")?;
         check_previous(package, update)?;
         let guest = if let Some(asset) = &update.guest {
@@ -149,7 +144,7 @@ impl PluginRegistry {
         } else {
             None
         };
-        store(directory, update, guest)
+        store(directory, update, guest, self.bundled)
     }
 }
 
@@ -363,7 +358,12 @@ pub(super) fn load(directory: &Path, current: &Package) -> Result<Option<Package
         .map_err(anyhow::Error::msg)
 }
 
-fn store(directory: &Path, update: &PluginUpdate, guest: Option<Vec<u8>>) -> Result<()> {
+fn store(
+    directory: &Path,
+    update: &PluginUpdate,
+    guest: Option<Vec<u8>>,
+    bundled: &'static [super::Builtin],
+) -> Result<()> {
     ensure!(
         update.manifest.runtime.is_some() == guest.is_some(),
         "Missing plugin runtime files"
@@ -395,7 +395,7 @@ fn store(directory: &Path, update: &PluginUpdate, guest: Option<Vec<u8>>) -> Res
         .context("Open plugin update lock")?;
     lock.try_lock()
         .context("Another plugin update is being installed")?;
-    let installed = PluginRegistry::load(directory);
+    let installed = PluginRegistry::load(directory, bundled);
     let current = installed
         .packages
         .get(&update.manifest.id)
@@ -415,10 +415,25 @@ fn store(directory: &Path, update: &PluginUpdate, guest: Option<Vec<u8>>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::BUILTINS;
 
     fn sample(wasm: bool) -> Result<(PluginManifest, Option<Vec<u8>>)> {
-        let (json, guest) = BUILTINS[if wasm { 2 } else { 1 }];
+        let (json, guest): super::super::Builtin = if wasm {
+            (
+                include_bytes!(
+                    "../../../apps/desktop/native/assets/plugins/subtitle-typography.opplugin.json"
+                ),
+                Some(include_bytes!(
+                    "../../../apps/desktop/native/assets/plugins/subtitle-typography.wasm"
+                )),
+            )
+        } else {
+            (
+                include_bytes!(
+                    "../../../apps/desktop/native/assets/plugins/capture-tools.opplugin.json"
+                ),
+                None,
+            )
+        };
         let mut manifest = PluginManifest::from_json(json).map_err(anyhow::Error::msg)?;
         manifest.id = "example.repository".into();
         manifest.version = "1.0.0".into();
@@ -495,7 +510,7 @@ mod tests {
         let base_guest = root.path().join("manual.wasm");
         fs::write(&base_manifest, serde_json::to_vec(&current)?)?;
         fs::write(&base_guest, &guest)?;
-        let registry = PluginRegistry::load(root.path());
+        let registry = PluginRegistry::load(root.path(), &[]);
         let package = registry.packages.get(&current.id).unwrap();
         let repo = current.repository.as_ref().unwrap();
         let mut next = current.clone();
@@ -518,10 +533,10 @@ mod tests {
             Ok(json.clone())
         })?
         .unwrap();
-        assert!(store(root.path(), &update, Some(vec![0])).is_err());
+        assert!(store(root.path(), &update, Some(vec![0]), &[]).is_err());
         assert!(!update_path(root.path(), &current.id).exists());
-        store(root.path(), &update, Some(guest.clone()))?;
-        let updated = PluginRegistry::load(root.path());
+        store(root.path(), &update, Some(guest.clone()), &[])?;
+        let updated = PluginRegistry::load(root.path(), &[]);
         assert!(updated.diagnostics().is_empty());
         assert_eq!(updated.plugin(&current.id), Some(&next));
         assert_ne!(
@@ -531,13 +546,13 @@ mod tests {
         assert!(!updated.is_bundled(&current.id));
         assert_eq!(fs::read(&base_guest)?, guest);
         assert_eq!(fs::read(&base_manifest)?, serde_json::to_vec(&current)?);
-        assert!(store(root.path(), &update, Some(guest)).is_err());
+        assert!(store(root.path(), &update, Some(guest), &[]).is_err());
 
         let mut moved = current;
         moved.repository.as_mut().unwrap().name = "new-source".into();
         fs::write(&base_manifest, serde_json::to_vec(&moved)?)?;
         assert_eq!(
-            PluginRegistry::load(root.path()).plugin(&moved.id),
+            PluginRegistry::load(root.path(), &[]).plugin(&moved.id),
             Some(&moved)
         );
         Ok(())

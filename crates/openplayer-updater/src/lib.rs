@@ -20,7 +20,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Target {
+pub enum Target {
     #[cfg(any(windows, test))]
     WindowsNsis,
     #[cfg(any(target_os = "macos", test))]
@@ -51,8 +51,8 @@ impl Target {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Update {
-    pub(crate) version: String,
+pub struct Update {
+    pub version: String,
     tag: String,
     name: String,
     size: u64,
@@ -61,18 +61,18 @@ pub(crate) struct Update {
 }
 
 #[derive(Debug)]
-pub(crate) struct DownloadedUpdate {
+pub struct DownloadedUpdate {
     path: PathBuf,
     size: u64,
     sha256: [u8; 32],
 }
 
 impl DownloadedUpdate {
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub(crate) fn verify(&self, path: &Path) -> Result<()> {
+    pub fn verify(&self, path: &Path) -> Result<()> {
         let mut file = File::open(path).context("open staged update package")?;
         let metadata = file.metadata()?;
         ensure!(
@@ -82,7 +82,7 @@ impl DownloadedUpdate {
         verify_body(&mut file, &mut io::sink(), self.size, self.sha256)
     }
 
-    pub(crate) fn remove(self) -> Result<()> {
+    pub fn remove(self) -> Result<()> {
         fs::remove_file(&self.path).context("remove staged update package")?;
         if let Some(directory) = self.path.parent() {
             fs::remove_dir(directory).context("remove update staging directory")?;
@@ -118,7 +118,7 @@ impl Release {
 
 type Version = [u32; 3];
 
-pub(crate) fn check(target: Target) -> Result<Option<Update>> {
+pub fn check(target: Target) -> Result<Option<Update>> {
     let current = stable_version(env!("CARGO_PKG_VERSION")).context("unsupported app version")?;
     check_from(
         current,
@@ -128,7 +128,7 @@ pub(crate) fn check(target: Target) -> Result<Option<Update>> {
     )
 }
 
-pub(crate) fn test_updates_enabled() -> bool {
+pub fn test_updates_enabled() -> bool {
     matches!(Source::configured(), Ok(Source::Local(_)))
 }
 
@@ -225,7 +225,7 @@ fn stable_version(text: &str) -> Option<Version> {
     parts.next().is_none().then_some(version)
 }
 
-pub(crate) fn download(update: &Update, staging_directory: &Path) -> Result<DownloadedUpdate> {
+pub fn download(update: &Update, staging_directory: &Path) -> Result<DownloadedUpdate> {
     let client = update.source.client()?;
     let asset = format!("{DOWNLOAD_PATH}/{}/{}", update.tag, update.name);
     let checksum_url = update
@@ -276,7 +276,7 @@ pub(crate) fn download(update: &Update, staging_directory: &Path) -> Result<Down
     })
 }
 
-pub(crate) fn parse_checksum(bytes: &[u8], name: &str) -> Result<[u8; 32]> {
+pub fn parse_checksum(bytes: &[u8], name: &str) -> Result<[u8; 32]> {
     let line = std::str::from_utf8(bytes).context("invalid update checksum text")?;
     let mut fields = line.trim_end_matches(['\r', '\n']).split_ascii_whitespace();
     let digest = fields.next().context("missing update checksum")?;
@@ -331,7 +331,7 @@ fn require_ok(response: &reqwest::blocking::Response) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn small_body(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>> {
+pub fn small_body(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>> {
     require_ok(&response)?;
     let mut body = Vec::new();
     response
@@ -342,7 +342,7 @@ pub(crate) fn small_body(response: reqwest::blocking::Response, limit: usize) ->
     Ok(body)
 }
 
-pub(crate) fn github_release_client() -> Result<Client> {
+pub fn github_release_client() -> Result<Client> {
     Source::GitHub.client()
 }
 

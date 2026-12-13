@@ -4111,21 +4111,20 @@ dependencies = [
  "openplayer-backend-mpv",
  "openplayer-core",
  "openplayer-media",
+ "openplayer-plugin-runtime",
  "openplayer-plugin-sdk",
  "openplayer-renderer",
+ "openplayer-updater",
  "openplayer-video-effects",
  "raw-window-handle",
  "redb",
- "reqwest",
  "rusty-leveldb",
- "semver",
  "serde",
  "serde_json",
  "sha2 0.11.2",
  "tempfile",
  "tokio",
  "url",
- "wasmi",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "x11rb",
@@ -4134,6 +4133,36 @@ dependencies = [
 [[package]]
 name = "openplayer-media"
 version = "2.1.0"
+
+[[package]]
+name = "openplayer-plugin"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "openplayer-plugin-runtime",
+ "openplayer-plugin-sdk",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+]
+
+[[package]]
+name = "openplayer-plugin-runtime"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "openplayer-plugin-sdk",
+ "openplayer-updater",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "wasmi",
+]
 
 [[package]]
 name = "openplayer-plugin-sdk"
@@ -4153,6 +4182,19 @@ dependencies = [
  "libmpv2-sys",
  "tokio",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "openplayer-updater"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
 ]
 
 [[package]]

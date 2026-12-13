@@ -7,6 +7,6 @@ mod shell_preview;
 mod store_schema;
 #[cfg(unix)]
 mod unix_package;
-mod updater;
+use openplayer_updater as updater;
 
 pub use player::run;

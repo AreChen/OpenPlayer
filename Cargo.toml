@@ -5,8 +5,11 @@ members = [
     "crates/openplayer-core",
     "crates/openplayer-media",
     "crates/openplayer-plugin-sdk",
+    "crates/openplayer-plugin-runtime",
+    "crates/openplayer-updater",
     "crates/openplayer-renderer",
     "crates/openplayer-video-effects",
+    "tools/plugin-cli",
 ]
 resolver = "2"
 

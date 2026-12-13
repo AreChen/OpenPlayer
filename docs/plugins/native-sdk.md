@@ -12,6 +12,8 @@ OpenPlayer 2.0.1 introduced native plugins. This guide covers the API in the cur
 
 ## Build and install a plugin
 
+Use the [Rust CLI](../../tools/plugin-cli/README.md) to create a project, build it, run guest tests, validate a package and generate release checksums.
+
 The [official plugin workspace](https://github.com/AreChen/openplayer-plugins/tree/main/native) contains the package generator, the source of the subtitle guest and its build commands. The [SDK crate](../../crates/openplayer-plugin-sdk) defines the package format and guest entry point.
 
 1. Give the package a unique ID and declare its localized name, actions and required permissions in a `PluginManifest`. Generate the `.opplugin.json` file with the SDK. An action can directly invoke a typed player command.

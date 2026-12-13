@@ -56,6 +56,14 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo build --locked -p openplayer-plugin-sdk --example smart_capture --no-default-features --release --target wasm32-unknown-unknown
+      - name: Exercise the plugin developer workflow
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p openplayer-plugin
+          cli=target/debug/openplayer-plugin
+          "$cli" new example.stream "$RUNNER_TEMP/example-stream"
+          "$cli" package "$RUNNER_TEMP/example-stream" "$RUNNER_TEMP/plugin-release"
+          "$cli" check "$RUNNER_TEMP/plugin-release/example.stream.opplugin.json"
       - name: Check native runtime dependencies
         shell: bash
         run: |
@@ -65,6 +73,8 @@ jobs:
           if grep -E '^(gpui|libmpv2|redb|openplayer-desktop|openplayer-backend-mpv)(-| )' "$RUNNER_TEMP/core-deps.txt"; then exit 1; fi
           cargo tree --locked -p openplayer-renderer -p openplayer-video-effects -e normal,build --prefix none > "$RUNNER_TEMP/render-deps.txt"
           if grep -E '^(gpui|redb|openplayer-desktop)(-| )' "$RUNNER_TEMP/render-deps.txt"; then exit 1; fi
+          cargo tree --locked -p openplayer-plugin-runtime -p openplayer-plugin -p openplayer-updater -e normal,build --prefix none > "$RUNNER_TEMP/plugin-deps.txt"
+          if grep -E '^(gpui|libmpv2|openplayer-desktop|openplayer-renderer|openplayer-backend-mpv)(-| )' "$RUNNER_TEMP/plugin-deps.txt"; then exit 1; fi
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo run --locked -p openplayer-desktop -- --version

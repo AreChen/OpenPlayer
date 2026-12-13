@@ -1,0 +1,243 @@
+//! Build trusted local projects. Checking a third-party package never runs Cargo.
+use anyhow::{Context, Result, bail, ensure};
+use openplayer_plugin_runtime::PluginRegistry;
+use openplayer_plugin_sdk::{PlaybackContext, PluginManifest};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const HELP: &str = "openplayer-plugin new <id> <empty-directory>
+openplayer-plugin build <project>
+openplayer-plugin check <file.opplugin.json>
+openplayer-plugin test <project>
+openplayer-plugin package <project> <new-output-directory>";
+
+fn main() -> Result<()> {
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let verb = args.first().and_then(|s| s.to_str()).unwrap_or("help");
+    match (verb, args.as_slice()) {
+        ("--help" | "-h" | "help", [] | [_]) => println!("{HELP}"),
+        ("new", [_, id, path]) => scaffold(id.to_str().context("invalid ID")?, Path::new(path))?,
+        ("check", [_, path]) => {
+            let m = PluginRegistry::check_file(Path::new(path)).map_err(anyhow::Error::msg)?;
+            println!("{} {} • {} actions", m.id, m.version, m.actions.len());
+        }
+        ("build" | "test", [_, project]) => {
+            let path = build(Path::new(project), None, verb == "test")?;
+            println!("{}", path.display());
+        }
+        ("package", [_, project, directory]) => {
+            let path = build(Path::new(project), Some(Path::new(directory)), true)?;
+            println!("{}", path.display());
+        }
+        _ => bail!("{HELP}"),
+    }
+    Ok(())
+}
+
+fn scaffold(id: &str, path: &Path) -> Result<()> {
+    let manifest = json!({
+        "apiVersion":2,"id":id,"version":"0.1.0","name":{"en":"Stream shortcut","zhCn":"网络流快捷入口"},
+        "permissions":["openStream"],"runtime":"wasm",
+        "actions":[{"id":"open","label":{"en":"Open stream","zhCn":"打开网络流"},"command":{"type":"openStreamDialog"}}],
+        "playbackControl":{"icon":"stream","actions":["open"]}
+    });
+    PluginManifest::from_json(&serde_json::to_vec(&manifest)?).map_err(anyhow::Error::msg)?;
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/openplayer-plugin-sdk");
+    ensure!(
+        sdk.join("Cargo.toml").is_file(),
+        "run the CLI from an OpenPlayer source checkout"
+    );
+    let sdk = serde_json::to_string(&sdk)?;
+    fs::create_dir(path).context("choose a new directory under an existing parent")?;
+    fs::create_dir(path.join("src"))?;
+    fs::write(path.join(".gitignore"), "/target\n")?;
+    fs::write(
+        path.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    fs::write(
+        path.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "plugin-guest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+openplayer-plugin-sdk = {{ path = {sdk}, default-features = false }}
+
+[profile.release]
+opt-level = "z"
+strip = true
+lto = true
+panic = "abort"
+"#
+        ),
+    )?;
+    fs::write(
+        path.join("src/lib.rs"),
+        r#"use openplayer_plugin_sdk::{PlaybackContext, export_plugin};
+
+fn invoke(index: u32, _: PlaybackContext) -> Option<u32> {
+    (index == 0).then_some(0)
+}
+
+export_plugin!(invoke);
+
+#[test]
+fn only_declared_actions() {
+    assert_eq!(invoke(0, PlaybackContext::default()), Some(0));
+    assert_eq!(invoke(1, PlaybackContext::default()), None);
+}
+"#,
+    )?;
+    Ok(())
+}
+
+fn guest(root: &Path, test: bool) -> Result<Vec<u8>> {
+    let cargo = || {
+        let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cmd.current_dir(root)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS");
+        cmd
+    };
+    ensure!(
+        root.join("Cargo.toml").is_file(),
+        "missing guest Cargo.toml"
+    );
+    if test {
+        ensure!(
+            cargo().args(["test", "--lib"]).status()?.success(),
+            "guest tests failed"
+        );
+    }
+    let build = cargo()
+        .args([
+            "build",
+            "--lib",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--message-format=json-render-diagnostics",
+        ])
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    ensure!(build.status.success(), "guest build failed");
+    let mut files = Vec::new();
+    for line in build.stdout.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let msg: Value = serde_json::from_slice(line)?;
+        if msg["reason"] == "compiler-artifact"
+            && let Some(paths) = msg["filenames"].as_array()
+        {
+            files.extend(
+                paths
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|f| f.ends_with(".wasm"))
+                    .map(PathBuf::from),
+            );
+        }
+    }
+    ensure!(files.len() == 1, "expected one cdylib .wasm artifact");
+    Ok(fs::read(&files[0])?)
+}
+
+fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
+    let source = fs::read(root.join("manifest.json")).context("expected manifest.json")?;
+    let manifest = PluginManifest::from_json(&source).map_err(anyhow::Error::msg)?;
+    let name = manifest
+        .repository
+        .as_ref()
+        .map(|r| r.manifest.clone())
+        .unwrap_or_else(|| format!("{}.opplugin.json", manifest.id));
+    let mut files = vec![(name.clone(), source)];
+    if manifest.runtime.is_some() {
+        files.push((
+            format!("{}.wasm", name.strip_suffix(".opplugin.json").unwrap()),
+            guest(root, test)?,
+        ));
+    }
+    let parent = output
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let scratch = if output.is_some() {
+        tempfile::tempdir_in(parent)?
+    } else {
+        tempfile::tempdir()?
+    };
+    for (filename, data) in &files {
+        fs::write(scratch.path().join(filename), data)?;
+        if output.is_some() {
+            let checksum = format!("{}  {filename}\n", hex::encode(Sha256::digest(data)));
+            fs::write(scratch.path().join(format!("{filename}.sha256")), checksum)?;
+        }
+    }
+    let path = scratch.path().join(&name);
+    PluginRegistry::check_file(&path).map_err(anyhow::Error::msg)?;
+    if test {
+        let registry = PluginRegistry::load_single(&path).map_err(anyhow::Error::msg)?;
+        for action in &manifest.actions {
+            for loaded in [false, true] {
+                let state = PlaybackContext {
+                    loaded,
+                    duration_ms: if loaded { 60_000 } else { 0 },
+                    ..Default::default()
+                };
+                registry
+                    .select(&manifest.id, &action.id, state)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("action {} (loaded={loaded})", action.id))?;
+            }
+        }
+    }
+    if let Some(out) = output {
+        ensure!(!out.try_exists()?, "choose a new package directory");
+        fs::rename(scratch.path(), out)?;
+        Ok(out.join(name))
+    } else {
+        let out = root.join("target/openplayer");
+        fs::create_dir_all(&out)?;
+        for (filename, data) in files {
+            fs::write(out.join(filename), data)?;
+        }
+        Ok(out.join(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manifest_only_package_round_trips_and_never_replaces_an_output() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = temp.path().join("project");
+        let out = temp.path().join("dist");
+        assert!(scaffold("../bad", &project).is_err());
+        assert!(!project.exists());
+        scaffold("example.stream", &project)?;
+        let file = project.join("manifest.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        m.as_object_mut().unwrap().remove("runtime");
+        fs::write(file, serde_json::to_vec(&m)?)?;
+        let path = build(&project, Some(&out), true)?;
+        ensure!(path.is_file() && out.join("example.stream.opplugin.json.sha256").is_file());
+        assert!(build(&project, Some(&out), true).is_err());
+        Ok(())
+    }
+}
