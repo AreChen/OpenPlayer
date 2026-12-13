@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 
 const [tag] = process.argv.slice(2);
@@ -24,12 +25,11 @@ function versionLine(text) {
 }
 
 await update("Cargo.toml", versionLine);
-await update("Cargo.lock", (text) => {
-  const newline = text.includes("\r\n") ? "\r\n" : "\n";
-  const separator = `${newline}[[package]]${newline}`;
-  return text.split(separator)
-    .map((block) => block.startsWith(`name = "openplayer-desktop"${newline}`) ? versionLine(block) : block)
-    .join(separator);
+// Let Cargo resolve inherited versions while preserving the independently versioned SDK.
+// The workflow reads the fixture tag from stdout.
+execFileSync("cargo", ["update", "--workspace", "--offline"], {
+  cwd: root,
+  stdio: ["ignore", "ignore", "inherit"],
 });
 
 await writeFile(new URL(`docs/releases/v${target}.md`, root), `# OpenPlayer ${target}\n\nIsolated update fixture for ${tag}.\n`, { flag: "wx" });

@@ -5,6 +5,7 @@ use gpui::{
     MouseUpEvent, Pixels, Render, Rgba, SharedString, Stateful, Window, canvas, div, prelude::*,
     px, relative, transparent_black,
 };
+use openplayer_core::PlaybackCommand;
 use serde_json::Value;
 
 use super::{
@@ -240,11 +241,8 @@ pub(super) fn slider(
         let commit_bounds = bounds.clone();
         let release = cx.listener(move |this, event: &MouseUpEvent, _, cx| {
             if this.seek_preview.take().is_some() {
-                this.send(
-                    "seek",
-                    Value::from(slider_value(event.position.x, commit_bounds.get(), max)),
-                    cx,
-                );
+                let position = slider_value(event.position.x, commit_bounds.get(), max);
+                this.playback(PlaybackCommand::SeekTo(position), cx);
             }
         });
         return el
@@ -269,7 +267,7 @@ pub(super) fn slider(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if let Some(position) = this.seek_preview.take() {
-                        this.send("seek", Value::from(position), cx);
+                        this.playback(PlaybackCommand::SeekTo(position), cx);
                     }
                 }),
             );

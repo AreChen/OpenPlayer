@@ -1,0 +1,38 @@
+# Windows playback measurements
+
+Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [Initial 2.0.5 comparison](windows-2.0.5.md)
+
+Run from the checkout root in PowerShell 7. Each run briefly opens a player window with fresh data under `target/benchmarks/`. The script closes only the process it started. Use a silent local test clip longer than the measurement period. The player writes its normal test history into the isolated directory, so use synthetic media.
+
+~~~powershell
+./apps/desktop/scripts/restore-windows-mpv.ps1
+$env:PATH = "$(Resolve-Path vendor/native/mpv/windows-x64);$env:PATH"
+cargo build --locked -p openplayer-desktop --example package-profile
+New-Item -ItemType Directory -Path target/benchmarks -Force | Out-Null
+$clip = 'target/benchmarks/fixture-1080p30.mp4'
+ffmpeg -n -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -an -t 30 -c:v libx264 -preset veryfast -crf 20 $clip
+
+# Installed build, first idle and then playing
+./tools/benchmarks/windows.ps1
+./tools/benchmarks/windows.ps1 -Media $clip
+
+# Repeat with a release-mode development binary
+$env:RUSTFLAGS = '-Ctarget-feature=+crt-static'
+cargo build --locked --release -p openplayer-desktop
+./tools/benchmarks/windows.ps1 -Player target/release/openplayer-desktop.exe
+./tools/benchmarks/windows.ps1 -Player target/release/openplayer-desktop.exe -Media $clip
+~~~
+
+The default is three launches per invocation. Use `-Runs 1` to interleave builds. For close comparisons, stage each executable in the same test directory beside the same libmpv DLL. Record GPU selection, viewport and decoder separately. Use `-SettleSeconds` and `-SampleSeconds` to vary the default 3 s settling period and 4 s sample period.
+
+Each directory contains `environment.json` with hardware, driver and binary identifiers, `memory.csv` with readings every 250 ms after settling, and `samples.csv` with one row per launch. Compare the median of the per-launch medians. A single late sample can coincide with memory being released. Keep the settling and observation intervals identical between builds.
+
+| Field | Measurement |
+| --- | --- |
+| `responsiveWindowMs` | Elapsed time from process launch to the first observed main window that responds to Windows. Polling, process creation and cache state affect this estimate. Measure first visible frame separately. |
+| `medianPrivateWorkingSetMiB` | Median private resident memory across the sample interval, including both endpoints. Excludes shared pages and GPU memory. |
+| `privateWorkingSetMiB` | Last reading, retained to compare with older reports. |
+| `cpuPercent` | Process CPU time over the sample interval as a percentage of total logical CPU capacity. |
+| `playbackSeconds` | Position read from the isolated history after closing a media run. This verifies clock progress. Use the [presentation checks](../../docs/architecture/regression-checks.md) for visible motion, dropped frames and A/V sync. |
+
+Report each scenario separately with the number of runs, range and median. Keep raw samples local. Repeat on the same host before attributing a difference to a code change.

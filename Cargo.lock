@@ -4076,8 +4076,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplayer-backend-mpv"
+version = "2.1.0"
+dependencies = [
+ "libmpv2",
+ "libmpv2-sys",
+ "openplayer-media",
+]
+
+[[package]]
+name = "openplayer-core"
+version = "2.1.0"
+dependencies = [
+ "openplayer-media",
+]
+
+[[package]]
 name = "openplayer-desktop"
-version = "2.0.5"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4092,6 +4108,9 @@ dependencies = [
  "libmpv2",
  "libmpv2-sys",
  "objc2 0.6.5",
+ "openplayer-backend-mpv",
+ "openplayer-core",
+ "openplayer-media",
  "openplayer-plugin-sdk",
  "raw-window-handle",
  "redb",
@@ -4109,6 +4128,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "x11rb",
 ]
+
+[[package]]
+name = "openplayer-media"
+version = "2.1.0"
 
 [[package]]
 name = "openplayer-plugin-sdk"

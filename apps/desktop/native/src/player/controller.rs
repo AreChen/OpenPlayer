@@ -13,8 +13,10 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use libmpv2::{Mpv, events::Event};
-use libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF;
+use libmpv2::Mpv;
+use openplayer_backend_mpv as backend;
+use openplayer_core::{EndAction, PlaybackCommand, PlaybackQueue, PlaybackSession, Repeat};
+use openplayer_media::Media;
 use openplayer_plugin_sdk::SubtitleStyleSetting;
 use serde_json::Value;
 
@@ -36,57 +38,25 @@ use super::video::{
 use super::{
     browser_options::BrowserOptions,
     subtitle_style::{SubtitleStyle, apply_setting},
-    ui_state::{HistoryEntry, NamedItem, Track, UiState},
+    ui_state::{HistoryEntry, NamedItem, UiState},
 };
 
 const SETTINGS_DELAY: Duration = Duration::from_millis(350);
-const SEEK_SETTLE: Duration = Duration::from_millis(450);
 const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 
-#[derive(Clone)]
-struct Media {
-    source: String,
-    name: String,
-    network: bool,
-}
-
-impl Media {
-    fn local(source: String) -> Self {
-        let name = Path::new(&source).file_name().map_or_else(
-            || source.clone(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        Self {
-            source,
-            name,
-            network: false,
-        }
-    }
-
-    fn item(&self) -> NamedItem {
-        NamedItem {
-            name: self.name.clone(),
-        }
+fn named_item(media: &Media) -> NamedItem {
+    NamedItem {
+        name: media.name.clone(),
     }
 }
-
-struct PendingSeek {
-    position: f64,
-    requested: Instant,
-}
-
-#[cfg(windows)]
-const AUTO_HWDEC: &str = "auto-safe";
-#[cfg(unix)]
-const AUTO_HWDEC: &str = "auto-copy";
 
 pub(super) struct Controller {
     mpv: Option<Arc<Mpv>>,
     pending_resume: Option<f64>,
     ui: UiState,
-    queue: Vec<Media>,
+    queue: PlaybackQueue,
     current: Option<Media>,
-    private_playback: bool,
+    session: PlaybackSession,
     history: Arc<Vec<PlaybackHistoryEntry>>,
     stream_history: Arc<Vec<NetworkStreamHistoryEntry>>,
     store_path: PathBuf,
@@ -111,8 +81,6 @@ pub(super) struct Controller {
     pending_settings: PlaybackSettingsUpdate,
     settings_due: Option<Instant>,
     last_history: Instant,
-    pending_seek: Option<PendingSeek>,
-    eof_handled: bool,
     sidecar_tracks: Vec<i64>,
 }
 
@@ -128,9 +96,9 @@ impl Controller {
             mpv: None,
             pending_resume: None,
             ui: UiState::default(),
-            queue: Vec::new(),
+            queue: PlaybackQueue::default(),
             current: None,
-            private_playback: false,
+            session: PlaybackSession::default(),
             history: Arc::default(),
             stream_history: Arc::default(),
             store_path,
@@ -154,8 +122,6 @@ impl Controller {
             pending_settings: PlaybackSettingsUpdate::default(),
             settings_due: None,
             last_history: Instant::now(),
-            pending_seek: None,
-            eof_handled: false,
             sidecar_tracks: Vec::new(),
         };
         if let Err(error) = controller.restore_settings() {
@@ -165,9 +131,7 @@ impl Controller {
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        if let Err(error) = controller.open_paths(paths, false) {
-            controller.report_error(error);
-        }
+        controller.playback(PlaybackCommand::Open(paths));
         controller
     }
 
@@ -205,12 +169,94 @@ impl Controller {
         self.mpv = None;
     }
 
-    pub(super) fn snapshot(&mut self) -> Arc<UiState> {
-        let now = Instant::now();
-        if let Err(error) = self.refresh(now) {
+    pub(super) fn poll(&mut self) {
+        if let Err(error) = self.refresh(Instant::now()) {
             self.report_error(error);
         }
+    }
+
+    pub(super) fn snapshot(&self) -> Arc<UiState> {
         Arc::new(self.ui.clone())
+    }
+
+    pub(super) fn playback(&mut self, command: PlaybackCommand) {
+        if let Err(error) = self.execute(command) {
+            self.report_error(error);
+        }
+    }
+
+    fn execute(&mut self, command: PlaybackCommand) -> Result<()> {
+        match command {
+            PlaybackCommand::Open(paths) => self.open_paths(paths, false)?,
+            PlaybackCommand::Append(paths) => self.open_paths(paths, true)?,
+            PlaybackCommand::SeekTo(seconds) => self.seek(seconds)?,
+            PlaybackCommand::SeekBy(delta) => self.seek(self.ui.position + delta)?,
+            PlaybackCommand::TogglePlayback => {
+                if self.ui.loaded
+                    && !self.session.ended()
+                    && let Some(mpv) = &self.mpv
+                {
+                    let paused = mpv.get_property::<bool>("pause").unwrap_or(true);
+                    mpv.set_property("pause", !paused)?;
+                    self.reanchor_timeline();
+                } else if self.session.ended() {
+                    self.restart()?;
+                } else if !self.ui.loading {
+                    self.open_index(self.queue.selected().unwrap_or(0), true)?;
+                }
+            }
+            PlaybackCommand::FrameBackward | PlaybackCommand::FrameForward => {
+                if self.ui.loaded
+                    && !self.ui.audio_only
+                    && let Some(mpv) = self.mpv.clone()
+                {
+                    if command == PlaybackCommand::FrameBackward {
+                        self.stop_capture_recording();
+                    }
+                    mpv.set_property("pause", true)?;
+                    let step = if command == PlaybackCommand::FrameForward {
+                        "frame-step"
+                    } else {
+                        "frame-back-step"
+                    };
+                    mpv.command(step, &[])?;
+                    self.session.cancel_seek();
+                    self.reanchor_timeline();
+                }
+            }
+            PlaybackCommand::Stop => {
+                self.stop_capture_recording();
+                self.persist_history();
+                if let Some(mpv) = &self.mpv {
+                    mpv.command("stop", &[])?;
+                }
+                self.clear_media();
+            }
+            PlaybackCommand::Restart => self.restart()?,
+            PlaybackCommand::Previous | PlaybackCommand::Next => {
+                let index = if command == PlaybackCommand::Next {
+                    self.queue.next(self.repeat())
+                } else {
+                    self.queue.previous(self.repeat())
+                };
+                if let Some(index) = index {
+                    self.open_index(index, true)?;
+                }
+            }
+            PlaybackCommand::Select(index) => {
+                self.open_index(index, true)?;
+                if let Some(directory) = self
+                    .queue
+                    .entries()
+                    .get(index)
+                    .filter(|media| !media.network)
+                    .and_then(|media| local_media_directory(&media.source))
+                {
+                    self.remember_media_directory(&directory);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn dispatch(&mut self, kind: &str, value: Value) {
@@ -226,13 +272,13 @@ impl Controller {
     pub(super) fn needs_poll(&self) -> bool {
         self.ui.loading
             || self.ui.playing
-            || self.pending_seek.is_some()
+            || self.session.seeking()
             || self.settings_due.is_some()
             || self.capture.finalizing()
     }
 
     pub(super) fn has_queue(&self) -> bool {
-        !self.queue.is_empty()
+        !self.queue.entries().is_empty()
     }
 
     pub(super) fn plugin_directory(&self) -> PathBuf {
@@ -517,28 +563,13 @@ impl Controller {
         if self.playback.hwdec_mode == "software" {
             "no"
         } else {
-            AUTO_HWDEC
+            backend::AUTO_HWDEC
         }
     }
 
     fn apply_video_layout(&self, mpv: &Mpv) -> Result<()> {
         mpv.set_property("panscan", if self.playback.video_fill { 1.0 } else { 0.0 })?;
         Ok(())
-    }
-
-    fn video_aspect_ratio(mpv: &Mpv) -> Option<f64> {
-        let ratio = mpv
-            .get_property::<f64>("video-out-params/aspect")
-            .ok()
-            .filter(|ratio| ratio.is_finite() && *ratio > 0.)?;
-        let rotation = mpv
-            .get_property::<i64>("video-out-params/rotate")
-            .unwrap_or(0);
-        Some(if rotation.rem_euclid(180) == 90 {
-            ratio.recip()
-        } else {
-            ratio
-        })
     }
 
     fn refresh(&mut self, now: Instant) -> Result<()> {
@@ -552,35 +583,27 @@ impl Controller {
     }
 
     fn refresh_playback(&mut self, mpv: &Mpv, now: Instant) -> Result<()> {
-        let mut tracks_changed = false;
-        let mut opened = false;
-        let mut ended = false;
-        for _ in 0..48 {
-            match mpv.wait_event(0.) {
-                Some(Ok(Event::FileLoaded)) => opened = true,
-                Some(Ok(Event::VideoReconfig | Event::AudioReconfig)) => tracks_changed = true,
-                Some(Ok(Event::EndFile(reason)))
-                    if reason == mpv_end_file_reason_MPV_END_FILE_REASON_EOF =>
-                {
-                    self.stop_capture_recording();
-                    ended = true;
-                }
-                Some(Ok(Event::EndFile(_))) => self.stop_capture_recording(),
-                Some(Err(error)) if self.ui.loading => {
-                    let path = mpv.get_property::<String>("path").ok();
-                    if path.is_none_or(|path| {
-                        self.current
-                            .as_ref()
-                            .is_some_and(|target| target.source == path)
-                    }) {
-                        self.clear_media();
-                        self.report_error(anyhow::Error::new(error));
-                    }
-                }
-                Some(_) => {}
-                None => break,
-            }
+        let events = backend::poll_events(mpv);
+        if events.file_ended {
+            self.stop_capture_recording();
         }
+        let mut tracks_changed = events.tracks_changed;
+        let opened = match events.load {
+            Some(Ok(())) => true,
+            Some(Err(error)) if self.ui.loading => {
+                let path = mpv.get_property::<String>("path").ok();
+                if path.is_none_or(|path| {
+                    self.current
+                        .as_ref()
+                        .is_some_and(|target| target.source == path)
+                }) {
+                    self.clear_media();
+                    self.report_error(anyhow::Error::new(error));
+                }
+                false
+            }
+            _ => false,
+        };
         if let Some(target) = self.current.as_ref() {
             if opened
                 && (target.network
@@ -588,6 +611,11 @@ impl Controller {
                         media::same_local_path(Path::new(&path), Path::new(&target.source))
                     }))
             {
+                // keep-open can pause the previous file after loadfile was queued.
+                // Resume only when the requested replacement has actually loaded.
+                if self.ui.loading {
+                    mpv.set_property("pause", false)?;
+                }
                 if !target.network {
                     self.sidecar_tracks =
                         media::load_sidecar_subtitles(mpv, Path::new(&target.source));
@@ -598,104 +626,50 @@ impl Controller {
                 tracks_changed = true;
             }
             if self.ui.loaded {
-                let eof = ended || mpv.get_property::<bool>("eof-reached").unwrap_or(false);
-                self.sample_clock(mpv, now, eof);
+                let sample = backend::clock(mpv, events.eof);
+                let clock = self.session.clock(sample, now);
+                self.ui.duration = clock.duration;
+                self.ui.position = clock.position.unwrap_or(self.ui.position);
+                self.ui.playing = clock.playing;
+                self.ui.advancing = clock.advancing;
+                self.ui.sampled_at = Some(now);
                 if tracks_changed {
                     self.refresh_tracks(mpv);
                 }
                 if self.ui.audio_only {
                     self.ui.video_aspect_ratio = None;
                 } else if tracks_changed || self.ui.video_aspect_ratio.is_none() {
-                    self.ui.video_aspect_ratio = Self::video_aspect_ratio(mpv);
+                    self.ui.video_aspect_ratio = backend::video_aspect_ratio(mpv);
                 }
-                if !self.private_playback
+                if !self.session.is_private()
                     && now.duration_since(self.last_history) >= HISTORY_INTERVAL
                 {
                     self.persist_history();
                 }
-                if eof && !self.eof_handled {
+                let repeat = self.repeat();
+                let next = if sample.eof {
+                    self.queue.next(repeat)
+                } else {
+                    None
+                };
+                if let Some(action) = self.session.observe_end(sample.eof, repeat, next) {
                     self.stop_capture_recording();
-                    self.eof_handled = true;
                     self.persist_history();
-                    match self.playback.loop_mode.as_str() {
-                        "one" => self.restart()?,
-                        "all" => {
-                            if let Some(index) = self.adjacent(1) {
-                                self.open_index(index, false)?;
-                            } else {
-                                self.restart()?;
-                            }
-                        }
-                        _ => {}
+                    match action {
+                        EndAction::Restart => self.restart()?,
+                        EndAction::Advance(index) => self.open_index(index, false)?,
+                        EndAction::Hold => {}
                     }
-                } else if !eof {
-                    self.eof_handled = false;
                 }
             }
         }
         Ok(())
     }
 
-    fn sample_clock(&mut self, mpv: &Mpv, now: Instant, eof: bool) {
-        let paused = mpv.get_property::<bool>("pause").unwrap_or(true);
-        let buffering = mpv
-            .get_property::<bool>("paused-for-cache")
-            .unwrap_or(false);
-        let seeking = mpv.get_property::<bool>("seeking").unwrap_or(false);
-        let sample = mpv
-            .get_property::<f64>("time-pos")
-            .ok()
-            .filter(|time| time.is_finite());
-        self.ui.duration = mpv
-            .get_property::<f64>("duration")
-            .ok()
-            .filter(|duration| duration.is_finite())
-            .unwrap_or(0.)
-            .max(0.);
-        self.ui.playing = !paused && !eof;
-        self.ui.advancing = self.ui.playing && !buffering && !seeking;
-        if let Some(pending) = &self.pending_seek {
-            let settled = sample.is_some_and(|position| (position - pending.position).abs() < 0.2);
-            if settled || now.duration_since(pending.requested) >= SEEK_SETTLE || eof {
-                self.pending_seek = None;
-            }
-        }
-        self.ui.position = self
-            .pending_seek
-            .as_ref()
-            .map(|seek| seek.position)
-            .or(sample)
-            .unwrap_or(self.ui.position)
-            .max(0.);
-        self.ui.sampled_at = Some(now);
-    }
-
     fn refresh_tracks(&mut self, mpv: &Mpv) {
-        let optional =
-            |prefix: &str, key: &str| mpv.get_property::<String>(&format!("{prefix}/{key}")).ok();
-        let count = media::track_count(mpv);
-        self.ui.tracks = (0..count)
-            .filter_map(|index| {
-                let key = format!("track-list/{index}");
-                let id = mpv
-                    .get_property::<i64>(&format!("{key}/id"))
-                    .ok()?
-                    .try_into()
-                    .ok()?;
-                Some(Track {
-                    id,
-                    kind: optional(&key, "type")?,
-                    title: optional(&key, "title"),
-                    language: optional(&key, "lang"),
-                    codec: optional(&key, "codec"),
-                    selected: mpv
-                        .get_property::<bool>(&format!("{key}/selected"))
-                        .unwrap_or(false),
-                })
-            })
-            .collect();
+        let mut tracks = backend::tracks(mpv);
         if !self.sidecar_tracks.is_empty() {
-            self.ui.tracks.sort_by_key(|track| {
+            tracks.sort_by_key(|track| {
                 if track.kind == "sub" {
                     self.sidecar_tracks
                         .iter()
@@ -705,6 +679,7 @@ impl Controller {
                 }
             });
         }
+        self.ui.tracks = tracks.into();
         let audio = self
             .ui
             .tracks
@@ -724,11 +699,7 @@ impl Controller {
                 .tracks
                 .iter()
                 .any(|track| track.kind == "video" && track.selected);
-        self.ui.fps = mpv
-            .get_property::<f64>("container-fps")
-            .or_else(|_| mpv.get_property::<f64>("estimated-vf-fps"))
-            .ok()
-            .filter(|fps| fps.is_finite() && *fps > 0.);
+        self.ui.fps = backend::frame_rate(mpv);
         self.ui.subtitle_delay = mpv.get_property::<f64>("sub-delay").unwrap_or(0.);
     }
 
@@ -750,26 +721,25 @@ impl Controller {
         if self.mpv.is_none() {
             self.pending_resume = Some(resume);
         }
-        self.ui.media = Some(media.item());
+        self.ui.media = Some(named_item(&media));
         self.ui.loading = true;
         self.current = Some(media);
-        self.private_playback = self.ui.incognito;
+        self.session = PlaybackSession::new(self.ui.incognito);
         self.last_history = Instant::now();
         self.ui.error = None;
         Ok(())
     }
 
     fn load_file(&self, mpv: &Mpv, media: &Media, resume: f64) -> Result<()> {
-        mpv.set_property("pause", false)?;
         mpv.set_property("volume", self.playback.volume)?;
-        media::loadfile(mpv, media, resume)?;
+        backend::loadfile(mpv, media, resume)?;
         Ok(())
     }
 
     fn clear_media(&mut self) {
         self.stop_capture_recording();
         self.current = None;
-        self.private_playback = false;
+        self.session = PlaybackSession::default();
         self.pending_resume = None;
         self.ui.media = None;
         self.ui.loaded = false;
@@ -782,12 +752,10 @@ impl Controller {
         self.ui.audio_codec = None;
         self.ui.video_aspect_ratio = None;
         self.ui.subtitle_delay = 0.;
-        self.ui.tracks.clear();
+        self.ui.tracks = Arc::default();
         self.sidecar_tracks.clear();
         self.ui.fps = None;
         self.ui.sampled_at = None;
-        self.pending_seek = None;
-        self.eof_handled = false;
         self.reanchor_timeline();
     }
 
@@ -805,24 +773,13 @@ impl Controller {
         };
         let directory = local_media_directory(first);
         if !append {
-            self.queue = paths.into_iter().map(Media::local).collect();
-            self.ui.playlist = self.queue.len() > 1;
-            self.open_index(0, true)?;
+            self.replace_queue(paths.into_iter().map(Media::local).collect(), true)?;
+            self.ui.playlist = self.queue.entries().len() > 1;
         } else {
-            let previous_len = self.queue.len();
-            for path in paths {
-                if !self
-                    .queue
-                    .iter()
-                    .any(|entry| entry.source.eq_ignore_ascii_case(&path))
-                {
-                    self.queue.push(Media::local(path));
-                }
+            if self.queue.append_local(paths) {
+                self.ui.playlist = self.queue.entries().len() > 1;
+                self.refresh_queue_items();
             }
-            if self.queue.len() != previous_len {
-                self.ui.playlist = self.queue.len() > 1;
-            }
-            self.refresh_queue();
             if self.current.is_none() {
                 self.open_index(0, true)?;
             }
@@ -833,44 +790,49 @@ impl Controller {
         Ok(())
     }
 
+    fn replace_queue(&mut self, entries: Vec<Media>, resume: bool) -> Result<()> {
+        let Some(first) = entries.first() else {
+            return Ok(());
+        };
+        // Keep the old queue and selection intact if the load is rejected.
+        self.load(first.clone(), resume)?;
+        self.queue = PlaybackQueue::new(entries);
+        self.queue.select(0);
+        self.refresh_queue_items();
+        Ok(())
+    }
+
     fn open_index(&mut self, index: usize, resume: bool) -> Result<()> {
-        if let Some(media) = self.queue.get(index).cloned() {
+        if let Some(media) = self.queue.entries().get(index).cloned() {
             self.load(media, resume)?;
-            self.ui.queue_index = Some(index);
+            self.queue.select(index);
             self.refresh_queue();
         }
         Ok(())
     }
 
-    fn adjacent(&self, offset: isize) -> Option<usize> {
-        let len = self.queue.len();
-        if len < 2 {
-            return None;
+    fn repeat(&self) -> Repeat {
+        match self.playback.loop_mode.as_str() {
+            "one" => Repeat::One,
+            "all" => Repeat::All,
+            _ => Repeat::Off,
         }
-        let index = self.ui.queue_index? as isize + offset;
-        if self.playback.loop_mode == "all" {
-            return Some(index.rem_euclid(len as isize) as usize);
-        }
-        (0..len as isize).contains(&index).then_some(index as usize)
+    }
+
+    fn refresh_queue_items(&mut self) {
+        self.ui.queue = self.queue.entries().iter().map(named_item).collect();
+        self.refresh_queue();
     }
 
     fn refresh_queue(&mut self) {
-        self.ui.queue = self.queue.iter().map(Media::item).collect();
-        self.ui.queued_previous = self.adjacent(-1).is_some();
-        self.ui.queued_next = self.adjacent(1).is_some();
+        self.ui.queue_index = self.queue.selected();
+        self.ui.queued_previous = self.queue.previous(self.repeat()).is_some();
+        self.ui.queued_next = self.queue.next(self.repeat()).is_some();
     }
 
     fn open_stream(&mut self, address: &str) -> Result<()> {
         let (source, name) = network_stream(address).map_err(anyhow::Error::msg)?;
-        let media = Media {
-            source: source.clone(),
-            name: name.clone(),
-            network: true,
-        };
-        self.load(media.clone(), false)?;
-        self.queue = vec![media];
-        self.ui.queue_index = Some(0);
-        self.refresh_queue();
+        self.replace_queue(vec![Media::stream(source.clone(), name.clone())], false)?;
         self.ui.stream = None;
         if !self.ui.incognito {
             self.stream_history = Arc::new(
@@ -899,7 +861,7 @@ impl Controller {
         let media = self
             .current
             .as_ref()
-            .filter(|media| !media.network && !self.private_playback)?;
+            .filter(|media| !media.network && !self.session.is_private())?;
         if !self.store_path.is_file() {
             return None;
         }
@@ -933,7 +895,7 @@ impl Controller {
             self.reanchor_timeline();
         }
         if property == "sid"
-            && !self.private_playback
+            && !self.session.is_private()
             && let Some(media) = self.current.as_ref().filter(|media| !media.network)
         {
             self.store()?
@@ -966,10 +928,7 @@ impl Controller {
         };
         self.stop_capture_recording();
         mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
-        self.pending_seek = Some(PendingSeek {
-            position,
-            requested: Instant::now(),
-        });
+        self.session.seek_requested(position, Instant::now());
         self.reanchor_timeline();
         Ok(())
     }
@@ -981,7 +940,7 @@ impl Controller {
             self.seek(0.)?;
             mpv.set_property("pause", false)?;
         } else if !self.ui.loading {
-            self.open_index(self.ui.queue_index.unwrap_or(0), false)?;
+            self.open_index(self.queue.selected().unwrap_or(0), false)?;
         }
         Ok(())
     }
@@ -1000,7 +959,7 @@ impl Controller {
         let Some(media) = self
             .current
             .as_ref()
-            .filter(|media| !media.network && !self.private_playback && self.ui.loaded)
+            .filter(|media| !media.network && !self.session.is_private() && self.ui.loaded)
         else {
             return;
         };

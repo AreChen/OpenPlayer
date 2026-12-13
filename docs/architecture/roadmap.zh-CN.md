@@ -70,7 +70,7 @@ macOS 后续验证 Metal 与原生视频纹理互操作，Linux 验证 Vulkan、
 
 ## 性能参考
 
-下表是 Windows 上的优化参考，2.0.5 的对应基线仍需实测。硬件、驱动、显示器、素材和缓存都会影响结果。**不设统一通过线，不以任何一项数值阻断合并或发布。** 记录同机变化及原因，其他设备单列结果。[测量方法](regression-checks.md#performance-comparisons)
+下表是 Windows 上的优化参考。空闲和播放数据见 [2.0.5 首批实测](../../tools/benchmarks/windows-2.0.5.md)。硬件、驱动、显示器、素材和缓存都会影响结果。**不设统一通过线，不以任何一项数值阻断合并或发布。** 记录同机变化及原因，其他设备单列结果。[测量方法](regression-checks.md#performance-comparisons)
 
 | 场景 | 参考值 | 进一步优化方向 |
 | --- | ---: | ---: |

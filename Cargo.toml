@@ -1,12 +1,15 @@
 [workspace]
 members = [
     "apps/desktop/native",
+    "crates/openplayer-backend-mpv",
+    "crates/openplayer-core",
+    "crates/openplayer-media",
     "crates/openplayer-plugin-sdk",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "2.0.5"
+version = "2.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["OpenPlayer contributors"]

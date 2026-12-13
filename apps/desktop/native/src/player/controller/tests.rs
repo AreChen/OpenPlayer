@@ -14,6 +14,173 @@ fn test_controller(directory: &Path) -> Result<Controller> {
     Ok(Controller::with_storage(directory.to_owned(), Vec::new()))
 }
 
+#[test]
+fn snapshot_does_not_flush_pending_settings() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    controller.action("incognito", json!(true))?;
+    controller.settings_due = Some(Instant::now());
+    assert!(controller.snapshot().incognito);
+    assert!(controller.settings_due.is_some());
+    controller.poll();
+    assert!(controller.settings_due.is_none());
+    Ok(())
+}
+
+#[test]
+fn snapshots_share_lists_and_keep_previous_selection_and_bindings() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    let paths: Vec<_> = ["a.mp4", "b.mp4", "c.mp4"]
+        .map(|name| profile.path().join(name))
+        .into();
+    for path in &paths {
+        fs::write(path, [])?;
+    }
+    let paths: Vec<_> = paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    controller.execute(PlaybackCommand::Open(paths[..2].to_vec()))?;
+    let first = controller.snapshot();
+    controller.execute(PlaybackCommand::Next)?;
+    let second = controller.snapshot();
+    assert!(Arc::ptr_eq(&first.queue, &second.queue));
+    assert!(Arc::ptr_eq(
+        &first.shortcut_bindings,
+        &second.shortcut_bindings
+    ));
+    assert!(Arc::ptr_eq(&first.shortcut_rows, &second.shortcut_rows));
+    assert_eq!(first.queue_index, Some(0));
+    assert_eq!(second.queue_index, Some(1));
+    assert!(!second.queued_next);
+    controller.action("loop", json!("all"))?;
+    assert!(controller.ui.queued_next);
+    controller.execute(PlaybackCommand::Next)?;
+    assert_eq!(controller.snapshot().queue_index, Some(0));
+    controller.execute(PlaybackCommand::Append(paths))?;
+    assert_eq!(controller.ui.queue.len(), 3);
+    assert_eq!(first.queue.len(), 2);
+    assert_eq!(controller.ui.queue_index, Some(0));
+    let (action, old) = first.shortcut_bindings.first_key_value().unwrap();
+    controller.action("assignShortcut", json!([action, "ctrl-alt-k"]))?;
+    assert_eq!(first.shortcut_bindings.get(action), Some(old));
+    assert_eq!(controller.ui.shortcut_bindings[action], "ctrl-alt-k");
+    Ok(())
+}
+
+#[test]
+fn failed_startup_can_retry_the_queued_file() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let path = profile.path().join("retry.mp4");
+    fs::write(&path, [])?;
+    let mut controller = Controller::with_storage(profile.path().into(), vec![path]);
+    assert!(controller.awaiting_playback_core());
+    controller.playback_core_failed(anyhow::anyhow!("startup failed"));
+    let failed = controller.snapshot();
+    assert!(!failed.loading && !failed.loaded && failed.media.is_none());
+    assert_eq!(failed.error.as_deref(), Some("startup failed"));
+    assert!(!controller.awaiting_playback_core());
+    controller.execute(PlaybackCommand::Restart)?;
+    assert!(controller.awaiting_playback_core());
+    assert!(controller.snapshot().error.is_none());
+    Ok(())
+}
+
+#[test]
+fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
+    fn attach(controller: &mut Controller) -> Result<()> {
+        let mpv = Mpv::with_initializer(|init| {
+            init.set_option("vo", "null")?;
+            init.set_option("ao", "null")?;
+            init.set_option("keep-open", true)
+        })?;
+        controller.attach_playback_core(Arc::new(mpv))
+    }
+    fn wait_until(controller: &mut Controller, ready: impl Fn(&Controller) -> bool) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            controller.refresh(Instant::now())?;
+            if ready(controller) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Playback timed out at index {:?}, loaded={}, playing={}, advancing={}, time={}/{}, EOF={}, error={:?}",
+                controller.ui.queue_index,
+                controller.ui.loaded,
+                controller.ui.playing,
+                controller.ui.advancing,
+                controller.ui.position,
+                controller.ui.duration,
+                controller.session.ended(),
+                controller.ui.error
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let profile = tempfile::tempdir()?;
+    let mut data = b"YUV4MPEG2 W16 H16 F5:1 Ip A1:1 C420jpeg\n".to_vec();
+    for _ in 0..50 {
+        data.extend_from_slice(b"FRAME\n");
+        data.extend([80; 384]);
+    }
+    let a = profile.path().join("a.y4m");
+    let b = profile.path().join("b.y4m");
+    fs::write(&a, &data)?;
+    fs::write(&b, data)?;
+    let mut controller = Controller::with_storage(profile.path().into(), vec![a, b.clone()]);
+    attach(&mut controller)?;
+    wait_until(&mut controller, |c| c.ui.loaded && c.ui.duration > 0.)?;
+    let before = controller.snapshot();
+    assert!(!before.tracks.is_empty());
+    assert!(Arc::ptr_eq(&before.tracks, &controller.snapshot().tracks));
+    controller.execute(PlaybackCommand::SeekTo(4.))?;
+    controller.execute(PlaybackCommand::Next)?;
+    controller.execute(PlaybackCommand::Previous)?;
+    controller.execute(PlaybackCommand::Select(1))?;
+    wait_until(&mut controller, |c| c.ui.loaded && c.ui.position > 0.)?;
+    assert!(!controller.session.seeking());
+    assert_eq!(controller.ui.queue_index, Some(1));
+    let path = controller
+        .mpv
+        .as_ref()
+        .unwrap()
+        .get_property::<String>("path")?;
+    assert!(media::same_local_path(Path::new(&path), &b));
+    controller.execute(PlaybackCommand::TogglePlayback)?;
+    wait_until(&mut controller, |c| !c.ui.playing)?;
+    let paused_at = controller.ui.position;
+    controller.execute(PlaybackCommand::FrameForward)?;
+    wait_until(&mut controller, |c| {
+        !c.ui.playing && c.ui.position > paused_at
+    })?;
+    controller.execute(PlaybackCommand::TogglePlayback)?;
+    wait_until(&mut controller, |c| c.ui.advancing)?;
+    controller.action("loop", json!("all"))?;
+    controller.execute(PlaybackCommand::SeekTo(9.6))?;
+    wait_until(&mut controller, |c| {
+        c.ui.loaded && c.ui.queue_index == Some(0) && c.ui.advancing
+    })?;
+    controller.action("loop", json!("off"))?;
+    controller.execute(PlaybackCommand::Previous)?;
+    assert_eq!(controller.ui.queue_index, Some(0));
+    controller.execute(PlaybackCommand::Next)?;
+    wait_until(&mut controller, |c| {
+        c.ui.loaded && c.ui.queue_index == Some(1)
+    })?;
+    controller.execute(PlaybackCommand::Stop)?;
+    assert!(controller.should_release_playback_core());
+    controller.detach_playback_core();
+    assert!(controller.snapshot().media.is_none());
+    controller.execute(PlaybackCommand::Restart)?;
+    attach(&mut controller)?;
+    wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
+    assert_eq!(controller.ui.queue_index, Some(1));
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn frame_generation_resolution_defaults_to_original_and_survives_restart() -> Result<()> {
@@ -211,7 +378,9 @@ fn incognito_keeps_saved_history_visible_and_skips_new_streams() -> Result<()> {
     let file = directory.join("previous.mp4");
     fs::write(&file, [])?;
     let mut controller = test_controller(directory)?;
-    controller.action("paths", json!([file]))?;
+    controller.execute(PlaybackCommand::Open(vec![
+        file.to_string_lossy().into_owned(),
+    ]))?;
     controller.ui.loaded = true;
     controller.ui.position = 20.;
     controller.ui.duration = 100.;
@@ -252,7 +421,9 @@ fn leaving_incognito_does_not_record_the_current_playback() -> Result<()> {
     fs::write(&public, [])?;
     fs::write(&private, [])?;
     let mut controller = test_controller(directory)?;
-    controller.action("paths", json!([public]))?;
+    controller.execute(PlaybackCommand::Open(vec![
+        public.to_string_lossy().into_owned(),
+    ]))?;
     controller.ui.loaded = true;
     controller.ui.position = 20.;
     controller.ui.duration = 100.;
@@ -265,9 +436,13 @@ fn leaving_incognito_does_not_record_the_current_playback() -> Result<()> {
     assert_eq!(controller.ui.history[0].position, 20.);
 
     controller.action("incognito", json!(true))?;
-    controller.action("paths", json!([public]))?;
+    controller.execute(PlaybackCommand::Open(vec![
+        public.to_string_lossy().into_owned(),
+    ]))?;
     assert_eq!(controller.pending_resume, Some(0.));
-    controller.action("paths", json!([private]))?;
+    controller.execute(PlaybackCommand::Open(vec![
+        private.to_string_lossy().into_owned(),
+    ]))?;
     controller.ui.loaded = true;
     controller.ui.position = 60.;
     controller.ui.duration = 100.;
@@ -279,7 +454,9 @@ fn leaving_incognito_does_not_record_the_current_playback() -> Result<()> {
     let mut controller = Controller::with_storage(directory.to_owned(), Vec::new());
     assert_eq!(controller.ui.history.len(), 1);
     assert_eq!(controller.ui.history[0].position, 20.);
-    controller.action("paths", json!([public]))?;
+    controller.execute(PlaybackCommand::Open(vec![
+        public.to_string_lossy().into_owned(),
+    ]))?;
     controller.ui.loaded = true;
     controller.ui.position = 40.;
     controller.ui.duration = 100.;

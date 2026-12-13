@@ -40,7 +40,8 @@ const semverPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 const versions = new Map([
   ["Cargo workspace", matchVersion(workspaceToml, /\[workspace\.package\][\s\S]*?^version = "([^"]+)"$/m, "Cargo workspace")],
-  ["Cargo.lock openplayer-desktop", cargoLockPackageVersion(cargoLock, "openplayer-desktop")],
+  ...["openplayer-desktop", "openplayer-core", "openplayer-media", "openplayer-backend-mpv"]
+    .map((name) => [`Cargo.lock ${name}`, cargoLockPackageVersion(cargoLock, name)]),
 ]);
 
 const uniqueVersions = new Set(versions.values());

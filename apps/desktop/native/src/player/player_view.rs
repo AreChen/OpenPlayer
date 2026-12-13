@@ -23,7 +23,7 @@ use gpui::{
     deferred, div, prelude::*, px, rgb, transparent_black,
 };
 use gpui_ce_motion::{Motion, MotionState, Spring, Target, Transition};
-use libmpv2::Mpv;
+use openplayer_core::PlaybackCommand;
 use serde_json::{Value, json};
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -136,7 +136,7 @@ pub(super) struct PlayerView {
 impl PlayerView {
     pub(super) fn new(
         video_adapter: Option<u32>,
-        mut controller: Controller,
+        controller: Controller,
         platform: Rc<dyn Platform>,
         update_smoke: Option<UpdateSmoke>,
         window: &mut Window,
@@ -260,20 +260,7 @@ impl PlayerView {
         }
 
         let prepared = (|| -> anyhow::Result<_> {
-            let mpv = Arc::new(Mpv::with_initializer(|init| {
-                init.set_option("vo", "libmpv")?;
-                let _ = init.set_option("audio-fallback-to-null", true);
-                #[cfg(unix)]
-                let _ = init.set_option("sws-allow-zimg", false);
-                init.set_option("hwdec", "no")?;
-                init.set_option("keep-open", true)?;
-                init.set_option("input-default-bindings", false)?;
-                init.set_option("osc", false)?;
-                Ok(())
-            })?);
-            if let Ok(version) = mpv.get_property::<String>("mpv-version") {
-                eprintln!("OpenPlayer GPUI playback core: {version}");
-            }
+            let mpv = Arc::new(openplayer_backend_mpv::create_player()?);
             let (mut renderer, updates) = VideoRenderer::new(mpv.clone(), self.video_adapter)?;
             renderer.attach(window)?;
             if let Err(error) = self.controller.attach_playback_core(mpv) {
@@ -295,6 +282,7 @@ impl PlayerView {
             }
             Err(error) => self.controller.playback_core_failed(error),
         }
+        self.controller.poll();
         let state = self.controller.snapshot();
         self.apply(state, cx, true);
         self.schedule_samples(cx);
@@ -409,6 +397,7 @@ impl PlayerView {
             loop {
                 executor.timer(SAMPLE_INTERVAL).await;
                 let result = view.update(cx, |view, cx| {
+                    view.controller.poll();
                     let state = view.controller.snapshot();
                     view.apply(state, cx, false);
                     let keep_sampling =
@@ -430,7 +419,12 @@ impl PlayerView {
             return;
         }
         if !self.accept_quick_drop(&paths.0, cx) {
-            self.send("paths", json!(paths.0.as_slice()), cx);
+            let paths = paths
+                .0
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            self.playback(PlaybackCommand::Open(paths), cx);
         }
     }
 
@@ -683,6 +677,19 @@ impl PlayerView {
             }
             _ => self.controller.dispatch(kind, value),
         }
+        self.after_command(cx);
+        if kind == "toggleMute" {
+            self.show_volume(cx);
+        }
+    }
+
+    pub(super) fn playback(&mut self, command: PlaybackCommand, cx: &mut Context<Self>) {
+        self.controller.playback(command);
+        self.after_command(cx);
+    }
+
+    fn after_command(&mut self, cx: &mut Context<Self>) {
+        self.controller.poll();
         let state = self.controller.snapshot();
         #[cfg(windows)]
         let entered_playback_settings = self.ui.settings.as_deref() != Some("playback")
@@ -702,9 +709,6 @@ impl PlayerView {
         }
         self.sample_until = Instant::now() + SETTLE_TIME;
         self.schedule_samples(cx);
-        if kind == "toggleMute" {
-            self.show_volume(cx);
-        }
     }
 
     pub(super) fn send_in_window(

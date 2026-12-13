@@ -1,0 +1,9 @@
+[package]
+name = "openplayer-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+openplayer-media = { path = "../openplayer-media" }

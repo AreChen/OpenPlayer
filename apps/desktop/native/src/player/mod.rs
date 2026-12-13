@@ -37,11 +37,6 @@ use self::{controller::Controller, player_view::PlayerView, video::VideoRenderer
 
 const WINDOW_TITLE: &str = "OpenPlayer";
 
-fn loadfile_has_playlist_index() -> bool {
-    // mpv 0.38 (client API 2.3) inserted the playlist index before file-local options.
-    (unsafe { libmpv2_sys::mpv_client_api_version() }) >= (2 << 16 | 3)
-}
-
 #[derive(Default)]
 struct Options {
     media: Vec<PathBuf>,
@@ -187,7 +182,7 @@ fn run_player() -> Result<()> {
                 while let Some(paths) = opened_files.recv().await {
                     if handle
                         .update(cx, |view, _, cx| {
-                            view.send("paths", serde_json::json!(paths), cx)
+                            view.playback(openplayer_core::PlaybackCommand::Open(paths), cx)
                         })
                         .is_err()
                     {

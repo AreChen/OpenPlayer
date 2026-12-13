@@ -8,6 +8,7 @@ use std::{
 use anyhow::bail;
 use anyhow::{Result, anyhow};
 use gpui::Pixels;
+use openplayer_core::PlaybackCommand;
 use serde_json::Value;
 #[cfg(windows)]
 use std::{iter::once, ptr};
@@ -75,7 +76,8 @@ impl Controller {
         self.ui.accent_override = stored.get(ACCENT).and_then(|value| valid_accent(value));
         self.ui.shortcut_bindings = self
             .preferences
-            .load_shortcuts(stored.get(SHORTCUTS).map(String::as_str));
+            .load_shortcuts(stored.get(SHORTCUTS).map(String::as_str))
+            .into();
         let favorites = |key| {
             let mut paths: Vec<PathBuf> = stored
                 .get(key)
@@ -139,13 +141,13 @@ impl Controller {
             "#caa05d", "#78d5b3", "#93b4ff", "#d78372", "#b48cf2", "#e4b95f",
         ]
         .map(str::to_owned)
-        .to_vec();
+        .into();
         self.ui.theme_id = Some(DEFAULT_THEME.into());
-        self.ui.themes = vec![Theme {
+        self.ui.themes = Arc::new([Theme {
             id: DEFAULT_THEME.into(),
             name: "Studio Dark".into(),
             accent: "#caa05d".into(),
-        }];
+        }]);
         self.refresh_appearance();
     }
 
@@ -158,20 +160,20 @@ impl Controller {
                 label: locale::label(language, &format!("loop.{mode}.label")).into(),
                 description: locale::label(language, &format!("loop.{mode}.description")).into(),
             })
-            .to_vec();
+            .into();
         self.ui.languages = ["system", "en-US", "zh-CN"]
             .map(|id| LabeledId {
                 id: id.into(),
                 label: locale::label(language, &format!("settings.appearance.languages.{id}"))
                     .into(),
             })
-            .to_vec();
+            .into();
         self.ui.speeds = [0.5, 0.75, 1., 1.25, 1.5, 2.]
             .map(|value| Speed {
                 value,
                 label: format!("{value}x"),
             })
-            .to_vec();
+            .into();
         self.refresh_shortcuts();
     }
 
@@ -457,55 +459,14 @@ impl Controller {
 
     pub(super) fn action(&mut self, kind: &str, value: Value) -> Result<()> {
         match kind {
-            "paths" | "appendPaths" => {
-                let paths = value
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-                self.open_paths(paths, kind == "appendPaths")?;
-            }
-            "togglePlayback" => {
-                if self.ui.loaded
-                    && !self.eof_handled
-                    && let Some(mpv) = &self.mpv
-                {
-                    let paused = mpv.get_property::<bool>("pause").unwrap_or(true);
-                    mpv.set_property("pause", !paused)?;
-                    self.reanchor_timeline();
-                } else if self.eof_handled {
-                    self.restart()?;
-                } else if !self.ui.loading {
-                    self.open_index(self.ui.queue_index.unwrap_or(0), true)?;
-                }
-            }
-            "stopPlayback" => {
-                self.stop_capture_recording();
-                self.persist_history();
-                if let Some(mpv) = &self.mpv {
-                    mpv.command("stop", &[])?;
-                }
-                self.clear_media();
-            }
-            "restartPlayback" => self.restart()?,
-            "previous" | "next" => {
-                if let Some(index) = self.adjacent(if kind == "next" { 1 } else { -1 }) {
-                    self.open_index(index, true)?;
-                }
-            }
+            "togglePlayback" => self.execute(PlaybackCommand::TogglePlayback)?,
+            "stopPlayback" => self.execute(PlaybackCommand::Stop)?,
+            "restartPlayback" => self.execute(PlaybackCommand::Restart)?,
+            "previous" => self.execute(PlaybackCommand::Previous)?,
+            "next" => self.execute(PlaybackCommand::Next)?,
             "queueItem" => {
                 if let Some(index) = value.as_u64().and_then(|index| index.try_into().ok()) {
-                    self.open_index(index, true)?;
-                    if let Some(directory) = self
-                        .queue
-                        .get(index)
-                        .filter(|media| !media.network)
-                        .and_then(|media| super::local_media_directory(&media.source))
-                    {
-                        self.remember_media_directory(&directory);
-                    }
+                    self.execute(PlaybackCommand::Select(index))?;
                 }
             }
             "historyItem" => {
@@ -513,42 +474,15 @@ impl Controller {
                     .as_u64()
                     .and_then(|index| self.history.get(index as usize))
                 {
-                    self.open_paths(vec![entry.path.clone()], false)?;
+                    self.execute(PlaybackCommand::Open(vec![entry.path.clone()]))?;
                 }
             }
             "clearHistory" => {
                 let history = self.store()?.clear().map_err(anyhow::Error::msg)?;
                 self.set_history(history);
             }
-            "seek" | "seekBy" => {
-                if let Some(value) = value.as_f64() {
-                    let seconds = if kind == "seekBy" {
-                        self.ui.position + value
-                    } else {
-                        value
-                    };
-                    self.seek(seconds)?;
-                }
-            }
-            "frameBackward" | "frameForward" => {
-                if self.ui.loaded
-                    && !self.ui.audio_only
-                    && let Some(mpv) = self.mpv.clone()
-                {
-                    if kind == "frameBackward" {
-                        self.stop_capture_recording();
-                    }
-                    mpv.set_property("pause", true)?;
-                    let command = if kind == "frameForward" {
-                        "frame-step"
-                    } else {
-                        "frame-back-step"
-                    };
-                    mpv.command(command, &[])?;
-                    self.pending_seek = None;
-                    self.reanchor_timeline();
-                }
-            }
+            "frameBackward" => self.execute(PlaybackCommand::FrameBackward)?,
+            "frameForward" => self.execute(PlaybackCommand::FrameForward)?,
             "toggleTime" => {
                 if self.ui.fps.is_some() && self.ui.duration > 0. {
                     self.ui.time_display_frames = !self.ui.time_display_frames;
@@ -591,7 +525,14 @@ impl Controller {
             "toggleDecode" => {
                 let software = self.playback.hwdec_mode == "software";
                 if let Some(mpv) = &self.mpv {
-                    mpv.set_property("hwdec", if software { super::AUTO_HWDEC } else { "no" })?;
+                    mpv.set_property(
+                        "hwdec",
+                        if software {
+                            openplayer_backend_mpv::AUTO_HWDEC
+                        } else {
+                            "no"
+                        },
+                    )?;
                 }
                 self.playback.hwdec_mode = if software { "hardware" } else { "software" }.into();
                 self.pending_settings.hwdec_mode = Some(self.playback.hwdec_mode.clone());
@@ -732,7 +673,9 @@ impl Controller {
                     let key = if kind == "incognito" {
                         self.ui.incognito = enabled;
                         // Keep the current playback private until another load.
-                        self.private_playback |= enabled && self.current.is_some();
+                        if enabled && self.current.is_some() {
+                            self.session.make_private();
+                        }
                         INCOGNITO
                     } else {
                         self.ui.quiet_keyboard = enabled;
@@ -748,14 +691,11 @@ impl Controller {
                     && let Some(action) = binding.first().and_then(Value::as_str)
                     && DEFAULT_CHORDS.iter().any(|(id, _)| *id == action)
                 {
-                    self.ui.shortcut_bindings.remove(action);
+                    let bindings = Arc::make_mut(&mut self.ui.shortcut_bindings);
+                    bindings.remove(action);
                     if let Some(chord) = binding.get(1).and_then(Value::as_str) {
-                        self.ui
-                            .shortcut_bindings
-                            .retain(|_, current| current != chord);
-                        self.ui
-                            .shortcut_bindings
-                            .insert(action.into(), chord.into());
+                        bindings.retain(|_, current| current != chord);
+                        bindings.insert(action.into(), chord.into());
                     }
                     self.ui.recording_shortcut = None;
                     self.save_shortcuts()?;
@@ -763,7 +703,7 @@ impl Controller {
             }
             "resetShortcuts" => {
                 self.ui.recording_shortcut = None;
-                self.ui.shortcut_bindings = default_chords();
+                self.ui.shortcut_bindings = Arc::new(default_chords());
                 self.save_shortcuts()?;
             }
             "openNetworkStream" => self.show_stream(),

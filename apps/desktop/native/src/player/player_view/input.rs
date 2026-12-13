@@ -4,6 +4,7 @@ use gpui::{
     Context, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollDelta,
     ScrollEvent, Window,
 };
+use openplayer_core::PlaybackCommand;
 use serde_json::{Value, json};
 #[cfg(windows)]
 use windows_sys::Win32::{
@@ -206,12 +207,12 @@ impl PlayerView {
         match action.as_str() {
             "openMedia" => self.send("openMedia", Value::Null, cx),
             "togglePlayback" => self.send("togglePlayback", Value::Null, cx),
-            "restart" => self.send("restartPlayback", Value::Null, cx),
+            "restart" => self.playback(PlaybackCommand::Restart, cx),
             "togglePlaylist" => self.send("togglePlaylist", Value::Null, cx),
-            "seekBackward" => self.send("seekBy", json!(-5.), cx),
-            "seekForward" => self.send("seekBy", json!(5.), cx),
-            "frameBackward" => self.send("frameBackward", Value::Null, cx),
-            "frameForward" => self.send("frameForward", Value::Null, cx),
+            "seekBackward" => self.playback(PlaybackCommand::SeekBy(-5.), cx),
+            "seekForward" => self.playback(PlaybackCommand::SeekBy(5.), cx),
+            "frameBackward" => self.playback(PlaybackCommand::FrameBackward, cx),
+            "frameForward" => self.playback(PlaybackCommand::FrameForward, cx),
             "volumeDown" => self.change_volume(-VOLUME_STEP, !quiet, cx),
             "volumeUp" => self.change_volume(VOLUME_STEP, !quiet, cx),
             "toggleFullscreen" => self.toggle_fullscreen(window, cx),

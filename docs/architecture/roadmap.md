@@ -70,7 +70,7 @@ Evaluate Metal texture interop on macOS and Vulkan, DMA-BUF and hardware decodin
 
 ## Performance references
 
-These Windows figures are targets for investigation. The corresponding 2.0.5 measurements are still outstanding. Hardware, drivers, display, media and cache state all affect results. **No number below is a merge or release threshold.** Explain changes on the same machine and report different systems separately. [Measurement procedure](regression-checks.md#performance-comparisons)
+These Windows figures are targets for investigation. See the [first 2.0.5 measurements](../../tools/benchmarks/windows-2.0.5.md) for idle and playback samples. Hardware, drivers, display, media and cache state all affect results. **No number below is a merge or release threshold.** Explain changes on the same machine and report different systems separately. [Measurement procedure](regression-checks.md#performance-comparisons)
 
 | Scenario | Reference | Stretch |
 | --- | ---: | ---: |

@@ -61,6 +61,8 @@ jobs:
         run: |
           cargo tree --locked -p openplayer-desktop -e normal,build --prefix none > "$RUNNER_TEMP/runtime-deps.txt"
           if grep -E '^(tauri|tao|wry|webview2|webkit2gtk)(-| )' "$RUNNER_TEMP/runtime-deps.txt"; then exit 1; fi
+          cargo tree --locked -p openplayer-core -p openplayer-media -e normal,build --prefix none > "$RUNNER_TEMP/core-deps.txt"
+          if grep -E '^(gpui|libmpv2|redb|openplayer-desktop|openplayer-backend-mpv)(-| )' "$RUNNER_TEMP/core-deps.txt"; then exit 1; fi
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo run --locked -p openplayer-desktop -- --version

@@ -10,6 +10,9 @@ authors.workspace = true
 name = "openplayer_desktop_lib"
 
 [dependencies]
+openplayer-backend-mpv = { path = "../../../crates/openplayer-backend-mpv" }
+openplayer-core = { path = "../../../crates/openplayer-core" }
+openplayer-media = { path = "../../../crates/openplayer-media" }
 openplayer-plugin-sdk = { path = "../../../crates/openplayer-plugin-sdk" }
 wasmi = { version = "2.0.3", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 dirs = "6"

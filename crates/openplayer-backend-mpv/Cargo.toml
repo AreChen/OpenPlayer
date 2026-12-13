@@ -1,0 +1,11 @@
+[package]
+name = "openplayer-backend-mpv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libmpv2 = { version = "7.0.1", default-features = false }
+libmpv2-sys = "4"
+openplayer-media = { path = "../openplayer-media" }

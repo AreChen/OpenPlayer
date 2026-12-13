@@ -20,7 +20,8 @@ pub(super) use encoder::recording_encoding_available;
 
 const LIVE_TRAILER_TIMEOUT: Duration = Duration::from_secs(2);
 const MINIMUM_CLIP_LENGTH: f64 = 0.05;
-pub(super) const LOCAL_RECORDING_PREROLL: &str = "4MiB";
+#[cfg(test)]
+use openplayer_backend_mpv::LOCAL_RECORDING_PREROLL;
 // The buffer advances to the next keyframe if playback starts between keyframes.
 const CLIP_KEYFRAME_MARGIN: f64 = 2.;
 const CLIP_CACHE: [(&str, &str); 3] = [

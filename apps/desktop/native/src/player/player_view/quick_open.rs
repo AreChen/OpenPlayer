@@ -16,6 +16,7 @@ use std::{
 
 use gpui::{AppContext, Context, Entity, KeyDownEvent, Task, UniformListScrollHandle, Window};
 use gpui_ce_motion::MotionState;
+use openplayer_core::PlaybackCommand;
 use serde_json::json;
 
 use super::PlayerView;
@@ -651,16 +652,16 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         self.close_quick_open(cx);
-        let action = if mode == QuickOpenMode::Open {
-            "paths"
-        } else {
-            "appendPaths"
-        };
         let paths = paths
             .iter()
-            .map(|path| path.to_string_lossy())
-            .collect::<Vec<_>>();
-        self.send(action, json!(paths), cx);
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let command = if mode == QuickOpenMode::Open {
+            PlaybackCommand::Open(paths)
+        } else {
+            PlaybackCommand::Append(paths)
+        };
+        self.playback(command, cx);
     }
 
     pub(super) fn close_quick_open(&mut self, cx: &mut Context<Self>) {

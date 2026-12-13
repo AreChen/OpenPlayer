@@ -5,6 +5,7 @@ use std::{
 };
 
 use gpui::SharedString;
+use openplayer_media::Track;
 use serde_json::Value;
 
 #[derive(Clone, Debug, Default)]
@@ -31,32 +32,32 @@ pub(crate) struct UiState {
     pub(super) volume: f64,
     pub(super) speed: f64,
     pub(super) speed_label: String,
-    pub(super) speeds: Vec<Speed>,
+    pub(super) speeds: Arc<[Speed]>,
     pub(super) software_decode: bool,
     pub(super) panel: Option<MediaPanel>,
     pub(super) playlist: bool,
     pub(super) loop_mode: String,
-    pub(super) loops: Vec<LoopMode>,
-    pub(super) tracks: Vec<Track>,
+    pub(super) loops: Arc<[LoopMode]>,
+    pub(super) tracks: Arc<[Track]>,
     pub(super) video_fill: bool,
     pub(super) subtitle_delay: f64,
-    pub(super) queue: Vec<NamedItem>,
+    pub(super) queue: Arc<[NamedItem]>,
     pub(super) queue_index: Option<usize>,
-    pub(super) history: Vec<HistoryEntry>,
+    pub(super) history: Arc<[HistoryEntry]>,
     pub(super) context: Option<ContextMenu>,
     pub(super) settings: Option<String>,
-    pub(super) themes: Vec<Theme>,
+    pub(super) themes: Arc<[Theme]>,
     pub(super) theme_id: Option<String>,
     pub(super) accent_override: Option<String>,
-    pub(super) accents: Vec<String>,
+    pub(super) accents: Arc<[String]>,
     pub(super) language: String,
-    pub(super) languages: Vec<LabeledId>,
+    pub(super) languages: Arc<[LabeledId]>,
     pub(super) incognito: bool,
     pub(super) quiet_keyboard: bool,
     pub(super) titlebar_opacity: f64,
     pub(super) transport_opacity: f64,
-    pub(super) shortcut_bindings: BTreeMap<String, String>,
-    pub(super) shortcut_rows: Vec<Shortcut>,
+    pub(super) shortcut_bindings: Arc<BTreeMap<String, String>>,
+    pub(super) shortcut_rows: Arc<[Shortcut]>,
     pub(super) recording_shortcut: Option<String>,
     pub(super) version: Option<Version>,
     pub(super) stream: Option<StreamDialog>,
@@ -105,16 +106,6 @@ pub(super) struct LoopMode {
     pub mode: String,
     pub label: String,
     pub description: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Track {
-    pub id: i32,
-    pub kind: String,
-    pub title: Option<String>,
-    pub language: Option<String>,
-    pub codec: Option<String>,
-    pub selected: bool,
 }
 
 #[derive(Clone, Debug)]

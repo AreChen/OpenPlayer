@@ -2,39 +2,8 @@ use std::{collections::HashMap, path::Path};
 
 use libmpv2::Mpv;
 
-use crate::{
-    media_paths::{discover_sidecar_subtitles, is_hls_manifest_media_url},
-    player::capture::LOCAL_RECORDING_PREROLL,
-};
-
-use super::Media;
-
-pub(super) fn loadfile(mpv: &Mpv, media: &Media, resume: f64) -> libmpv2::Result<()> {
-    let options = if !media.network {
-        // Keep packets already consumed by the decoder available when recording starts.
-        let preroll =
-            format!("demuxer-seekable-cache=yes,demuxer-max-back-bytes={LOCAL_RECORDING_PREROLL}");
-        if resume > 0. {
-            Some(format!("{preroll},start={resume}"))
-        } else {
-            Some(preroll)
-        }
-    } else if is_hls_manifest_media_url(&media.source) {
-        // Keep live manifests in the HLS demuxer as their media window advances.
-        Some("demuxer=+lavf,demuxer-lavf-format=hls".to_owned())
-    } else if resume > 0. {
-        Some(format!("start={resume}"))
-    } else {
-        None
-    };
-    match options {
-        Some(options) if crate::player::loadfile_has_playlist_index() => {
-            mpv.command("loadfile", &[&media.source, "replace", "-1", &options])
-        }
-        Some(options) => mpv.command("loadfile", &[&media.source, "replace", &options]),
-        None => mpv.command("loadfile", &[&media.source, "replace"]),
-    }
-}
+use crate::media_paths::discover_sidecar_subtitles;
+use openplayer_backend_mpv::track_count;
 
 pub(super) fn same_local_path(left: &Path, right: &Path) -> bool {
     left == right || path_key(left) == path_key(right)
@@ -71,12 +40,6 @@ pub(super) fn load_sidecar_subtitles(mpv: &Mpv, media_path: &Path) -> Vec<i64> {
 
 pub(super) fn has_subtitle_track(mpv: &Mpv, id: i64) -> bool {
     subtitle_tracks(mpv).any(|(_, track_id)| track_id == id)
-}
-
-pub(super) fn track_count(mpv: &Mpv) -> i64 {
-    mpv.get_property::<i64>("track-list/count")
-        .unwrap_or(0)
-        .clamp(0, 1000)
 }
 
 fn subtitle_tracks(mpv: &Mpv) -> impl Iterator<Item = (String, i64)> + '_ {
@@ -119,6 +82,8 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use libmpv2::events::Event;
+    use openplayer_backend_mpv::loadfile;
+    use openplayer_media::Media;
 
     use super::*;
 

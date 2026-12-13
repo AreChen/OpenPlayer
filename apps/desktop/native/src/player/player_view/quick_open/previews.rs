@@ -365,7 +365,7 @@ impl Decoder {
         request: &Request,
     ) -> PreviewFrames {
         while self.event().event_id != sys::mpv_event_id_MPV_EVENT_NONE {}
-        let load = if crate::player::loadfile_has_playlist_index() {
+        let load = if openplayer_backend_mpv::loadfile_has_playlist_index() {
             self.command(1, &[c"loadfile", path, c"replace", c"-1", options])
         } else {
             self.command(1, &[c"loadfile", path, c"replace", options])
