@@ -55,6 +55,7 @@ impl PreviewWorker {
         &self,
         path: PathBuf,
         animated: bool,
+        cache: Option<PathBuf>,
     ) -> Option<oneshot::Receiver<PreviewFrames>> {
         if !supports_preview(&path) {
             return None;
@@ -69,6 +70,7 @@ impl PreviewWorker {
         let request = Request {
             path,
             animated,
+            cache,
             reply,
             session_closed: self.0.closed.clone(),
         };
@@ -196,9 +198,21 @@ fn is_local_disk(letter: u8) -> bool {
     matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3)
 }
 
+pub(super) fn local_directory(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        disk_letter(path).is_some_and(is_local_disk)
+    }
+    #[cfg(unix)]
+    {
+        path.is_absolute()
+    }
+}
+
 struct Request {
     path: PathBuf,
     animated: bool,
+    cache: Option<PathBuf>,
     reply: oneshot::Sender<PreviewFrames>,
     session_closed: Arc<AtomicBool>,
 }
@@ -254,26 +268,53 @@ fn start_worker() -> Option<Arc<Queue>> {
                 if request.is_cancelled() {
                     continue;
                 }
-                let mut frames = Vec::new();
                 #[cfg(windows)]
                 let can_decode = disk_letter(&request.path).is_some_and(is_local_disk);
                 #[cfg(unix)]
                 let can_decode = request.path.is_file();
-                if can_decode {
-                    if decoder.is_none() {
-                        decoder =
-                            Decoder::new().map(|decoder| (decoder, request.session_closed.clone()));
-                    }
-                    if let Some((decoder, session)) = decoder.as_mut() {
-                        session.clone_from(&request.session_closed);
-                        frames = decoder.preview(&request);
-                    }
-                }
+                let frames = if can_decode {
+                    with_cover_cache(&request, || {
+                        if decoder.is_none() {
+                            decoder = Decoder::new()
+                                .map(|decoder| (decoder, request.session_closed.clone()));
+                        }
+                        if let Some((decoder, session)) = decoder.as_mut() {
+                            session.clone_from(&request.session_closed);
+                            decoder.preview(&request)
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                } else {
+                    Vec::new()
+                };
                 let _ = request.reply.send(frames);
             }
         })
         .ok()?;
     Some(queue)
+}
+
+fn with_cover_cache(request: &Request, decode: impl FnOnce() -> PreviewFrames) -> PreviewFrames {
+    use super::cache::Slot;
+    let Some(root) = request.cache.as_deref().filter(|_| !request.animated) else {
+        return decode();
+    };
+    let Some(slot) = Slot::cover(root, &request.path, BYTES) else {
+        return decode();
+    };
+    if let Some(bytes) = slot.read().filter(|bytes| bytes.len() == BYTES)
+        && let Some(buffer) = RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, bytes)
+    {
+        return vec![Arc::new(RenderImage::new([Frame::new(buffer)]))];
+    }
+    let frames = decode();
+    if !request.is_cancelled()
+        && let Some(data) = frames.first().and_then(|image| image.as_bytes(0))
+    {
+        let _ = slot.write(data);
+    }
+    frames
 }
 
 // Field order releases the software render context before its owning mpv core.
@@ -581,13 +622,22 @@ mod tests {
         }
         fs::write(&path, video).unwrap();
         let (reply, _receiver) = oneshot::channel();
-        let request = Request {
+        let cache = tempfile::tempdir().unwrap();
+        let mut request = Request {
             path,
             animated: false,
+            cache: Some(cache.path().to_owned()),
             reply,
             session_closed: Arc::default(),
         };
-        let frames = Decoder::new().unwrap().preview(&request);
+        let frames = with_cover_cache(&request, || Decoder::new().unwrap().preview(&request));
+        let cached = with_cover_cache(&request, || panic!("cache hit must not create a decoder"));
+        assert_eq!(cached[0].as_bytes(0), frames[0].as_bytes(0));
+        request.animated = true;
+        assert!(with_cover_cache(&request, Vec::new).is_empty());
+        request.animated = false;
+        request.cache = None;
+        assert!(with_cover_cache(&request, Vec::new).is_empty());
         let _ = fs::remove_file(request.path);
         let bytes = frames.first().unwrap().as_bytes(0).unwrap();
         assert_eq!(bytes.len(), BYTES);

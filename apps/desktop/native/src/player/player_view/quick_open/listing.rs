@@ -8,7 +8,9 @@ use crate::{
     player::browser_options::{BrowserOptions, Category, Sort, SortBy},
 };
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum EntryKind {
     Folder,
     Video,
@@ -105,6 +107,7 @@ pub(super) fn file_kind(path: &std::path::Path) -> EntryKind {
 
 pub(super) struct Listing {
     entries: Vec<Entry>,
+    pub(super) from_cache: bool,
     visible: Vec<usize>,
     sort: Sort,
     filter: Filter,
@@ -115,12 +118,36 @@ impl Listing {
         sort_entries(&mut entries, sort);
         let mut listing = Self {
             entries,
+            from_cache: false,
             visible: Vec::new(),
             sort,
             filter,
         };
         listing.apply_filter(filter);
         listing
+    }
+
+    pub(super) fn cached(entries: Vec<Entry>, saved: Sort, sort: Sort, filter: Filter) -> Self {
+        let mut listing = Self {
+            entries,
+            from_cache: true,
+            visible: Vec::new(),
+            sort,
+            filter,
+        };
+        if saved != sort {
+            sort_entries(&mut listing.entries, sort);
+        }
+        listing.apply_filter(filter);
+        listing
+    }
+
+    pub(super) fn all(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub(super) fn needs_rescan(&self, sort: Sort) -> bool {
+        self.from_cache && super::cache::needs_metadata(sort)
     }
 
     pub(super) fn apply(&mut self, sort: Sort, filter: Filter) {

@@ -53,7 +53,6 @@ use transfer::{CrossAdapterCopy, cross_adapter_fence, local_video_texture};
 pub(super) const COLOR_FORMAT: DXGI_FORMAT =
     windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 const COMMAND_SLOT_COUNT: usize = 3;
-const FRAME_WAIT_MS: u32 = 50;
 const SURFACE_WAIT_MS: u32 = 150;
 
 struct CommandSlot {
@@ -503,9 +502,14 @@ impl Commands {
         &mut self,
         encode: impl FnOnce(&ID3D12GraphicsCommandList) -> Result<T>,
     ) -> Result<T> {
-        self.wait(self.slots[self.slot_index].completion, FRAME_WAIT_MS)
-            .context("reuse video effects submission slot")?;
         let slot = &self.slots[self.slot_index];
+        // prepare_input has polled the last presentation fence, downstream of
+        // capture and NR. Setup uses fresh slots and resize drains all queues.
+        // Never reset a live allocator or wait on the window thread here.
+        ensure!(
+            slot.completion == 0 || self.completed()? >= slot.completion,
+            "video effects submission slot still in use"
+        );
         unsafe {
             slot.allocator.Reset()?;
             self.list.Reset(&slot.allocator, None)?;

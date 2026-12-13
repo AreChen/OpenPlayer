@@ -1,5 +1,15 @@
 # Windows playback measurements
 
+## Folder reopening
+
+With the pinned libmpv on PATH, run the following command several times from the repository root. The first run creates 10,000 empty files under `target/benchmarks/folder-open/fixture` before timing begins. Use the reported `cached` flag to separate a fresh scan from reuse in a new process. The timer covers the listing and sort, excluding process startup, thumbnail decoding and UI painting.
+
+~~~powershell
+cargo test --locked --release -p openplayer-desktop --lib measure_large_directory -- --ignored --nocapture
+~~~
+
+## Playback
+
 Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [Initial 2.0.5 comparison](windows-2.0.5.md)
 
 Run from the checkout root in PowerShell 7. Each run briefly opens a player window with fresh data under `target/benchmarks/`. The script closes only the process it started. Use a silent local test clip longer than the measurement period. The player writes its normal test history into the isolated directory, so use synthetic media.

@@ -20,6 +20,7 @@ fn snapshot_does_not_flush_pending_settings() -> Result<()> {
     let mut controller = test_controller(profile.path())?;
     controller.action("incognito", json!(true))?;
     controller.settings_due = Some(Instant::now());
+    assert!(controller.browser_cache_directory().is_none());
     assert!(controller.snapshot().incognito);
     assert!(controller.settings_due.is_some());
     controller.poll();

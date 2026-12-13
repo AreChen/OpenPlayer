@@ -40,6 +40,17 @@ const SWAP_CHAIN_BUFFER_COUNT: u32 = 3;
 const MAX_PENDING_PRESENTS: u32 = SWAP_CHAIN_BUFFER_COUNT - 1;
 const STALL_LIMIT: Duration = Duration::from_secs(1);
 
+// DXGI counts native presents, including the vendor's generated frames.
+// At 6x, waiting for four of six presents before starting NR serializes
+// two GPU queues. Overlap NR with the tail of at most one previous batch.
+fn presentation_budget(combined: bool, multiplier: u32) -> u32 {
+    if combined && multiplier == 6 {
+        4
+    } else {
+        MAX_PENDING_PRESENTS
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PresentStatus {
     pub(super) frames_presented: u32,
@@ -292,16 +303,17 @@ impl XeFgSurface {
         let source_available = trace_frame(frame, "poll source completion", || {
             session.gpu.prepare_input(session.engine.is_some())
         })?;
-        let output_available = match &mut session.presentation {
-            Some(presentation) => presentation.observe(
-                trace_frame(frame, "read native present count", || {
-                    present_count(&session.composition_chain)
-                })?,
-                MAX_PENDING_PRESENTS,
-            )?,
-            None => true,
-        };
-        if !source_available || !output_available {
+        // GetLastPresentCount can contend with a vendor Present on the same
+        // chain. Never enter DXGI when the input fence already rules out work.
+        if !source_available {
+            return Ok(false);
+        }
+        let multiplier = session
+            .engine
+            .as_ref()
+            .and_then(Engine::multiplier)
+            .map_or(1, |factor| factor.multiplier());
+        if !session.presentation_ready(presentation_budget(session.nr.is_some(), multiplier))? {
             return Ok(false);
         }
         if let Some(engine) = &session.engine {
@@ -524,14 +536,23 @@ impl XeFgSurface {
 
 impl Session {
     fn drained_presentation(&mut self) -> Result<bool> {
-        let source_available = self.gpu.prepare_input(self.engine.is_some())?;
-        let output_drained = match &mut self.presentation {
-            Some(presentation) => {
-                presentation.observe(present_count(&self.composition_chain)?, 0)?
-            }
-            None => true,
+        if !self.gpu.prepare_input(self.engine.is_some())? {
+            return Ok(false);
+        }
+        self.presentation_ready(0)
+    }
+
+    fn presentation_ready(&mut self, budget: u32) -> Result<bool> {
+        let Some(backlog) = &mut self.presentation else {
+            return Ok(true);
         };
-        Ok(source_available && output_drained)
+        if backlog.pending <= budget {
+            return Ok(true);
+        }
+        let observed = trace_frame(self.frame_id, "read native present count", || {
+            present_count(&self.composition_chain)
+        })?;
+        backlog.observe(observed, budget)
     }
 }
 
@@ -653,7 +674,7 @@ fn retire_queues(mut session: Session) {
 mod tests {
     use super::{
         EnhancementQueueStalled, FrameGenerationResolution, MAX_PENDING_PRESENTS,
-        PresentationBacklog, STALL_LIMIT,
+        PresentationBacklog, STALL_LIMIT, presentation_budget,
     };
 
     #[test]
@@ -675,6 +696,18 @@ mod tests {
         assert_eq!(full_hd.extent([1280, 720]), [1280, 720]);
         assert_eq!(full_hd.extent([3840, 2160]), [1920, 1080]);
         assert_eq!(full_hd.extent([1440, 2560]), [1080, 1920]);
+    }
+
+    #[test]
+    fn combined_six_x_overlaps_only_after_two_native_presents_and_still_drains() {
+        let mut backlog = PresentationBacklog::new(0);
+        backlog.submitted(6);
+        assert!(!backlog.observe(1, presentation_budget(true, 6)).unwrap());
+        assert!(backlog.observe(2, presentation_budget(true, 6)).unwrap());
+        assert!(!backlog.observe(2, presentation_budget(false, 6)).unwrap());
+        assert!(!backlog.observe(2, presentation_budget(true, 4)).unwrap());
+        assert!(!backlog.observe(5, 0).unwrap());
+        assert!(backlog.observe(6, 0).unwrap());
     }
 
     #[test]

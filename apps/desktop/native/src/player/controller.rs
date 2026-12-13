@@ -431,6 +431,14 @@ impl Controller {
         self.media_browser_options
     }
 
+    pub(super) fn browser_cache_directory(&self) -> Option<PathBuf> {
+        if self.ui.incognito || self.session.is_private() {
+            return None;
+        }
+        let profile = self.store_path.parent()?.parent()?.file_name()?;
+        Some(dirs::cache_dir()?.join(profile).join("browser-v1"))
+    }
+
     pub(super) fn set_media_browser_options(&mut self, options: BrowserOptions) {
         if self.media_browser_options == options {
             return;

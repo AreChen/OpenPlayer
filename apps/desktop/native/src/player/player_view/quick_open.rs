@@ -1,4 +1,5 @@
 pub(super) mod address;
+mod cache;
 mod listing;
 mod locations;
 mod motion;
@@ -126,6 +127,7 @@ enum DirectoryEntries {
 #[derive(Clone, Copy)]
 enum Navigation {
     Initial,
+    Refresh,
     NewLocation,
     History(usize),
     Address,
@@ -418,6 +420,14 @@ impl PlayerView {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
+        if picker.navigation.is_none()
+            && let DirectoryEntries::Ready(listing) = &picker.entries
+            && listing.needs_rescan(picker.sort)
+        {
+            let path = picker.directory.clone();
+            self.navigate_quick_open(path, Navigation::Refresh, cx);
+            return;
+        }
         picker.apply_listing_options();
         if filter_changed && picker.showing_search_results() {
             self.reload_quick_search(cx);
@@ -504,7 +514,7 @@ impl PlayerView {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
-        if picker.search.take().is_some() {
+        if !matches!(navigation, Navigation::Refresh) && picker.search.take().is_some() {
             picker.reset_listing(cx);
             self.restore_quick_focus |= picker.address.is_none();
         }
@@ -515,6 +525,7 @@ impl PlayerView {
         let filter = picker.filter;
         let sort = picker.sort;
         let path = directory.clone();
+        let cache = self.controller.browser_cache_directory();
         let work = cx.background_executor().spawn(async move {
             let path = std::path::absolute(&path)?;
             if matches!(navigation, Navigation::Address)
@@ -524,7 +535,8 @@ impl PlayerView {
             {
                 return Ok((path, None));
             }
-            scan_directory(&path, sort, filter).map(|entries| (path, Some(entries)))
+            scan_directory(&path, sort, filter, cache.as_deref())
+                .map(|entries| (path, Some(entries)))
         });
         picker.navigation = Some(cx.spawn(async move |view, cx| {
             let result = work.await;
@@ -538,7 +550,17 @@ impl PlayerView {
                 }
                 match result {
                     Ok((path, Some(entries))) => {
-                        view.exit_quick_address();
+                        if view
+                            .quick_open
+                            .as_ref()
+                            .is_some_and(|picker| entries.needs_rescan(picker.sort))
+                        {
+                            view.navigate_quick_open(path, navigation, cx);
+                            return;
+                        }
+                        if !matches!(navigation, Navigation::Refresh) {
+                            view.exit_quick_address();
+                        }
                         view.controller.remember_media_directory(&path);
                         view.schedule_samples(cx);
                         if let Some(picker) = &mut view.quick_open {
@@ -691,11 +713,25 @@ fn address_path(text: &str, directory: &Path) -> Option<PathBuf> {
     Some(directory.join(text))
 }
 
-fn scan_directory(directory: &Path, sort: Sort, filter: Filter) -> io::Result<Listing> {
+fn scan_directory(
+    directory: &Path,
+    sort: Sort,
+    filter: Filter,
+    root: Option<&Path>,
+) -> io::Result<Listing> {
+    let cache = root.and_then(|root| cache::DirectoryCache::open(root, directory, sort, filter));
+    if let Some(listing) = cache
+        .as_ref()
+        .and_then(|cache| cache.read(directory, sort, filter))
+    {
+        return Ok(listing);
+    }
+    let mut cacheable = true;
     let entries = fs::read_dir(directory)?
         .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let file_type = entry.file_type().ok()?;
+            let entry = entry.inspect_err(|_| cacheable = false).ok()?;
+            let file_type = entry.file_type().inspect_err(|_| cacheable = false).ok()?;
+            cacheable &= !file_type.is_symlink();
             let path = entry.path();
             let is_directory = file_type.is_dir() || (file_type.is_symlink() && path.is_dir());
             let kind = if is_directory {
@@ -708,7 +744,11 @@ fn scan_directory(directory: &Path, sort: Sort, filter: Filter) -> io::Result<Li
             Some(Entry::new(path, kind, entry.metadata().ok()))
         })
         .collect();
-    Ok(Listing::new(entries, sort, filter))
+    let listing = Listing::new(entries, sort, filter);
+    if cacheable && let Some(cache) = cache {
+        cache.save(directory, &listing, sort);
+    }
+    Ok(listing)
 }
 
 fn is_dot_named(name: &OsStr) -> bool {

@@ -550,7 +550,7 @@ pub(super) fn trace_frame<T>(frame: u32, stage: &str, operation: impl FnOnce() -
     let start = Instant::now();
     let result = operation();
     let elapsed = start.elapsed();
-    if elapsed >= Duration::from_millis(50) {
+    if elapsed >= Duration::from_millis(2) {
         eprintln!("Video effects frame {frame}: {stage} took {elapsed:.2?}");
     }
     result

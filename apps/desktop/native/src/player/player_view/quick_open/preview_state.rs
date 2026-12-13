@@ -127,7 +127,11 @@ impl PlayerView {
             return;
         };
         let worker = previews.worker.get_or_insert_with(PreviewWorker::new);
-        let reply = worker.request(path.clone(), false);
+        let reply = worker.request(
+            path.clone(),
+            false,
+            self.controller.browser_cache_directory(),
+        );
         let request_path = path.clone();
         let task = cx.spawn(async move |view, cx| {
             let image = match reply {
@@ -209,7 +213,7 @@ impl PlayerView {
         let timer = cx.background_executor().clone();
         let job = cx.spawn(async move |view, cx| {
             timer.timer(HOVER_DELAY).await;
-            let Some(reply) = worker.request(request_path.clone(), true) else {
+            let Some(reply) = worker.request(request_path.clone(), true, None) else {
                 return;
             };
             let Ok(frames) = reply.await else {

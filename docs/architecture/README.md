@@ -20,6 +20,7 @@ The release checker filters the stable GitHub releases by installed major versio
 - The queue selection belongs to the playback core. The desktop projects it into the UI and rebuilds playlist labels only on membership changes. Snapshots share unchanged lists and shortcut bindings. Use copy-on-write for binding edits so previous snapshots stay valid.
 - Video updates wake GPUI through a single-slot channel. Timeline sampling runs separately. The controller's `poll()` processes playback events and pending writes. Calling `snapshot()` only reads UI state. Use the [Windows benchmark](../../tools/benchmarks/README.md) for same-machine comparisons.
 - [Windows presentation](../../apps/desktop/native/src/player/video.rs) and [Unix presentation](../../apps/desktop/native/src/player/video_unix.rs) share the UI. Profile [Windows effects](../../apps/desktop/native/src/player/video/frame_generation.rs) first. Preserve seek, resize and loop recovery as well as ordinary playback on both paths.
+- Windows checks the shared input fence before querying DXGI. When NR and XeMFG are both active, one redraw can retry an eligible frame without shifting the NR clock. At 6×, up to four native presents may remain when the next input starts. Timeline and multiplier changes still require a full drain. Set `OPENPLAYER_XEMFG_TRACE=1` to log stages taking at least 2 ms.
 - Keep plugin requests behind the [SDK contract](../plugins/native-sdk.md). Validate permissions and arguments in the host, then test both an existing package and the new behavior. The [2.x roadmap](roadmap.md) tracks planned extensions separately.
 
 ## Build
@@ -44,5 +45,7 @@ Pushing a stable `v2.x.y` tag builds five packages and stages a draft. The repos
 For a verification-only build, leave the dispatch options clear. For a separately approved release, stage a draft and then run the existing `publish` option with its candidate run ID and native acceptance URL.
 
 ## User data
+
+The media browser stores disposable files under `<OS cache directory>/<profile>/browser-v1`. Eight slots of up to 4 MiB hold sorted child names and types for folders with at least 256 entries. A changed directory timestamp invalidates the listing. Size and modification date sorts query the filesystem each time a folder opens. A separate 256-slot cache holds static thumbnails keyed by path, file size and modification time. Together these caches hold up to 68 MiB of payload. Hover animations stay in memory. Private sessions bypass both disk caches. The directory can be deleted while the app is closed.
 
 Windows uses the roaming application data directory and Linux uses XDG_DATA_HOME (normally ~/.local/share). Both store data under dev.openplayer.app/storage. macOS retains ~/Library/Application Support/dev.openplayer.desktop/storage. History and playback settings live in playback-history.redb. The native settings database holds theme, language, keybindings and browser preferences. [Playback storage](../../apps/desktop/native/src/playback_store/) · [Preferences](../../apps/desktop/native/src/player/controller/preferences.rs)

@@ -497,6 +497,11 @@ impl VideoRenderer {
             return Ok(None);
         }
         let raw = self.render.raw.as_ptr();
+        if generation_discontinuity || nr_rate_changed || factor != generation.last_drawn_multiplier
+        {
+            generation.retry_frame |= generation.pacing.retrying();
+            generation.pacing = SourcePacing::default();
+        }
         if let Some(factor) = factor
             && !generation.surface.set_multiplier(factor)?
         {
@@ -511,6 +516,7 @@ impl VideoRenderer {
         if !updated
             && !reset
             && !generation.retry_frame
+            && !generation.pacing.retrying()
             && (playback.advancing || !controls_pending)
         {
             return Ok(None);
@@ -538,15 +544,15 @@ impl VideoRenderer {
         let frame_ms = 1000. / input_fps;
         let interval = Duration::from_secs_f32((frame_ms / 1000.).clamp(0.001, 10.));
         let limit = (nr_active && input_fps < source_fps).then_some(interval);
-        if reset || nr_rate_changed {
-            generation.pacing = SourcePacing::default();
-        }
         let factor_changed = factor != generation.last_drawn_multiplier;
         if reset || factor_changed {
             generation.last_generated = None;
         }
-        let disposable_update = playback.advancing && updated && !reset && !generation.retry_frame;
+        let retrying = generation.pacing.retrying();
+        let disposable_update =
+            playback.advancing && (updated || retrying) && !reset && !generation.retry_frame;
         if disposable_update
+            && !retrying
             && (info.flags & repeat != 0 || (limit.is_some() && !generation.pacing.due(now)))
         {
             // Keep displaying the last enhanced frame. Consume the update before libmpv
@@ -556,7 +562,14 @@ impl VideoRenderer {
         }
         if !generation.surface.prepare()? {
             generation.pacing.blocked();
-            if disposable_update {
+            if generation.pacing.defer_once(
+                now,
+                disposable_update && factor.is_some() && nr_active && new_frame && !factor_changed,
+            ) {
+                // A short presentation backlog often clears before the next source frame.
+                // Return to GPUI instead of waiting on the GPU or discarding the frame.
+                window.request_animation_frame();
+            } else if disposable_update {
                 self.render.skip_frame()?;
             } else {
                 generation.retry_frame = true;
@@ -574,6 +587,7 @@ impl VideoRenderer {
         let controls_changed = generation.surface.set_nr_controls(controls);
         let generate = factor.is_some() && playback.advancing && new_frame && !late && !reset;
         let process = reset
+            || retrying
             || new_frame
             || info.flags & redraw != 0
             || controls_changed
