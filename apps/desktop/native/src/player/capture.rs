@@ -16,7 +16,7 @@ use super::media_info::{MediaInfo, probe_local};
 
 mod encoder;
 
-pub(super) use encoder::recording_encoding_available;
+pub(super) use encoder::{Excerpt, recording_encoding_available};
 
 const LIVE_TRAILER_TIMEOUT: Duration = Duration::from_secs(2);
 const MINIMUM_CLIP_LENGTH: f64 = 0.05;

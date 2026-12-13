@@ -454,6 +454,11 @@ impl PlayerView {
 
 fn permission_label(permission: Permission) -> &'static str {
     match permission {
+        Permission::NativeView => "plugins.nativeView",
+        Permission::PlaybackRead => "plugins.playbackRead",
+        Permission::Network => "plugins.network",
+        Permission::Storage => "plugins.storage",
+        Permission::Export => "plugins.export",
         Permission::OpenStream => "plugins.openStream",
         Permission::Capture => "plugins.capture",
         Permission::SubtitleStyle => "plugins.subtitleStyle",

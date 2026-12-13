@@ -465,3 +465,23 @@ fn leaving_incognito_does_not_record_the_current_playback() -> Result<()> {
     assert_eq!(controller.ui.history[0].position, 40.);
     Ok(())
 }
+
+#[test]
+fn guest_preferences_are_isolated_and_private_sessions_never_backfill() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    controller.save_plugin_preference("one@digest", "saved".into());
+    assert!(controller.plugin_preference("one@other").is_none());
+    assert!(controller.plugin_preference("two@digest").is_none());
+    controller.action("incognito", json!(true))?;
+    controller.save_plugin_preference("one@digest", "private".into());
+    controller.action("incognito", json!(false))?;
+    controller.preferences.flush()?;
+    drop(controller);
+    let controller = test_controller(profile.path())?;
+    assert_eq!(
+        controller.plugin_preference("one@digest").as_deref(),
+        Some("saved")
+    );
+    Ok(())
+}

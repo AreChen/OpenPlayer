@@ -1,0 +1,372 @@
+use super::PlayerView;
+use crate::player::{
+    capture::Excerpt, locale, motion::Entrance, player_view::quick_open::address::AddressInput,
+    ui_state::UiState,
+};
+use anyhow::{Context as _, Result, ensure};
+use gpui::{Context, Entity, prelude::*};
+use openplayer_plugin_runtime::network;
+use openplayer_plugin_sdk::{
+    Component, PlaybackContext, PlaybackEvent, View, ViewCommand, ViewEvent, ViewRequest,
+    ViewResponse,
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+    time::Duration,
+};
+mod panel;
+
+#[derive(Default)]
+struct Work {
+    cancelled: AtomicBool,
+    progress: Arc<AtomicU8>,
+}
+
+pub(in crate::player::player_view) struct Session {
+    pub(super) plugin: String,
+    action: String,
+    approval: String,
+    title: String,
+    spec: View,
+    state: String,
+    private: bool,
+    components: Vec<Component>,
+    inputs: BTreeMap<String, Entity<AddressInput>>,
+    pending: VecDeque<PlaybackEvent>,
+    working: bool,
+    job: Option<Arc<Work>>,
+    identity: Arc<()>,
+    notice: Option<String>,
+    entrance: Entrance<()>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(work) = &self.job {
+            work.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl PlayerView {
+    pub(super) fn open_guest_view(
+        &mut self,
+        plugin: String,
+        action: String,
+        spec: View,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(registry) = &self.plugins.registry else {
+            return;
+        };
+        let Some(manifest) = registry.plugin(&plugin) else {
+            return;
+        };
+        let title = manifest
+            .name
+            .get(locale::resolve_language(&self.ui.language) == "zh-CN")
+            .to_owned();
+        let Some(approval) = registry.approval_key(&plugin).map(str::to_owned) else {
+            return;
+        };
+        self.close_playback_control_popup();
+        self.send("closeSettings", serde_json::Value::Null, cx);
+        self.send("closePanels", serde_json::Value::Null, cx);
+        self.plugins.view = Some(Session {
+            plugin,
+            action,
+            approval,
+            title,
+            spec,
+            state: String::new(),
+            private: self.controller.private_session(),
+            components: vec![],
+            inputs: BTreeMap::new(),
+            pending: VecDeque::new(),
+            working: false,
+            job: None,
+            identity: Arc::new(()),
+            notice: None,
+            entrance: Entrance::default(),
+        });
+        self.guest_event(ViewEvent::Open, cx);
+    }
+
+    pub(in crate::player::player_view) fn guest_events(
+        &self,
+        state: &UiState,
+    ) -> Vec<PlaybackEvent> {
+        let Some(view) = &self.plugins.view else {
+            return Vec::new();
+        };
+        use PlaybackEvent::*;
+        let old = &self.ui;
+        let mut events = Vec::new();
+        let mut add = |event| {
+            if view.spec.events.contains(&event) {
+                events.push(event);
+            }
+        };
+        if old.loaded && !state.loaded {
+            add(Ended);
+        }
+        if state.loaded {
+            if !old.loaded
+                || state.queue_index != old.queue_index
+                || state.media.as_ref().map(|m| &m.name) != old.media.as_ref().map(|m| &m.name)
+            {
+                add(Loaded);
+            } else if state.timeline_generation != old.timeline_generation {
+                add(Seek);
+            }
+            if old.playing != state.playing {
+                add(if state.playing { Play } else { Pause });
+            }
+            if !Arc::ptr_eq(&old.tracks, &state.tracks) && old.tracks != state.tracks {
+                add(TracksChanged);
+            }
+        }
+        events
+    }
+
+    pub(in crate::player::player_view) fn deliver_guest_events(
+        &mut self,
+        events: Vec<PlaybackEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = &mut self.plugins.view else {
+            return;
+        };
+        view.private |= self.controller.private_session();
+        for event in events {
+            if !view.pending.contains(&event) {
+                view.pending.push_back(event);
+            }
+        }
+        self.next_guest_event(cx);
+    }
+
+    fn next_guest_event(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.plugins.view
+            && !view.working
+            && view.job.is_none()
+            && let Some(event) = view.pending.pop_front()
+        {
+            self.guest_event(ViewEvent::Playback { event }, cx);
+        }
+    }
+
+    fn guest_event(&mut self, event: ViewEvent, cx: &mut Context<Self>) {
+        let Some(registry) = self.plugins.registry.clone() else {
+            return;
+        };
+        let Some(view) = &mut self.plugins.view else {
+            return;
+        };
+        if view.working || view.job.is_some() {
+            return;
+        }
+        let fields: BTreeMap<_, _> = view
+            .inputs
+            .iter()
+            .filter_map(|(id, field)| {
+                Some((id.clone(), field.read(cx).unmarked_text()?.to_owned()))
+            })
+            .collect();
+        if fields.len() != view.inputs.len() || fields.values().any(|s| s.len() > 4096) {
+            view.notice = Some(self.ui.label("plugins.invalidInput").into());
+            cx.notify();
+            return;
+        }
+        if matches!(event, ViewEvent::Click { .. }) {
+            view.notice = None;
+        }
+        let request = ViewRequest {
+            action: view.action.clone(),
+            chinese: locale::resolve_language(&self.ui.language) == "zh-CN",
+            event,
+            playback: Some(PlaybackContext {
+                loaded: self.ui.loaded,
+                paused: !self.ui.playing,
+                position_ms: (self.ui.position * 1000.) as u64,
+                duration_ms: (self.ui.duration * 1000.) as u64,
+                ..Default::default()
+            }),
+            fields: fields.clone(),
+            state: view.state.clone(),
+            preference: self.controller.plugin_preference(&view.approval),
+        };
+        let identity = view.identity.clone();
+        let plugin = view.plugin.clone();
+        let source = self
+            .controller
+            .plugin_local_video()
+            .map(|(_, s)| s.to_owned());
+        view.working = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { registry.dispatch_view(&plugin, request) });
+        cx.spawn(async move |this, cx| {
+            let response = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(view) = this
+                    .plugins
+                    .view
+                    .as_mut()
+                    .filter(|v| Arc::ptr_eq(&identity, &v.identity))
+                else {
+                    return;
+                };
+                view.working = false;
+                let result = response
+                    .and_then(|response| this.apply_guest_response(response, fields, source, cx));
+                if let Err(error) = result
+                    && let Some(view) = &mut this.plugins.view
+                {
+                    view.notice = Some(error.to_string());
+                }
+                this.next_guest_event(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn apply_guest_response(
+        &mut self,
+        response: ViewResponse,
+        fields: BTreeMap<String, String>,
+        source: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let view = self.plugins.view.as_mut().context("View closed")?;
+        let mut inputs = BTreeMap::new();
+        for item in &response.components {
+            if let Component::Input { id, value, .. } = item {
+                let input = view
+                    .inputs
+                    .remove(id)
+                    .filter(|_| fields.get(id) == Some(value))
+                    .unwrap_or_else(|| cx.new(|cx| AddressInput::new(value.clone(), cx)));
+                inputs.insert(id.clone(), input);
+            }
+        }
+        view.inputs = inputs;
+        view.components = response.components;
+        view.state = response.state;
+        if let Some(data) = response.save
+            && !view.private
+        {
+            self.controller.save_plugin_preference(&view.approval, data);
+        }
+        let Some(command) = response.command else {
+            return Ok(());
+        };
+        let work = Arc::new(Work::default());
+        let exported = matches!(command, ViewCommand::Export { .. });
+        let task = match command {
+            ViewCommand::PlayStream { url } => {
+                network::http_url(&url)?;
+                self.send("submitStream", serde_json::Value::String(url), cx);
+                return Ok(());
+            }
+            ViewCommand::FetchText { field } => {
+                let url = fields.get(&field).context("Missing field")?.clone();
+                let work = work.clone();
+                cx.background_executor()
+                    .spawn(async move { network::fetch_text(&url, &work.cancelled) })
+            }
+            ViewCommand::Export {
+                start_ms,
+                end_ms,
+                format,
+            } => {
+                let source = source.context("Select a local video")?;
+                ensure!(
+                    self.controller
+                        .plugin_local_video()
+                        .is_some_and(|(_, s)| s == source),
+                    "The video changed"
+                );
+                let directory = self.controller.capture_options().output_directory()?;
+                let range = Excerpt {
+                    start_ms,
+                    end_ms,
+                    progress: work.progress.clone(),
+                };
+                let work = work.clone();
+                cx.background_executor().spawn(async move {
+                    range
+                        .export(source.as_ref(), &directory, format, &work.cancelled)
+                        .map(|path| path.display().to_string())
+                })
+            }
+        };
+        view.job = Some(work.clone());
+        let progress = work.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        let active = this
+                            .plugins
+                            .view
+                            .as_ref()
+                            .and_then(|v| v.job.as_ref())
+                            .is_some_and(|job| Arc::ptr_eq(job, &progress));
+                        if active {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(view) = &mut this.plugins.view else {
+                    return;
+                };
+                if !view.job.as_ref().is_some_and(|job| Arc::ptr_eq(job, &work)) {
+                    return;
+                }
+                view.job = None;
+                let event = if work.cancelled.load(Ordering::Relaxed) {
+                    ViewEvent::Cancelled
+                } else {
+                    match result {
+                        Ok(text) if exported => {
+                            view.notice = Some(text);
+                            ViewEvent::Completed {
+                                text: String::new(),
+                            }
+                        }
+                        Ok(text) => ViewEvent::Completed { text },
+                        Err(err) => {
+                            view.notice = Some(err.to_string());
+                            ViewEvent::Failed
+                        }
+                    }
+                };
+                this.guest_event(event, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+}

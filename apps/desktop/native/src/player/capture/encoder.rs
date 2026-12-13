@@ -4,7 +4,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         LazyLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -129,6 +129,85 @@ const HARDWARE: &[Encoder] = &[Encoder::Nvenc, Encoder::QuickSync];
 const AVC_SOFTWARE: &[Encoder] = &[Encoder::Software, Encoder::OpenH264];
 const HEVC_SOFTWARE: &[Encoder] = &[Encoder::Software];
 
+pub(in crate::player) struct Excerpt {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub progress: std::sync::Arc<AtomicU8>,
+}
+impl Excerpt {
+    fn report(&self, elapsed_ms: u64) {
+        self.progress.store(
+            (elapsed_ms.saturating_mul(100) / (self.end_ms - self.start_ms)).min(99) as u8,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub(in crate::player) fn export(
+        &self,
+        source: &Path,
+        directory: &Path,
+        format: RecordingFormat,
+        cancelled: &AtomicBool,
+    ) -> Result<PathBuf> {
+        ensure!(
+            source.is_absolute() && source.is_file() && self.start_ms < self.end_ms,
+            "Choose a valid range in a local video"
+        );
+        let info = super::probe_local(source)?;
+        ensure!(
+            info.video.is_some()
+                && info
+                    .duration_seconds
+                    .is_some_and(|duration| self.end_ms as f64 <= duration * 1000. + 100.),
+            "Range outside local video"
+        );
+        let mut failure = anyhow!("No compatible encoder available");
+        let duration = (self.end_ms - self.start_ms) as f64 / 1000.;
+        for ffmpeg in std::iter::once(None).chain(FFMPEG.as_deref().map(Some)) {
+            if ffmpeg.is_none() && !*NATIVE_ENCODER {
+                continue;
+            }
+            for &encoder in HARDWARE.iter().chain(AVC_SOFTWARE) {
+                ensure!(!cancelled.load(Ordering::Relaxed), "Export cancelled");
+                let name = encoder.name(false);
+                let quality = encoder.quality(8_000_000);
+                let output = reserve_file(directory, "OpenPlayer-clip-", format.extension())?;
+                let encoded = match ffmpeg {
+                    None => encode_with_mpv(source, &output, name, &quality, cancelled, Some(self)),
+                    Some(binary) => encode_with_ffmpeg(
+                        binary,
+                        source,
+                        &output,
+                        name,
+                        &quality,
+                        cancelled,
+                        Some(self),
+                    ),
+                };
+                if let Err(error) = encoded {
+                    failure = error;
+                    continue;
+                }
+                ensure!(!cancelled.load(Ordering::Relaxed), "Export cancelled");
+                let valid = playable(&output).is_some_and(|media| {
+                    media.video.is_some()
+                        && media
+                            .duration_seconds
+                            .is_some_and(|d| (d - duration).abs() <= 0.35)
+                });
+                if valid {
+                    ensure!(!cancelled.load(Ordering::Relaxed), "Export cancelled");
+                    let saved = output.keep()?;
+                    self.progress.store(100, Ordering::Relaxed);
+                    return Ok(saved);
+                }
+                failure = anyhow!("Invalid exported clip length");
+            }
+        }
+        Err(failure)
+    }
+}
+
 pub(super) fn encode(
     source: &Path,
     media: &MediaInfo,
@@ -178,9 +257,9 @@ pub(super) fn encode(
                 let output = reserve_file(directory, "OpenPlayer-encoded-", format.extension())?;
                 let result = match ffmpeg {
                     Some(binary) => {
-                        encode_with_ffmpeg(binary, source, &output, name, &quality, cancelled)
+                        encode_with_ffmpeg(binary, source, &output, name, &quality, cancelled, None)
                     }
-                    None => encode_with_mpv(source, &output, name, &quality, cancelled),
+                    None => encode_with_mpv(source, &output, name, &quality, cancelled, None),
                 };
                 let result = result.and_then(|()| {
                     let codec = if hevc { "hevc" } else { "h264" };
@@ -216,6 +295,7 @@ fn encode_with_mpv(
     encoder: &str,
     quality: &[(&str, String)],
     cancelled: &AtomicBool,
+    excerpt: Option<&Excerpt>,
 ) -> Result<()> {
     let input = file_path(source)?;
     let output = file_path(output)?;
@@ -245,6 +325,16 @@ fn encode_with_mpv(
         ] {
             init.set_option(key, value)?;
         }
+        if let Some(range) = excerpt {
+            init.set_option(
+                "start",
+                format!("{:.3}", range.start_ms as f64 / 1000.).as_str(),
+            )?;
+            init.set_option(
+                "end",
+                format!("{:.3}", range.end_ms as f64 / 1000.).as_str(),
+            )?;
+        }
         Ok(())
     })?;
     mpv.command("loadfile", &[input])?;
@@ -271,6 +361,9 @@ fn encode_with_mpv(
             .ok()
             .filter(|value| value.is_finite());
         if position.is_some() && position != last_position {
+            if let (Some(range), Some(pos)) = (excerpt, position) {
+                range.report(((pos * 1000.) as u64).saturating_sub(range.start_ms));
+            }
             last_position = position;
             last_change = Instant::now();
         }
@@ -289,6 +382,7 @@ fn encode_with_ffmpeg(
     encoder: &str,
     quality: &[(&str, String)],
     cancelled: &AtomicBool,
+    excerpt: Option<&Excerpt>,
 ) -> Result<()> {
     let mut command = Command::new(binary);
     #[cfg(windows)]
@@ -309,14 +403,29 @@ fn encode_with_ffmpeg(
             "-y",
             "-protocol_whitelist",
             "file",
-            "-f",
-            "matroska",
-            "-i",
-        ])
-        .arg(source)
-        .args([
-            "-map", "0:V:0", "-map", "0:a:0?", "-c:v", encoder, "-c:a", "aac", "-b:a", "192k",
         ]);
+    if let Some(range) = excerpt {
+        command
+            .args([
+                "-ss",
+                &format!("{:.3}", range.start_ms as f64 / 1000.),
+                "-progress",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped());
+    } else {
+        command.args(["-f", "matroska"]);
+    }
+    command.arg("-i").arg(source);
+    if let Some(range) = excerpt {
+        command.args([
+            "-t",
+            &format!("{:.3}", (range.end_ms - range.start_ms) as f64 / 1000.),
+        ]);
+    }
+    command.args([
+        "-map", "0:V:0", "-map", "0:a:0?", "-c:v", encoder, "-c:a", "aac", "-b:a", "192k",
+    ]);
     for (key, value) in quality {
         let flag = if *key == "b" {
             "-b:v".into()
@@ -329,6 +438,24 @@ fn encode_with_ffmpeg(
         .arg(output)
         .spawn()
         .context("Could not start FFmpeg")?;
+    if let (Some(pipe), Some(range)) = (process.stdout.take(), excerpt) {
+        let range = Excerpt {
+            start_ms: range.start_ms,
+            end_ms: range.end_ms,
+            progress: range.progress.clone(),
+        };
+        thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if let Some(us) = line
+                    .strip_prefix("out_time_us=")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    range.report(us / 1000);
+                }
+            }
+        });
+    }
     loop {
         match process.try_wait() {
             Ok(Some(status)) => {
@@ -345,4 +472,36 @@ fn encode_with_ffmpeg(
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires OPENPLAYER_CLIP_SOURCE local test video and a video encoder"]
+fn real_clip_export() -> Result<()> {
+    let source =
+        std::fs::canonicalize(env::var_os("OPENPLAYER_CLIP_SOURCE").context("video required")?)?;
+    let directory = tempfile::tempdir()?;
+    let range = Excerpt {
+        start_ms: 1790,
+        end_ms: 5020,
+        progress: Default::default(),
+    };
+    let cancelled = AtomicBool::new(true);
+    assert!(
+        range
+            .export(&source, directory.path(), RecordingFormat::Mp4, &cancelled)
+            .is_err()
+    );
+    assert_eq!(directory.path().read_dir()?.count(), 0);
+    cancelled.store(false, Ordering::Relaxed);
+    for format in [RecordingFormat::Mp4, RecordingFormat::Mkv] {
+        let saved = range.export(&source, directory.path(), format, &cancelled)?;
+        let info = super::probe_local(&saved)?;
+        eprintln!(
+            "{format:?} duration {:?} codec {:?}",
+            info.duration_seconds,
+            info.video.and_then(|v| v.codec)
+        );
+        assert_eq!(range.progress.load(Ordering::Relaxed), 100);
+    }
+    Ok(())
 }

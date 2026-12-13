@@ -94,6 +94,10 @@ impl Controller {
             .get(MEDIA_BROWSER_OPTIONS)
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
+        self.plugin_data = stored
+            .get(super::preferences::PLUGIN_DATA)
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
         self.plugin_enablement = stored
             .get(super::preferences::PLUGIN_ENABLEMENT)
             .and_then(|value| serde_json::from_str(value).ok())

@@ -55,6 +55,14 @@ fn scaffold(id: &str, path: &Path) -> Result<()> {
     let sdk = serde_json::to_string(&sdk)?;
     fs::create_dir(path).context("choose a new directory under an existing parent")?;
     fs::create_dir(path.join("src"))?;
+    // A project outside the checkout otherwise silently uses rustup's default toolchain.
+    fs::write(
+        path.join("rust-toolchain.toml"),
+        concat!(
+            include_str!("../../../rust-toolchain.toml"),
+            "\ntargets = [\"wasm32-unknown-unknown\"]\n"
+        ),
+    )?;
     fs::write(path.join(".gitignore"), "/target\n")?;
     fs::write(
         path.join("manifest.json"),
@@ -199,10 +207,20 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
                     duration_ms: if loaded { 60_000 } else { 0 },
                     ..Default::default()
                 };
-                registry
-                    .select(&manifest.id, &action.id, state)
+                let command = registry
+                    .resolve(&manifest.id, &action.id, state)
                     .map_err(anyhow::Error::msg)
                     .with_context(|| format!("action {} (loaded={loaded})", action.id))?;
+                if let Some((id, openplayer_plugin_sdk::HostAction::OpenView { .. })) = command {
+                    registry.dispatch_view(
+                        &manifest.id,
+                        openplayer_plugin_sdk::ViewRequest {
+                            action: id,
+                            playback: Some(state),
+                            ..Default::default()
+                        },
+                    )?;
+                }
             }
         }
     }

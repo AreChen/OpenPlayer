@@ -18,6 +18,7 @@ pub(super) const FAVORITE_DIRECTORIES: &str = "mediaFavoriteDirectories";
 pub(super) const FAVORITE_MEDIA: &str = "mediaFavoriteFiles";
 pub(super) const LAST_MEDIA_DIRECTORY: &str = "lastMediaBrowserDirectory";
 pub(super) const MEDIA_BROWSER_OPTIONS: &str = "mediaBrowserOptions";
+pub(super) const PLUGIN_DATA: &str = "nativePluginPreferences";
 pub(super) const PLUGIN_ENABLEMENT: &str = "nativePluginEnablement";
 pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls";
 pub(super) const NATIVE_PLAYBACK_CONTROLS: &str = "hiddenNativePlaybackControls";
@@ -146,6 +147,7 @@ impl Preferences {
             LAST_MEDIA_DIRECTORY,
             MEDIA_BROWSER_OPTIONS,
             PLUGIN_ENABLEMENT,
+            PLUGIN_DATA,
             PLUGIN_PLAYBACK_CONTROLS,
             NATIVE_PLAYBACK_CONTROLS,
             CAPTURE_OPTIONS,

@@ -6,6 +6,7 @@ mod settings;
 mod subtitle_style;
 mod tracks;
 mod updates;
+mod views;
 
 #[cfg(windows)]
 pub(super) use frame_generation::EffectChoice;
@@ -35,6 +36,7 @@ pub(super) enum ActionOrigin {
 
 #[derive(Default)]
 pub(super) struct PluginPanel {
+    pub(super) view: Option<views::Session>,
     registry: Option<Arc<PluginRegistry>>,
     busy: bool,
     message: Option<String>,
@@ -128,6 +130,7 @@ impl PlayerView {
         self.plugins
             .updates
             .retain(|_, status| !matches!(status, updates::UpdateStatus::Checking));
+        self.plugins.view = None;
         self.plugins.registry = Some(Arc::new(registry));
         self.reconcile_playback_control_popup();
         self.reconcile_track_plugin(cx);
@@ -146,6 +149,9 @@ impl PlayerView {
         }
         let enabled = self.is_plugin_enabled(registry, id);
         self.controller.set_plugin_enabled(key, !enabled);
+        if enabled && self.plugins.view.as_ref().is_some_and(|v| v.plugin == id) {
+            self.plugins.view = None;
+        }
         if enabled && self.controller.recording_plugin() == Some(id) {
             self.controller.stop_capture_recording();
         }
@@ -195,14 +201,32 @@ impl PlayerView {
             self.plugins.track_notice = None;
         }
         let invoked_plugin = plugin.clone();
+        let invoked_registry = registry.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { registry.invoke(&plugin, &action, context) });
+            .spawn(async move { registry.resolve(&plugin, &action, context) });
         cx.spawn(async move |view, cx| {
             let effect = task.await;
             let _ = view.update(cx, |view, cx| {
                 view.plugins.busy = false;
+                if !view
+                    .plugins
+                    .registry
+                    .as_ref()
+                    .is_some_and(|r| Arc::ptr_eq(r, &invoked_registry))
+                    || !view.is_plugin_enabled(&invoked_registry, &invoked_plugin)
+                {
+                    cx.notify();
+                    return;
+                }
                 let result = effect.map_err(anyhow::Error::msg).and_then(|effect| {
+                    let Some((action, effect)) = effect else {
+                        anyhow::bail!("plugin has no command for this playback state")
+                    };
+                    if let HostAction::OpenView { view: spec } = effect {
+                        view.open_guest_view(invoked_plugin, action, spec, cx);
+                        return Ok(());
+                    }
                     view.apply_plugin_action(effect, &invoked_plugin, origin, source.as_deref(), cx)
                 });
                 if let Err(error) = result {
@@ -278,7 +302,8 @@ impl PlayerView {
                 self.controller.stop_capture_recording();
                 self.schedule_samples(cx);
             }
-            HostAction::OpenPanel { .. }
+            HostAction::OpenView { .. }
+            | HostAction::OpenPanel { .. }
             | HostAction::OpenFrameGeneration {}
             | HostAction::OpenNeuralRendering {} => unreachable!(),
         }

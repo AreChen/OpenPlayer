@@ -134,6 +134,14 @@ impl PlayerView {
             self.quick_open_key(event, window, cx);
             return;
         }
+        if self.plugins.view.is_some() {
+            if key == "escape" {
+                self.plugins.view = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if let Some(action) = self.ui.recording_shortcut.clone() {
             cx.stop_propagation();
             match key.as_str() {

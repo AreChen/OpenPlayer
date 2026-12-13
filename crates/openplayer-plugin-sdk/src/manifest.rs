@@ -41,6 +41,11 @@ fn human_text(text: &str, limit: usize) -> bool {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Permission {
+    NativeView,
+    PlaybackRead,
+    Network,
+    Storage,
+    Export,
     OpenStream,
     Capture,
     SubtitleStyle,
@@ -71,6 +76,9 @@ impl NativePanel {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum HostAction {
+    OpenView {
+        view: crate::View,
+    },
     OpenStreamDialog,
     OpenPanel {
         panel: NativePanel,
@@ -103,6 +111,7 @@ pub enum HostAction {
 impl HostAction {
     pub fn permission(&self) -> Permission {
         match self {
+            Self::OpenView { .. } => Permission::NativeView,
             Self::OpenPanel { panel } => panel.permission(),
             Self::OpenStreamDialog => Permission::OpenStream,
             Self::CaptureScreenshot
@@ -309,7 +318,7 @@ pub struct PluginManifest {
     pub panel_contributions: Vec<PanelContribution>,
 }
 
-fn identifier(text: &str) -> bool {
+pub(crate) fn identifier(text: &str) -> bool {
     text.len() <= 96
         && text.split('.').all(|segment| {
             segment
@@ -378,6 +387,12 @@ impl PluginManifest {
                 ));
             }
             action.command.validate()?;
+            if let HostAction::OpenView { view } = &action.command {
+                if self.runtime.is_none() {
+                    return Err("views require a Wasm guest".into());
+                }
+                view.validate(&self.permissions)?;
+            }
         }
         if let Some(control) = &self.playback_control {
             validate_action_references("playback control", &control.actions, &ids)?;

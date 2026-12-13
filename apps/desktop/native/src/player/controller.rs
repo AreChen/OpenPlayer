@@ -61,6 +61,7 @@ pub(super) struct Controller {
     stream_history: Arc<Vec<NetworkStreamHistoryEntry>>,
     store_path: PathBuf,
     preferences: Preferences,
+    plugin_data: BTreeMap<String, String>,
     plugin_enablement: BTreeMap<String, bool>,
     plugin_playback_controls: BTreeMap<String, bool>,
     hidden_native_playback_controls:
@@ -103,6 +104,7 @@ impl Controller {
             stream_history: Arc::default(),
             store_path,
             preferences,
+            plugin_data: BTreeMap::new(),
             plugin_enablement: BTreeMap::new(),
             plugin_playback_controls: BTreeMap::new(),
             hidden_native_playback_controls: Default::default(),
@@ -281,6 +283,29 @@ impl Controller {
         !self.queue.entries().is_empty()
     }
 
+    pub(super) fn private_session(&self) -> bool {
+        self.ui.incognito || self.session.is_private()
+    }
+
+    pub(super) fn plugin_preference(&self, key: &str) -> Option<String> {
+        self.plugin_data.get(key).cloned()
+    }
+
+    pub(super) fn save_plugin_preference(&mut self, key: &str, data: String) {
+        if self.private_session()
+            || data.len() > 16384
+            || (self.plugin_data.len() >= 128 && !self.plugin_data.contains_key(key))
+        {
+            return;
+        }
+        self.plugin_data.insert(key.into(), data);
+        self.preferences.set(
+            preferences::PLUGIN_DATA,
+            Some(serde_json::to_string(&self.plugin_data).expect("string preferences")),
+        );
+        self.schedule_settings();
+    }
+
     pub(super) fn plugin_directory(&self) -> PathBuf {
         self.store_path.with_file_name("plugins")
     }
@@ -421,7 +446,6 @@ impl Controller {
         Some((self.mpv.clone()?, &self.current.as_ref()?.source))
     }
 
-    #[cfg(windows)]
     pub(super) fn plugin_local_video(&self) -> Option<(Arc<Mpv>, &str)> {
         (!self.current.as_ref()?.network && !self.ui.audio_only).then_some(())?;
         self.plugin_media()

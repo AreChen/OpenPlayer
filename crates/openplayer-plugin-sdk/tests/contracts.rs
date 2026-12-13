@@ -418,3 +418,69 @@ fn existing_wasm_package_and_entry_point_keep_the_same_contract() {
     assert_eq!(smart_capture::openplayer_invoke_v2(0, 0, 0, 0, 1.0), 1);
     assert_eq!(smart_capture::openplayer_invoke_v2(2, 1, 0, 0, 1.0), -1);
 }
+
+#[test]
+fn view_commands_require_valid_gestures_permissions_and_bounds() {
+    use openplayer_plugin_sdk::{
+        PlaybackContext, ViewCommand, ViewEvent, ViewRequest, ViewResponse,
+    };
+    let mut req = ViewRequest {
+        playback: Some(PlaybackContext {
+            loaded: true,
+            duration_ms: 3000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut res = ViewResponse {
+        command: Some(ViewCommand::Export {
+            start_ms: 50,
+            end_ms: 3000,
+            format: RecordingFormat::Mkv,
+        }),
+        ..Default::default()
+    };
+    let allowed = [Permission::Export, Permission::PlaybackRead];
+    assert!(res.validate(&req, &allowed).is_err());
+    req.event = ViewEvent::Click {
+        id: "export".into(),
+    };
+    assert!(res.validate(&req, &allowed).is_ok());
+    assert!(res.validate(&req, &allowed[..1]).is_err());
+    req.playback.as_mut().unwrap().duration_ms = 2999;
+    assert!(res.validate(&req, &allowed).is_err());
+    res.command = Some(ViewCommand::FetchText {
+        field: "url".into(),
+    });
+    assert!(res.validate(&req, &[Permission::Network]).is_err());
+    req.fields
+        .insert("url".into(), "https://example.com".into());
+    assert!(res.validate(&req, &[Permission::Network]).is_ok());
+    res.save = Some("value".into());
+    assert!(res.validate(&req, &[Permission::Network]).is_err());
+    res.button("same", "First", true);
+    res.button("same", "Second", false);
+    assert!(
+        res.validate(&req, &[Permission::Network, Permission::Storage])
+            .is_err()
+    );
+}
+
+#[test]
+fn subscriptions_require_a_wasm_runtime_and_playback_read() {
+    use openplayer_plugin_sdk::{Placement, PlaybackEvent, View};
+    let mut manifest = subtitles();
+    manifest.actions[0].command = HostAction::OpenView {
+        view: View {
+            minimum_host_version: "2.1.0".into(),
+            placement: Placement::Sidebar,
+            events: vec![PlaybackEvent::Loaded],
+        },
+    };
+    manifest.permissions = vec![Permission::NativeView];
+    assert!(manifest.validate().is_err());
+    manifest.runtime = Some(Runtime::Wasm);
+    assert!(manifest.validate().is_err());
+    manifest.permissions.push(Permission::PlaybackRead);
+    manifest.validate().unwrap();
+}

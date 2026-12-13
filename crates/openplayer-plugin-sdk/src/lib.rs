@@ -9,10 +9,17 @@ pub use manifest::*;
 #[cfg(feature = "manifest")]
 pub use media::*;
 
+#[cfg(feature = "manifest")]
+mod view;
+#[cfg(feature = "manifest")]
+pub use view::*;
+
 pub const API_VERSION: u32 = 2;
 
 /// Snapshot taken when the user invokes a plugin action.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "manifest", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "manifest", serde(rename_all = "camelCase"))]
 pub struct PlaybackContext {
     pub loaded: bool,
     pub paused: bool,

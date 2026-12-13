@@ -1,5 +1,7 @@
 //! SDK 2 package discovery and permission-checked action dispatch.
+pub mod network;
 mod updates;
+mod views;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,18 +21,19 @@ use wasmi::{
 
 const PACKAGE_SUFFIX: &str = ".opplugin.json";
 const MAX_MANIFEST: usize = 64 * 1024;
-const MAX_WASM: usize = 256 * 1024;
+const MAX_WASM: usize = 1024 * 1024;
 const MAX_USER_PACKAGES: usize = 64;
 
 pub type Builtin = (&'static [u8], Option<&'static [u8]>);
 
 struct Guest {
+    view: bool,
     bytes: Vec<u8>,
     module: OnceLock<Result<Module, String>>,
 }
 
 impl Guest {
-    fn compile(bytes: &[u8]) -> Result<Module, String> {
+    fn compile(bytes: &[u8], view: bool) -> Result<Module, String> {
         let mut config = Config::default();
         config
             .consume_fuel(true)
@@ -53,18 +56,21 @@ impl Guest {
         if invoke.params() != parameters || invoke.results() != [ValType::I32] {
             return Err("SDK 2 guest entry point has the wrong signature".into());
         }
+        if view {
+            views::check_exports(&module)?;
+        }
         Ok(module)
     }
 
     fn invoke(&self, action: usize, ctx: PlaybackContext) -> anyhow::Result<Option<usize>> {
         let module = self
             .module
-            .get_or_init(|| Self::compile(&self.bytes))
+            .get_or_init(|| Self::compile(&self.bytes, self.view))
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let limits = StoreLimitsBuilder::new()
             .memory_size(4 * 1024 * 1024)
-            .table_elements(256)
+            .table_elements(1024)
             .memories(1)
             .tables(1)
             .instances(1)
@@ -113,7 +119,9 @@ impl Package {
             digest.update(wasm.as_deref().unwrap_or_default());
             format!("{}@{}", manifest.id, hex::encode(digest.finalize()))
         };
+        let view = views::check_host(&manifest)?;
         let guest = wasm.map(|bytes| Guest {
+            view,
             bytes,
             module: OnceLock::new(),
         });
@@ -288,6 +296,16 @@ impl PluginRegistry {
         action_id: &str,
         context: PlaybackContext,
     ) -> Result<Option<HostAction>, String> {
+        self.resolve(plugin_id, action_id, context)
+            .map(|a| a.map(|(_, command)| command))
+    }
+
+    pub fn resolve(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+        context: PlaybackContext,
+    ) -> Result<Option<(String, HostAction)>, String> {
         let package = self.packages.get(plugin_id).ok_or("unknown plugin")?;
         let manifest = &package.manifest;
         let index = manifest
@@ -295,6 +313,15 @@ impl PluginRegistry {
             .iter()
             .position(|a| a.id == action_id)
             .ok_or("unknown plugin action")?;
+        let context = if package.guest.as_ref().is_some_and(|g| g.view)
+            && !manifest
+                .permissions
+                .contains(&openplayer_plugin_sdk::Permission::PlaybackRead)
+        {
+            PlaybackContext::default()
+        } else {
+            context
+        };
         let Some(selected) = (match &package.guest {
             Some(guest) => guest.invoke(index, context).map_err(|e| e.to_string())?,
             None => Some(index),
@@ -308,7 +335,7 @@ impl PluginRegistry {
         if !manifest.permissions.contains(&action.command.permission()) {
             return Err("plugin lacks the required permission".into());
         }
-        Ok(Some(action.command.clone()))
+        Ok(Some((action.id.clone(), action.command.clone())))
     }
 }
 
@@ -350,7 +377,7 @@ fn read_package(path: &Path, validate: bool) -> Result<(PluginManifest, Option<V
         None
     };
     if validate && let Some(code) = wasm.as_ref() {
-        Guest::compile(code)?;
+        Guest::compile(code, views::check_host(&manifest)?)?;
     }
     Ok((manifest, wasm))
 }

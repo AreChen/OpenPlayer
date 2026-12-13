@@ -336,7 +336,9 @@ impl PlayerView {
         }
         let aspect_changed = self.ui.video_aspect_ratio != state.video_aspect_ratio;
         self.playback_clock.update(&state);
+        let view_events = self.guest_events(&state);
         self.ui = state;
+        self.deliver_guest_events(view_events, cx);
         self.reconcile_track_plugin(cx);
         self.report_finished_recording(cx);
         self.report_smoke_playback(cx);
@@ -1022,7 +1024,8 @@ impl Render for PlayerView {
             || self.ui.playlist
             || self.ui.settings.is_some()
             || self.ui.stream.is_some();
-        let body_modal = has_panel
+        let body_modal = self.plugins.view.is_some()
+            || has_panel
             || self.ui.context.is_some()
             || self.quick_open.is_some()
             || self.media_properties.is_some();
@@ -1237,6 +1240,9 @@ impl Render for PlayerView {
                         .child(message.clone()),
                 )
             });
+        if let Some(panel) = self.guest_panel(now, reduced, window, cx) {
+            overlay = overlay.child(panel);
+        }
         if self.quick_open.is_some() {
             overlay = overlay.child(self.quick_open_view(window, cx));
         }

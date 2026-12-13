@@ -291,6 +291,7 @@ fn same_repository(a: &PluginManifest, b: &PluginManifest) -> bool {
 }
 
 fn verify_manifest(current: &PluginManifest, candidate: &PluginManifest) -> Result<()> {
+    super::views::check_host(candidate).map_err(anyhow::Error::msg)?;
     ensure!(
         candidate.id == current.id,
         "The release belongs to a different plugin"
@@ -351,6 +352,13 @@ pub(super) fn load(directory: &Path, current: &Package) -> Result<Option<Package
             hex::decode(encoded).context("Read stored Wasm guest")
         })
         .transpose()?;
+    if let Some(bytes) = &guest {
+        Guest::compile(
+            bytes,
+            super::views::check_host(&cached.manifest).map_err(anyhow::Error::msg)?,
+        )
+        .map_err(anyhow::Error::msg)?;
+    }
     // A downloaded override always has a content-bound approval. A locally
     // editable version record cannot inherit the bundled package's approval.
     Package::new(cached.manifest, guest, false)
@@ -373,7 +381,11 @@ fn store(
             bytes.len() <= MAX_WASM,
             "Downloaded guest exceeds the package size limit"
         );
-        Guest::compile(bytes).map_err(anyhow::Error::msg)?;
+        Guest::compile(
+            bytes,
+            super::views::check_host(&update.manifest).map_err(anyhow::Error::msg)?,
+        )
+        .map_err(anyhow::Error::msg)?;
     }
     let snapshot = StoredUpdate {
         manifest: update.manifest.clone(),
