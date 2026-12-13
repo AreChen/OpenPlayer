@@ -54,6 +54,18 @@ The host checks commands after each call. Only clicks can submit a command or sa
 
 Run `openplayer-plugin test PROJECT` to execute Rust tests and exercise the exported functions with idle and loaded states. On Windows the [isolated playback probe](../../tools/benchmarks/windows-effects.ps1) also accepts `-Cases plugins` with a local video longer than 10 seconds. It exports a clip and loads a loopback M3U into the GPUI sidebar.
 
+### Verify the official guests
+
+The [2.1.0 plugin release](https://github.com/AreChen/openplayer-plugins/releases/tag/v2.1.0) supplies the two manifests, their matching modules and `SHA256SUMS`. The first player build embedded Wasm compiled on Windows. The standalone packages were built on Linux from the same guest sources. Rust includes build paths in diagnostic strings. Use the release assets for byte comparisons with the updated catalog on main.
+
+To reproduce the standalone files, use the plugin repository at `v2.1.0` on Linux with its pinned toolchain. Run these commands from `native/` with the default Cargo home.
+
+```sh
+export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/home/runner/.cargo"
+cargo build --locked --release --target wasm32-unknown-unknown -p iptv -p segment-export
+sha256sum target/wasm32-unknown-unknown/release/{iptv,segment_export}.wasm
+```
+
 ## Repository metadata and updates
 
 A manifest can declare an `author` string, a bilingual `description` and a public GitHub `repository`. Expand its row in **Settings → Plugins** to see this metadata and check for an update.

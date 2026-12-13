@@ -4,11 +4,11 @@
 
 Opening a file should start playback with minimal overhead. OpenPlayer starts libmpv on demand. AI models, compute runtimes and separate services should load only when a feature needs them. OpenPlayer 2.x uses Rust and GPUI Fast for the native app. libmpv remains the sole playback engine.
 
-**The next releases are OpenPlayer 2.1.0 and Rust SDK 2.1.0.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
+**[OpenPlayer 2.1.0](../releases/v2.1.0.md) and Rust SDK 2.1.0 are available.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
 
 ## Starting point
 
-[2.0.5](../releases/v2.0.5.md) is the comparison baseline. The [workspace](../../Cargo.toml) contains the desktop app and the independently versioned [SDK 2.0.0](../../crates/openplayer-plugin-sdk/Cargo.toml). Plugins declare actions in a manifest. An optional Wasm guest selects an action from a playback snapshot. Of the five official packages, only Subtitle Typography includes Wasm. The player still implements capture, recording, NR and XeMFG.
+[2.0.5](../releases/v2.0.5.md) is the [measurement baseline](../../tools/benchmarks/windows-2.1.0.md). The current [workspace](../../Cargo.toml) includes the independently versioned [SDK 2.1.0](../../crates/openplayer-plugin-sdk/Cargo.toml). Of seven official packages, Subtitle Typography, Segment Export and IPTV use Wasm. The player still implements capture, recording, encoding, NR and XeMFG.
 
 The milestones and design below describe planned work. For shipping interfaces, see the [SDK definitions](../../crates/openplayer-plugin-sdk/src/manifest.rs) and [host implementation](../../apps/desktop/native/src/plugins.rs).
 

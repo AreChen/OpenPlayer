@@ -10,7 +10,7 @@ cargo test --locked --release -p openplayer-desktop --lib measure_large_director
 
 ## Playback
 
-Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [Initial 2.0.5 comparison](windows-2.0.5.md)
+Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [2.1.0 candidate results](windows-2.1.0.md) · [Initial 2.0.5 comparison](windows-2.0.5.md)
 
 Run from the checkout root in PowerShell 7. Each run briefly opens a player window with fresh data under `target/benchmarks/`. The script closes only the process it started. Use a silent local test clip longer than the measurement period. The player writes its normal test history into the isolated directory, so use synthetic media.
 

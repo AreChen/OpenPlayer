@@ -4,11 +4,11 @@
 
 OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，用户启用相应功能时才加载 AI 模型、计算运行库或独立服务。2.x 继续使用 Rust、GPUI Fast 和 libmpv，保持原生界面。libmpv 是唯一播放内核。
 
-**下一版为 OpenPlayer 2.1.0 和 Rust SDK 2.1.0。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
+**[OpenPlayer 2.1.0](../releases/v2.1.0.md) 和 Rust SDK 2.1.0 已发布。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
 
 ## 从哪里出发
 
-[2.0.5](../releases/v2.0.5.md) 是本轮基线。[工作区](../../Cargo.toml) 包含桌面程序和独立版本的 [SDK 2.0.0](../../crates/openplayer-plugin-sdk/Cargo.toml)。现有插件用清单声明动作，可选的 Wasm 程序收到播放快照后选择一个动作。五个官方包中只有字幕排版带 Wasm。截图、录制、NR 和 XeMFG 的处理逻辑仍由播放器提供。
+[2.0.5](../releases/v2.0.5.md) 是[本次性能比较](../../tools/benchmarks/windows-2.1.0.md)的基线。当前[工作区](../../Cargo.toml)包含独立版本的 [SDK 2.1.0](../../crates/openplayer-plugin-sdk/Cargo.toml)。七个官方插件中，字幕排版、片段导出和 IPTV 使用 Wasm。播放器仍负责截图、录制、编码和 GPU 效果处理。
 
 下表和后文描述开发计划。查找当前可用接口时，以 [SDK 定义](../../crates/openplayer-plugin-sdk/src/manifest.rs) 和 [宿主实现](../../apps/desktop/native/src/plugins.rs) 为准。
 

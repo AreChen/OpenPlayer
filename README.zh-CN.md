@@ -17,15 +17,21 @@
 
 两张截图均来自 Windows 正式版的英文界面。封面和演示影片素材为本项目生成。[图像来源](docs/assets/readme/credits.md)
 
-## 下载 OpenPlayer 2.0.5
+## 插件
+
+在**设置 → 插件**中打开片段导出，为本地视频标记起止点并保存为 MP4 或 MKV。IPTV 侧栏可以加载 M3U 地址，搜索频道，按分组浏览。再次选择同一频道即可切换播放源。两个工具都能通过**设置 → 播放栏**添加快捷按钮。
+
+想开发自己的工具，可以从 [Rust SDK 2.1](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
+
+## 下载 OpenPlayer 2.1.0
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_x64.dmg) |
-| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_amd64.AppImage) |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_amd64.AppImage) |
 
-在**设置 → 关于**中可以检查当前主版本的稳定更新、下载匹配的安装包并校验 SHA-256。发布页也提供了每个安装包的校验文件。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.5)
+在**设置 → 关于**中可以检查当前主版本的稳定更新、下载匹配的安装包并校验 SHA-256。发布页也提供了每个安装包的校验文件。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.1.0)
 
 ## 从源码运行
 
