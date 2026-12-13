@@ -10,6 +10,7 @@ authors.workspace = true
 name = "openplayer_desktop_lib"
 
 [dependencies]
+openplayer-renderer = { path = "../../../crates/openplayer-renderer" }
 openplayer-backend-mpv = { path = "../../../crates/openplayer-backend-mpv" }
 openplayer-core = { path = "../../../crates/openplayer-core" }
 openplayer-media = { path = "../../../crates/openplayer-media" }
@@ -46,13 +47,13 @@ objc2 = "0.6"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+openplayer-video-effects = { path = "../../../crates/openplayer-video-effects" }
 gpui = { package = "gpui-fast", version = "=0.1.19", default-features = false, features = ["windows-manifest-provided-by-host"] }
 rusty-leveldb = { version = "4.0.2", default-features = false }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
-  "Win32_Graphics_Direct3D12",
   "Win32_Graphics_DirectComposition",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",

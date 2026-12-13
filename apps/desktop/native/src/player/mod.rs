@@ -15,7 +15,6 @@ mod media_info;
 mod motion;
 mod panels;
 mod player_view;
-mod render_context;
 mod settings;
 mod subtitle_style;
 mod theme;

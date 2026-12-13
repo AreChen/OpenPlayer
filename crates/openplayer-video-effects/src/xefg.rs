@@ -8,7 +8,7 @@ use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
-        Foundation::{HWND, LUID},
+        Foundation::HWND,
         Graphics::{
             Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D},
             Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource},
@@ -32,6 +32,7 @@ use super::{
 mod abi;
 #[path = "xefg/gpu.rs"]
 mod gpu;
+mod timing;
 
 use abi::{Engine, Marker, ResourceKind, trace, trace_frame};
 use gpu::{COLOR_FORMAT, FrameTextures, Gpu};
@@ -43,23 +44,25 @@ const STALL_LIMIT: Duration = Duration::from_secs(1);
 // DXGI counts native presents, including the vendor's generated frames.
 // At 6x, waiting for four of six presents before starting NR serializes
 // two GPU queues. Overlap NR with the tail of at most one previous batch.
-fn presentation_budget(combined: bool, multiplier: u32) -> u32 {
-    if combined && multiplier == 6 {
-        4
-    } else {
-        MAX_PENDING_PRESENTS
+fn presentation_budget(combined: bool, multiplier: u32, settling: bool) -> u32 {
+    match (combined, multiplier) {
+        (true, 6) => 4,
+        // Avoid starting a fresh 2x batch before the provider has issued
+        // either frame of the preceding pair after a cadence change.
+        (true, 2) if settling => 1,
+        _ => MAX_PENDING_PRESENTS,
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct PresentStatus {
-    pub(super) frames_presented: u32,
-    pub(super) frame_generation_result: i32,
-    pub(super) generation_enabled: bool,
+pub struct PresentStatus {
+    pub frames_presented: u32,
+    pub frame_generation_result: i32,
+    pub generation_enabled: bool,
 }
 
 #[derive(Debug)]
-pub(super) struct NeuralRenderingFailed;
+pub struct NeuralRenderingFailed;
 
 impl fmt::Display for NeuralRenderingFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,7 +73,7 @@ impl fmt::Display for NeuralRenderingFailed {
 impl std::error::Error for NeuralRenderingFailed {}
 
 #[derive(Debug)]
-pub(super) struct EnhancementQueueStalled;
+pub struct EnhancementQueueStalled;
 
 impl fmt::Display for EnhancementQueueStalled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -80,7 +83,7 @@ impl fmt::Display for EnhancementQueueStalled {
 
 impl std::error::Error for EnhancementQueueStalled {}
 
-pub(super) struct XeFgSurface {
+pub struct XeFgSurface {
     session: Option<Session>,
 }
 
@@ -98,6 +101,7 @@ struct Session {
     viewport: [u32; 2],
     frame_id: u32,
     reset_history: bool,
+    settling: u8,
 }
 
 struct PresentationBacklog {
@@ -144,18 +148,23 @@ impl PresentationBacklog {
 }
 
 impl XeFgSurface {
-    pub(super) fn new(
+    pub fn new(
         hwnd: HWND,
         device: &ID3D11Device,
         immediate: &ID3D11DeviceContext,
         config: &EnhancementConfig,
         [width, height]: [u32; 2],
-        adapters: [Option<LUID>; 2],
     ) -> Result<Self> {
         ensure!(
             width != 0 && height != 0,
             "empty enhanced video output size"
         );
+        let adapters = super::adapters::resolve_effect_adapters(
+            device,
+            config.gpus,
+            config.frame_generation.is_some(),
+            config.neural_rendering.is_some(),
+        )?;
         let viewport = [width, height];
         let generation = config.frame_generation();
         let neural_rendering = config.neural_rendering();
@@ -248,6 +257,7 @@ impl XeFgSurface {
                 viewport,
                 frame_id: 1,
                 reset_history: true,
+                settling: 3,
             }),
         };
         let session = surface.session.as_mut().unwrap();
@@ -261,15 +271,15 @@ impl XeFgSurface {
         Ok(surface)
     }
 
-    pub(super) fn composition_chain(&self) -> &IDXGISwapChain1 {
+    pub fn composition_chain(&self) -> &IDXGISwapChain1 {
         &self.session.as_ref().unwrap().composition_chain
     }
 
-    pub(super) fn input_texture(&self) -> &ID3D11Texture2D {
+    pub fn input_texture(&self) -> &ID3D11Texture2D {
         &self.session.as_ref().unwrap().textures.input
     }
 
-    pub(super) fn set_nr_controls(&mut self, controls: NeuralRenderingParameters) -> bool {
+    pub fn set_nr_controls(&mut self, controls: NeuralRenderingParameters) -> bool {
         let session = self.session.as_mut().unwrap();
         let Some(nr) = &mut session.nr else {
             return false;
@@ -283,7 +293,7 @@ impl XeFgSurface {
     }
 
     /// Returns false while submitted work still uses the old multiplier.
-    pub(super) fn set_multiplier(&mut self, factor: FrameGenerationFactor) -> Result<bool> {
+    pub fn set_multiplier(&mut self, factor: FrameGenerationFactor) -> Result<bool> {
         let session = self.session.as_mut().unwrap();
         if session.engine.as_ref().and_then(Engine::multiplier) == Some(factor) {
             return Ok(true);
@@ -297,7 +307,7 @@ impl XeFgSurface {
         Ok(true)
     }
 
-    pub(super) fn prepare(&mut self) -> Result<bool> {
+    pub fn prepare(&mut self) -> Result<bool> {
         let session = self.session.as_mut().unwrap();
         let frame = session.frame_id;
         let source_available = trace_frame(frame, "poll source completion", || {
@@ -313,7 +323,12 @@ impl XeFgSurface {
             .as_ref()
             .and_then(Engine::multiplier)
             .map_or(1, |factor| factor.multiplier());
-        if !session.presentation_ready(presentation_budget(session.nr.is_some(), multiplier))? {
+        let budget = if session.reset_history {
+            0
+        } else {
+            presentation_budget(session.nr.is_some(), multiplier, session.settling > 0)
+        };
+        if !session.presentation_ready(budget)? {
             return Ok(false);
         }
         if let Some(engine) = &session.engine {
@@ -327,7 +342,7 @@ impl XeFgSurface {
         Ok(true)
     }
 
-    pub(super) fn timeline_discontinuity_ready(&mut self) -> Result<bool> {
+    pub fn timeline_discontinuity_ready(&mut self) -> Result<bool> {
         let session = self.session.as_mut().unwrap();
         if !trace_frame(session.frame_id, "check timeline drain", || {
             session.drained_presentation()
@@ -346,7 +361,21 @@ impl XeFgSurface {
         Ok(true)
     }
 
-    pub(super) fn present(
+    /// Signal the shared texture while still on the D3D11 render thread.
+    /// The next present consumes this fence without touching that context.
+    pub fn stage_input(&mut self, reset: bool, process: bool) -> Result<()> {
+        let session = self.session.as_mut().unwrap();
+        if process || reset || session.nr_output.is_none() {
+            trace_frame(
+                session.frame_id,
+                "signal and flush the D3D11 source",
+                || session.gpu.stage_source(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn present(
         &mut self,
         frame_ms: f32,
         reset_history: bool,
@@ -461,11 +490,16 @@ impl XeFgSurface {
         }
         session.frame_id = frame_id.checked_add(1).unwrap_or(1);
         session.reset_history = !generate || session.frame_id == 1;
+        session.settling = if reset_history || session.reset_history {
+            3
+        } else {
+            session.settling.saturating_sub(1)
+        };
         Ok(status)
     }
 
     /// Returns false while a size change is waiting for existing native presents.
-    pub(super) fn resize(
+    pub fn resize(
         &mut self,
         viewport: [u32; 2],
         resolution: FrameGenerationResolution,
@@ -562,7 +596,7 @@ fn present_count(chain: &IDXGISwapChain1) -> Result<u32> {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(in crate::player) enum FrameGenerationResolution {
+pub enum FrameGenerationResolution {
     #[default]
     Original,
     P1080,
@@ -611,16 +645,10 @@ fn scale_for_viewport(
 
 impl Drop for XeFgSurface {
     fn drop(&mut self) {
-        let Some(mut session) = self.session.take() else {
-            return;
-        };
-        if let Err(error) = session.gpu.wait_idle(40) {
-            if session.gpu.device_removed() {
-                eprintln!("drain XeFG GPU queue after device removal: {error:#}");
-            } else {
-                eprintln!("retire XeFG GPU queue in the background: {error:#}");
-                retire(session);
-            }
+        // Queue drains, feature destruction and vendor unloading can all
+        // block. The worker owns all COM references and DLL leases until idle.
+        if let Some(session) = self.session.take() {
+            retire(session);
         }
     }
 }
@@ -699,13 +727,36 @@ mod tests {
     }
 
     #[test]
+    fn guard_only_the_first_interpolated_pairs_after_reset() {
+        assert_eq!(presentation_budget(true, 2, true), 1);
+        assert_eq!(presentation_budget(true, 2, false), 2);
+        assert_eq!(presentation_budget(false, 2, true), 2);
+    }
+
+    #[test]
     fn combined_six_x_overlaps_only_after_two_native_presents_and_still_drains() {
         let mut backlog = PresentationBacklog::new(0);
         backlog.submitted(6);
-        assert!(!backlog.observe(1, presentation_budget(true, 6)).unwrap());
-        assert!(backlog.observe(2, presentation_budget(true, 6)).unwrap());
-        assert!(!backlog.observe(2, presentation_budget(false, 6)).unwrap());
-        assert!(!backlog.observe(2, presentation_budget(true, 4)).unwrap());
+        assert!(
+            !backlog
+                .observe(1, presentation_budget(true, 6, false))
+                .unwrap()
+        );
+        assert!(
+            backlog
+                .observe(2, presentation_budget(true, 6, false))
+                .unwrap()
+        );
+        assert!(
+            !backlog
+                .observe(2, presentation_budget(false, 6, false))
+                .unwrap()
+        );
+        assert!(
+            !backlog
+                .observe(2, presentation_budget(true, 4, false))
+                .unwrap()
+        );
         assert!(!backlog.observe(5, 0).unwrap());
         assert!(backlog.observe(6, 0).unwrap());
     }

@@ -1,0 +1,79 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Media,
+    [string]$Runtimes = "$env:APPDATA\dev.openplayer.app\storage\video-runtimes",
+    [string]$Cases = 'nr15fg2,nr15fg4,nr30fg2,nr10fg2,nr15fg6',
+    [ValidateRange(320,3840)][int]$Width = 1280,
+    [int]$NeuralGpu = -1,
+    [int]$GenerationGpu = -1,
+    [switch]$Trace
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
+$root = (Resolve-Path "$PSScriptRoot/../..").Path
+$mediaPath = (Resolve-Path -LiteralPath $Media).Path
+$runtimePath = (Resolve-Path -LiteralPath $Runtimes).Path
+$mpv = (Resolve-Path "$root/vendor/native/mpv/windows-x64").Path
+$lab = (New-Item -ItemType Directory -Path "$root/target/xe-stack-bench" -Force).FullName
+$run = (New-Item -ItemType Directory -Path "$lab/$([guid]::NewGuid().ToString('N'))").FullName
+Write-Host "Isolated benchmark in $run"
+$profile = "$run/roaming/dev.openplayer.gpui-smoke-cadence/storage/video-runtimes"
+foreach ($lib in 'xefg/libxess_fg.dll', 'xefg/libxell.dll', 'dlssnr/nvngx_dlssnr.dll') {
+    New-Item -ItemType Directory -Force -Path (Split-Path "$profile/$lib") | Out-Null
+    Copy-Item -LiteralPath "$runtimePath/$lib" -Destination "$profile/$lib"
+}
+New-Item -ItemType Directory -Path "$run/local" | Out-Null
+
+$previous = @{}
+Push-Location $root
+try {
+    foreach ($key in 'RUSTFLAGS','OPENPLAYER_MPV_DIR','PATH') {
+        $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+    }
+    $env:OPENPLAYER_MPV_DIR = $mpv
+    $env:PATH = "$mpv;$env:PATH"
+    $env:RUSTFLAGS = '-Ctarget-feature=+crt-static'
+    $output = cargo test --locked --release -p openplayer-desktop --lib --no-run --message-format=json
+    if ($LASTEXITCODE) { throw "Build failed. $output" }
+    $binary = $output | ForEach-Object { ($_ | ConvertFrom-Json).executable } |
+        Where-Object { $_ } | Select-Object -Last 1
+    $app = "$run/probe.exe"
+    Copy-Item -LiteralPath $binary -Destination $app
+    $start = [Diagnostics.ProcessStartInfo]::new($app)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardError = $true
+    $start.Arguments = '--exact player::player_view::cadence_probe::probe_xemfg_cadence --ignored --test-threads=1 --nocapture'
+    $start.Environment['APPDATA'] = "$run/roaming"
+    $start.Environment['LOCALAPPDATA'] = "$run/local"
+    $start.Environment['OPENPLAYER_WINDOWS_SMOKE_PROFILE'] = 'cadence'
+    $start.Environment['OPENPLAYER_BENCH_MEDIA'] = $mediaPath
+    $start.Environment['OPENPLAYER_BENCH_CASE'] = $Cases
+    $start.Environment['OPENPLAYER_BENCH_WIDTH'] = "$Width"
+    $start.Environment['OPENPLAYER_XEMFG_TRACE'] = [int]$Trace.IsPresent
+    foreach ($key in 'OPENPLAYER_BENCH_NR_GPU','OPENPLAYER_BENCH_FG_GPU','OPENPLAYER_BENCH_ADAPTER') {
+        $null = $start.Environment.Remove($key)
+    }
+    if ($NeuralGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_NR_GPU'] = "$NeuralGpu" }
+    if ($GenerationGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_FG_GPU'] = "$GenerationGpu" }
+    $proc = [Diagnostics.Process]::Start($start)
+    try {
+        $log = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(180000)) {
+            $proc.Kill()
+            $proc.WaitForExit()
+            throw 'Probe timed out.'
+        }
+    } finally {
+        $log.Result | Set-Content -LiteralPath "$run/effects.log"
+        $log.Result -split "\r?\n" | Where-Object { $_ -match '^(CADENCE|GPU |Error:|FrameGeneration:|NeuralRendering:|DLSS NR: creating)' }
+    }
+    if ($proc.ExitCode -ne 0 -or $log.Result -notmatch 'CADENCE end ' -or $log.Result -match 'queue stalled') {
+        throw "Check $run/effects.log"
+    }
+} finally {
+    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }
+    Pop-Location
+}

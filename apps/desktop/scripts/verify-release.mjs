@@ -38,9 +38,19 @@ const cargoLock = await readText("Cargo.lock");
 const macosDmgScript = await readText("apps/desktop/scripts/build-macos-dmg.sh");
 const semverPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
+const members = workspaceToml.match(/^members\s*=\s*\[([^\]]+)\]/m)?.[1];
+if (!members) fail("missing Cargo workspace members");
+const inherited = [];
+for (const [, directory] of members.matchAll(/"([^"]+)"/g)) {
+  const manifest = await readText(`${directory}/Cargo.toml`);
+  if (/^version\.workspace\s*=\s*true\s*$/m.test(manifest)) {
+    inherited.push(matchVersion(manifest, /^name\s*=\s*"([^"]+)"/m, directory));
+  }
+}
+if (!inherited.includes("openplayer-desktop")) fail("desktop must inherit the workspace version");
 const versions = new Map([
   ["Cargo workspace", matchVersion(workspaceToml, /\[workspace\.package\][\s\S]*?^version = "([^"]+)"$/m, "Cargo workspace")],
-  ...["openplayer-desktop", "openplayer-core", "openplayer-media", "openplayer-backend-mpv"]
+  ...inherited
     .map((name) => [`Cargo.lock ${name}`, cargoLockPackageVersion(cargoLock, name)]),
 ]);
 

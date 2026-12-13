@@ -1,3 +1,5 @@
+#[cfg(all(test, windows))]
+mod cadence_probe;
 mod decode;
 mod input;
 mod media_properties;

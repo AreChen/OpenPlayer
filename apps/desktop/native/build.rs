@@ -50,7 +50,9 @@ END
 "#
     );
     fs::write(&output, resource).expect("failed to write OpenPlayer Windows resources");
-    embed_resource::compile_for(output, ["openplayer-desktop"], embed_resource::NONE)
+    // GPUI links Common Controls v6 even in the lib test harness. Its
+    // activation context must be present before Windows resolves imports.
+    embed_resource::compile_for_everything(output, embed_resource::NONE)
         .manifest_required()
         .expect("failed to embed OpenPlayer Windows resources");
 }

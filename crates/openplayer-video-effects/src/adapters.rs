@@ -19,24 +19,24 @@ use super::frame_generation::VideoEffect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
-pub(in crate::player) struct ComputeGpuId(pub(in crate::player) [u8; 16]);
+pub struct ComputeGpuId(pub [u8; 16]);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
-pub(in crate::player) struct ComputeGpuPreferences {
+pub struct ComputeGpuPreferences {
     pub frame_generation: Option<ComputeGpuId>,
     pub neural_rendering: Option<ComputeGpuId>,
 }
 
 impl ComputeGpuPreferences {
-    pub(in crate::player) fn selected(self, effect: VideoEffect) -> Option<ComputeGpuId> {
+    pub fn selected(self, effect: VideoEffect) -> Option<ComputeGpuId> {
         match effect {
             VideoEffect::FrameGeneration => self.frame_generation,
             VideoEffect::NeuralRendering => self.neural_rendering,
         }
     }
 
-    pub(in crate::player) fn set(&mut self, effect: VideoEffect, id: Option<ComputeGpuId>) {
+    pub fn set(&mut self, effect: VideoEffect, id: Option<ComputeGpuId>) {
         match effect {
             VideoEffect::FrameGeneration => self.frame_generation = id,
             VideoEffect::NeuralRendering => self.neural_rendering = id,
@@ -44,7 +44,7 @@ impl ComputeGpuPreferences {
     }
 }
 
-pub(in crate::player) struct ComputeAdapter {
+pub struct ComputeAdapter {
     pub id: ComputeGpuId,
     pub name: String,
     pub pci: String,
@@ -101,7 +101,7 @@ fn check_cuda(code: i32, operation: &str) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::player) fn compute_adapters() -> Result<Vec<ComputeAdapter>> {
+pub fn compute_adapters() -> Result<Vec<ComputeAdapter>> {
     let driver = CudaDriver::open()?;
     let init = cuda_symbol!(driver, c"cuInit", unsafe extern "system" fn(u32) -> i32);
     let count = cuda_symbol!(

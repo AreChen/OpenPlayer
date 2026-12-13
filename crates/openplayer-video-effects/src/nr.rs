@@ -19,18 +19,16 @@ use windows::Win32::Graphics::{
     Dxgi::{Common::DXGI_FORMAT_R8G8B8A8_UNORM, CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4},
 };
 
-pub(in crate::player) use abi::{NeuralRuntimeBusy, VerifiedNrRuntime};
+pub use abi::{NeuralRuntimeBusy, VerifiedNrRuntime};
 use abi::{Ngx, Parameters, scaling_ratio};
 use gpu::{GuideUpload, SetupCommands, Textures};
-pub(in crate::player) use settings::{
-    NR_FRAME_LIMITS, NeuralRenderingParameters, NeuralRenderingStyle,
-};
+pub use settings::{NR_FRAME_LIMITS, NeuralRenderingParameters, NeuralRenderingStyle};
 
 const INITIALIZATION_WAIT_MS: u32 = 300;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
-pub(in crate::player) enum NrPreset {
+pub enum NrPreset {
     #[default]
     Standard = 1,
     Small = 2,
@@ -45,7 +43,7 @@ struct Frame {
     reset_pending: bool,
 }
 
-pub(in crate::player) struct NrProcessor(Option<Session>);
+pub struct NrProcessor(Option<Session>);
 
 struct Initialization {
     commands: SetupCommands,
@@ -68,7 +66,7 @@ struct Session {
 unsafe impl Send for Session {}
 
 impl NrProcessor {
-    pub(in crate::player) fn new(
+    pub fn new(
         runtime: Arc<VerifiedNrRuntime>,
         device: &ID3D12Device,
         queue: &ID3D12CommandQueue,
@@ -100,15 +98,12 @@ impl NrProcessor {
     }
 
     /// Recreate the feature after the presenter drains GPU work that uses the old dimensions.
-    pub(in crate::player) fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         validate_size(width, height)?;
         self.0.as_mut().unwrap().resize(width, height)
     }
 
-    pub(in crate::player) fn set_parameters(
-        &mut self,
-        parameters: NeuralRenderingParameters,
-    ) -> bool {
+    pub fn set_parameters(&mut self, parameters: NeuralRenderingParameters) -> bool {
         let session = self.0.as_mut().unwrap();
         let parameters = parameters.bounded();
         let previous = std::mem::replace(&mut session.parameters, parameters);
@@ -116,7 +111,7 @@ impl NrProcessor {
     }
 
     /// Record NR on the presentation queue's open direct list. Both resources are RGBA8 COMMON.
-    pub(in crate::player) fn process(
+    pub fn process(
         &mut self,
         list: &ID3D12GraphicsCommandList,
         input: &ID3D12Resource,

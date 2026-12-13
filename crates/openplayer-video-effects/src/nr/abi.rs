@@ -44,7 +44,7 @@ static NGX_SESSION: AtomicBool = AtomicBool::new(false);
 struct Session;
 
 #[derive(Debug)]
-pub(in crate::player) struct NeuralRuntimeBusy;
+pub struct NeuralRuntimeBusy;
 
 impl fmt::Display for NeuralRuntimeBusy {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -75,14 +75,14 @@ enum RuntimeKind {
     Rtx30,
 }
 
-pub(in crate::player) struct VerifiedNrRuntime {
+pub struct VerifiedNrRuntime {
     file: PathBuf,
     _lease: File,
     kind: RuntimeKind,
 }
 
 impl VerifiedNrRuntime {
-    pub(in crate::player) fn open(directory: &Path) -> Result<Self> {
+    pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory
             .canonicalize()
             .context("Open the DLSS NR runtime folder")?;

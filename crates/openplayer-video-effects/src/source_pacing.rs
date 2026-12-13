@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-pub(super) struct SourcePacing {
+pub struct SourcePacing {
     next_due: Option<Instant>,
     last_source: Option<Instant>,
     pressure: bool,
@@ -9,13 +9,13 @@ pub(super) struct SourcePacing {
 }
 
 impl SourcePacing {
-    pub(super) fn due(&self, now: Instant) -> bool {
+    pub fn due(&self, now: Instant) -> bool {
         // Allow sub-millisecond scheduling jitter without losing a whole input frame.
         self.next_due
             .is_none_or(|due| now + Duration::from_millis(1) >= due)
     }
 
-    pub(super) fn presented(&mut self, now: Instant, limit: Option<Duration>) {
+    pub fn presented(&mut self, now: Instant, limit: Option<Duration>) {
         // A retry on the next compositor tick must not shift the NR sampling grid.
         let admitted = self.deferred.take().unwrap_or(now);
         self.next_due = limit.map(|interval| {
@@ -28,16 +28,16 @@ impl SourcePacing {
         self.pressure = false;
     }
 
-    pub(super) fn blocked(&mut self) {
+    pub fn blocked(&mut self) {
         self.pressure = true;
     }
 
-    pub(super) fn retrying(&self) -> bool {
+    pub fn retrying(&self) -> bool {
         self.deferred.is_some()
     }
 
     /// Keep at most one pending mpv update, for a single compositor retry.
-    pub(super) fn defer_once(&mut self, now: Instant, eligible: bool) -> bool {
+    pub fn defer_once(&mut self, now: Instant, eligible: bool) -> bool {
         if self.deferred.take().is_some() || !eligible {
             return false;
         }
@@ -45,7 +45,7 @@ impl SourcePacing {
         true
     }
 
-    pub(super) fn missed_deadline(&self, now: Instant, frame_interval: Duration) -> bool {
+    pub fn missed_deadline(&self, now: Instant, frame_interval: Duration) -> bool {
         self.pressure
             && self.last_source.is_some_and(|last| {
                 now.saturating_duration_since(last) > frame_interval.saturating_mul(2)

@@ -1,184 +1,18 @@
-use std::{
-    fs::{File, OpenOptions},
-    io::Read,
-    os::windows::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, Instant},
-};
-
+use super::{VideoRenderer, device_bounds};
 use anyhow::{Context, Result, ensure};
 use gpui::{Bounds, DevicePixels, Window};
-use libmpv2_sys as sys;
 use openplayer_plugin_sdk::FrameGenerationFactor;
-use sha2::{Digest, Sha256};
+use openplayer_video_effects::{
+    EnhancementConfig, FrameGenerationResolution, NeuralRenderingParameters, SourcePacing,
+    XeFgSurface,
+};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
-use windows_sys::Win32::{
-    Graphics::Gdi::{
-        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
-        MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
-    },
-    Storage::FileSystem::FILE_SHARE_READ,
+use windows_sys::Win32::Graphics::Gdi::{
+    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
+    MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
 };
-
-use super::{
-    VideoRenderer,
-    adapters::{ComputeGpuPreferences, ComputeGpuUnavailable, resolve_effect_adapters},
-    device_bounds, mpv_result,
-    nr::{NeuralRenderingParameters, VerifiedNrRuntime},
-    render_param,
-    source_pacing::SourcePacing,
-    xefg::{FrameGenerationResolution, XeFgSurface},
-};
-
-const CUDA_RUNTIME: [(&str, u64, &str); 2] = [
-    (
-        "libxess_fg.dll",
-        6_684_160,
-        "2ae29529f926036708e5908dc5a902f4db05578ae860c4958e39600659a8e415",
-    ),
-    (
-        "libxell.dll",
-        415_368,
-        "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
-    ),
-];
-
-pub(in crate::player) struct VerifiedXeFg {
-    pub(super) directory: PathBuf,
-    // Retain a read-only lease on both verified files through DLL load and playback.
-    _libraries: [File; 2],
-}
-
-impl VerifiedXeFg {
-    pub(in crate::player) fn open(directory: &Path) -> Result<Self> {
-        let directory = directory
-            .canonicalize()
-            .context("CUDA XeMFG runtime folder is missing")?;
-        let [fg, latency] = CUDA_RUNTIME;
-        let libraries = [
-            verify_library(&directory, fg)?,
-            verify_library(&directory, latency)?,
-        ];
-        Ok(Self {
-            directory,
-            _libraries: libraries,
-        })
-    }
-}
-
-pub(super) fn verify_library(
-    directory: &Path,
-    (name, bytes, sha256): (&str, u64, &str),
-) -> Result<File> {
-    let path = directory.join(name);
-    ensure!(
-        path.canonicalize().as_deref().ok() == Some(path.as_path()),
-        "{name} is missing or is a link"
-    );
-    let mut file = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(&path)
-        .with_context(|| format!("Open {name}"))?;
-    ensure!(
-        file.metadata()?.len() == bytes,
-        "{name} has an unexpected size"
-    );
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 16 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .with_context(|| format!("Read {name}"))?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-    ensure!(
-        hex::encode(digest.finalize()) == sha256,
-        "{name} does not match the supported runtime"
-    );
-    Ok(file)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::player) enum VideoEffect {
-    FrameGeneration,
-    NeuralRendering,
-}
-
-impl VideoEffect {
-    pub(in crate::player) fn runtime_folder(self) -> &'static str {
-        match self {
-            Self::FrameGeneration => "xefg",
-            Self::NeuralRendering => "dlssnr",
-        }
-    }
-
-    pub(in crate::player) fn failed(error: &anyhow::Error) -> Option<Self> {
-        error
-            .downcast_ref::<ComputeGpuUnavailable>()
-            .map(|error| error.0)
-            .or_else(|| {
-                error
-                    .is::<super::xefg::NeuralRenderingFailed>()
-                    .then_some(Self::NeuralRendering)
-            })
-    }
-
-    pub(in crate::player) fn queue_stalled(error: &anyhow::Error) -> bool {
-        error.is::<super::xefg::EnhancementQueueStalled>()
-    }
-}
-
-#[derive(Clone, Default)]
-pub(in crate::player) struct EnhancementConfig {
-    pub frame_generation: Option<(Arc<VerifiedXeFg>, FrameGenerationFactor)>,
-    pub frame_generation_resolution: FrameGenerationResolution,
-    pub neural_rendering: Option<Arc<VerifiedNrRuntime>>,
-    pub gpus: ComputeGpuPreferences,
-}
-
-impl EnhancementConfig {
-    pub(super) fn frame_generation(&self) -> Option<(&VerifiedXeFg, FrameGenerationFactor)> {
-        self.frame_generation
-            .as_ref()
-            .map(|(runtime, factor)| (runtime.as_ref(), *factor))
-    }
-
-    pub(super) fn neural_rendering(&self) -> Option<&Arc<VerifiedNrRuntime>> {
-        self.neural_rendering.as_ref()
-    }
-
-    pub(in crate::player) fn contains(&self, effect: VideoEffect) -> bool {
-        match effect {
-            VideoEffect::FrameGeneration => self.frame_generation.is_some(),
-            VideoEffect::NeuralRendering => self.neural_rendering.is_some(),
-        }
-    }
-}
-
-impl EnhancementConfig {
-    pub(in crate::player) fn same_runtimes(&self, other: &Self) -> bool {
-        if self.gpus != other.gpus {
-            return false;
-        }
-        let frame_generation = match (&self.frame_generation, &other.frame_generation) {
-            (Some((left, _)), Some((right, _))) => Arc::ptr_eq(left, right),
-            (None, None) => true,
-            _ => false,
-        };
-        frame_generation
-            && match (&self.neural_rendering, &other.neural_rendering) {
-                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-}
 
 pub(in crate::player) struct EnhancementPlayback {
     pub advancing: bool,
@@ -241,6 +75,8 @@ pub(in crate::player) struct EnhancementSession {
     last_drawn_multiplier: Option<FrameGenerationFactor>,
     last_rendered_controls: Option<NeuralRenderingParameters>,
     monitor_refresh: Option<(Instant, Option<u32>)>,
+    warmed: bool,
+    show_after_present: bool,
     source_frames: u64,
     additional_frames: u64,
 }
@@ -255,19 +91,12 @@ pub(in crate::player) struct EnhancementInitialization {
 impl EnhancementInitialization {
     pub(in crate::player) fn build(&self, config: EnhancementConfig) -> Result<EnhancementSession> {
         let size = self.bounds.size;
-        let adapters = resolve_effect_adapters(
-            &self.device,
-            config.gpus,
-            config.frame_generation.is_some(),
-            config.neural_rendering.is_some(),
-        )?;
         let surface = XeFgSurface::new(
             HWND(self.hwnd as *mut _),
             &self.device,
             &self.immediate,
             &config,
             [size.width.0 as u32, size.height.0 as u32],
-            adapters,
         )
         .context("initialize enhanced video presentation")?;
         Ok(EnhancementSession {
@@ -282,6 +111,8 @@ impl EnhancementInitialization {
             last_drawn_multiplier: None,
             last_rendered_controls: None,
             monitor_refresh: None,
+            warmed: false,
+            show_after_present: false,
             source_frames: 0,
             additional_frames: 0,
         })
@@ -363,16 +194,74 @@ impl Drop for EnhancementSession {
     }
 }
 
+pub(super) struct Warmup {
+    config: EnhancementConfig,
+    started: Instant,
+    result: std::sync::mpsc::Receiver<Result<EnhancementSession>>,
+}
+
 impl VideoRenderer {
+    #[cfg(test)]
+    pub(in crate::player) fn bench_effect_counts(&self) -> Option<(bool, bool, u64, u64)> {
+        let e = self.enhancement.as_ref()?;
+        Some((
+            e.config.neural_rendering.is_some(),
+            e.config.frame_generation.is_some(),
+            e.source_frames,
+            e.additional_frames,
+        ))
+    }
+
+    // The first CUDA tag can stall for hundreds of milliseconds.
+    // Give the worker exclusive ownership of the real session and source
+    // fence. No D3D11 immediate-context or GPUI calls are made there.
+    fn warm_first_pair(&mut self, window: &mut Window, frame_ms: f32) -> Result<()> {
+        let normal = self.surface.as_ref().context("Missing video surface")?;
+        normal.show(window, &normal.swap_chain)?;
+        self.redraw = true;
+        let mut session = self.enhancement.take().context("Missing GPU session")?;
+        let config = session.config.clone();
+        let (sender, result) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("xefg-first-pair".into())
+            .spawn(move || {
+                let work = (|| {
+                    let status = session.surface.present(frame_ms, true, true, true)?;
+                    ensure!(
+                        status.frame_generation_result >= 0,
+                        "XeMFG warmup failed ({})",
+                        status.frame_generation_result
+                    );
+                    session.warmed = true;
+                    session.timeline_interrupted = true;
+                    session.show_after_present = true;
+                    Ok(session)
+                })();
+                let _ = sender.send(work);
+            })
+            .context("start XeMFG warmup")?;
+        self.warming = Some(Warmup {
+            config,
+            started: Instant::now(),
+            result,
+        });
+        self.draw(window)?;
+        window.request_animation_frame();
+        Ok(())
+    }
+
     pub(in crate::player) fn uses_enhancement(&self, config: &EnhancementConfig) -> bool {
         self.enhancement
             .as_ref()
             .is_some_and(|session| session.config.same_runtimes(config))
+            || self
+                .warming
+                .as_ref()
+                .is_some_and(|job| job.config.same_runtimes(config))
     }
 
     pub(in crate::player) fn hold_enhancement_frame(&mut self) -> Result<()> {
-        let flags = unsafe { sys::mpv_render_context_update(self.render.raw.as_ptr()) };
-        if flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0 {
+        if self.render.updated() {
             self.render.skip_frame()?;
         }
         if let Some(session) = &mut self.enhancement {
@@ -418,6 +307,9 @@ impl VideoRenderer {
     }
 
     pub(in crate::player) fn stop_enhancement(&mut self, window: &Window) -> Result<()> {
+        // Dropping the receiver discards a late completion after disable,
+        // media teardown or device change. The worker retains all resources.
+        self.warming = None;
         if self.enhancement.is_none() {
             return Ok(());
         }
@@ -439,6 +331,24 @@ impl VideoRenderer {
             playback.source_fps.is_finite() && playback.source_fps > 0.,
             "Video enhancement requires a known source cadence"
         );
+        if let Some(job) = &self.warming {
+            match job.result.try_recv() {
+                Ok(result) => {
+                    self.warming = None;
+                    self.enhancement = Some(result?);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ensure!(
+                        job.started.elapsed() < Duration::from_secs(8),
+                        "XeMFG warmup timed out"
+                    );
+                    self.draw(window)?;
+                    window.request_animation_frame();
+                    return Ok(None);
+                }
+                Err(_) => anyhow::bail!("XeMFG warmup worker exited"),
+            }
+        }
         let generation = self
             .enhancement
             .as_mut()
@@ -496,7 +406,6 @@ impl VideoRenderer {
             window.request_animation_frame();
             return Ok(None);
         }
-        let raw = self.render.raw.as_ptr();
         if generation_discontinuity || nr_rate_changed || factor != generation.last_drawn_multiplier
         {
             generation.retry_frame |= generation.pacing.retrying();
@@ -508,9 +417,7 @@ impl VideoRenderer {
             window.request_animation_frame();
             return Ok(None);
         }
-        let updated = unsafe { sys::mpv_render_context_update(raw) }
-            & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME)
-            != 0;
+        let updated = self.render.updated();
         let reset = generation_discontinuity;
         let controls_pending = nr_active && generation.last_rendered_controls != Some(controls);
         if !updated
@@ -522,24 +429,8 @@ impl VideoRenderer {
             return Ok(None);
         }
 
-        let mut info = sys::mpv_render_frame_info {
-            flags: 0,
-            target_time: 0,
-        };
-        mpv_result(unsafe {
-            sys::mpv_render_context_get_info(
-                raw,
-                render_param(
-                    sys::mpv_render_param_type_MPV_RENDER_PARAM_NEXT_FRAME_INFO,
-                    &mut info,
-                ),
-            )
-        })?;
-        let present = u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_PRESENT);
-        let redraw = u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_REDRAW);
-        let repeat = u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_REPEAT);
-        let redraw_or_repeat = redraw | repeat;
-        let new_frame = info.flags & (present | redraw_or_repeat) == present;
+        let info = self.render.next_frame()?;
+        let new_frame = info.new_frame;
         let now = Instant::now();
         let frame_ms = 1000. / input_fps;
         let interval = Duration::from_secs_f32((frame_ms / 1000.).clamp(0.001, 10.));
@@ -553,7 +444,7 @@ impl VideoRenderer {
             playback.advancing && (updated || retrying) && !reset && !generation.retry_frame;
         if disposable_update
             && !retrying
-            && (info.flags & repeat != 0 || (limit.is_some() && !generation.pacing.due(now)))
+            && (info.repeat || (limit.is_some() && !generation.pacing.due(now)))
         {
             // Keep displaying the last enhanced frame. Consume the update before libmpv
             // draws RGBA or NR evaluates, and preserve audio and media timing.
@@ -589,17 +480,33 @@ impl VideoRenderer {
         let process = reset
             || retrying
             || new_frame
-            || info.flags & redraw != 0
+            || info.redraw
             || controls_changed
             || generation.retry_frame;
         self.render.draw(generation.surface.input_texture())?;
-        let status = generation.surface.present(
-            frame_ms,
-            reset || factor_changed || controls_changed || late,
-            generate,
-            process,
-        )?;
-        unsafe { sys::mpv_render_context_report_swap(raw) };
+        let reset_history = reset || factor_changed || controls_changed || late;
+        generation.surface.stage_input(reset_history, process)?;
+        if generate && !generation.warmed {
+            self.render.report_swap();
+            self.warm_first_pair(window, frame_ms)?;
+            return Ok(None);
+        }
+        let status = generation
+            .surface
+            .present(frame_ms, reset_history, generate, process)?;
+        self.render.report_swap();
+        if let Some(cadence) = &mut self.cadence {
+            cadence.submitted(generation.surface.composition_chain());
+        }
+        if generation.show_after_present {
+            // Only switch back after drawing the current timeline. The warmup
+            // pair may belong to an earlier seek, size or playback position.
+            self.surface
+                .as_ref()
+                .context("Missing video surface")?
+                .show(window, generation.surface.composition_chain())?;
+            generation.show_after_present = false;
+        }
         if generate {
             ensure!(
                 status.frame_generation_result >= 0,
@@ -699,20 +606,5 @@ mod tests {
         pacing.presented(delayed, Some(interval));
         assert!(!pacing.missed_deadline(delayed + interval, interval));
         assert!(!pacing.due(delayed + interval / 2));
-    }
-
-    #[test]
-    fn runtime_verification_rejects_an_equal_length_replacement() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let directory = temp.path().canonicalize()?;
-        let path = directory.join("sample.dll");
-        std::fs::write(&path, b"trusted")?;
-        let digest = hex::encode(Sha256::digest(b"trusted"));
-        let lease = verify_library(&directory, ("sample.dll", 7, &digest))?;
-        assert!(std::fs::write(&path, b"changed").is_err());
-        drop(lease);
-        std::fs::write(&path, b"changed")?;
-        assert!(verify_library(&directory, ("sample.dll", 7, &digest)).is_err());
-        Ok(())
     }
 }

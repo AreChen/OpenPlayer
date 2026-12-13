@@ -556,7 +556,7 @@ pub(super) fn trace_frame<T>(frame: u32, stage: &str, operation: impl FnOnce() -
     result
 }
 
-fn tracing_enabled() -> bool {
+pub(super) fn tracing_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var_os("OPENPLAYER_XEMFG_TRACE").is_some_and(|value| value == "1")

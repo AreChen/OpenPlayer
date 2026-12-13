@@ -1,56 +1,33 @@
-mod adapters;
 mod frame_generation;
-mod nr;
-mod source_pacing;
-mod xefg;
 
-use std::{cell::RefCell, ffi::c_void, rc::Rc, sync::Arc};
-
-use super::render_context::{RenderContext, mpv_result, param_end, render_param};
 use anyhow::{Context, Result, anyhow};
 use gpui::{Bounds, DevicePixels, Window, WindowCompositionSurface, point, px};
 use libmpv2::Mpv;
-use libmpv2_sys as sys;
+use openplayer_renderer::{RenderContext, create_device};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tokio::sync::mpsc::Receiver;
 use windows::{
     Win32::Graphics::{
-        Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
-        Direct3D11::{
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
-            ID3D11DeviceContext, ID3D11Texture2D,
-        },
+        Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D},
         DirectComposition::IDCompositionVisual,
         Dxgi::{
             Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
-            CreateDXGIFactory1, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
-            DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice,
+            DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+            DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice,
             IDXGIFactory2, IDXGISwapChain1,
         },
     },
     core::{IUnknown, Interface},
 };
 
-pub(super) use adapters::{ComputeAdapter, ComputeGpuId, ComputeGpuPreferences, compute_adapters};
 pub(super) use frame_generation::{
-    EnhancementConfig, EnhancementFrame, EnhancementPlayback, EnhancementSession,
-    FrameGenerationActivity, VerifiedXeFg, VideoEffect,
+    EnhancementFrame, EnhancementPlayback, EnhancementSession, FrameGenerationActivity,
 };
-pub(super) use nr::{
-    NR_FRAME_LIMITS, NeuralRenderingParameters, NeuralRenderingStyle, NeuralRuntimeBusy,
-    VerifiedNrRuntime,
+pub(super) use openplayer_video_effects::{
+    ComputeAdapter, ComputeGpuId, ComputeGpuPreferences, EnhancementConfig,
+    FrameGenerationResolution, NR_FRAME_LIMITS, NeuralRenderingParameters, NeuralRenderingStyle,
+    NeuralRuntimeBusy, VerifiedNrRuntime, VerifiedXeFg, VideoEffect, compute_adapters,
 };
-pub(super) use xefg::FrameGenerationResolution;
-
-// libmpv2-sys predates the D3D11 declarations in mpv 0.42.0's render.h and
-// render_d3d11.h. The two C parameter structs each contain one COM pointer.
-const D3D11_INIT_PARAMS: sys::mpv_render_param_type = 21;
-const D3D11_FBO: sys::mpv_render_param_type = 22;
-
-#[repr(C)]
-struct D3d11RenderParam {
-    interface: *mut c_void,
-}
 
 pub(super) struct VideoRenderer {
     // The render context must be freed before its owner Mpv is dropped.
@@ -59,7 +36,9 @@ pub(super) struct VideoRenderer {
     immediate: ID3D11DeviceContext,
     surface: Option<VideoSurface>,
     enhancement: Option<EnhancementSession>,
+    warming: Option<frame_generation::Warmup>,
     redraw: bool,
+    cadence: Option<openplayer_renderer::Cadence>,
 }
 
 struct VideoSurface {
@@ -100,7 +79,9 @@ impl VideoRenderer {
                 immediate,
                 surface: None,
                 enhancement: None,
+                warming: None,
                 redraw: false,
+                cadence: openplayer_renderer::Cadence::from_environment(),
             },
             updates,
         ))
@@ -196,16 +177,16 @@ impl VideoRenderer {
             surface.portal.platform_surface()?.set_bounds(bounds)?;
             surface.bounds = bounds;
         }
-        let flags = unsafe { sys::mpv_render_context_update(self.render.raw.as_ptr()) };
-        if std::mem::take(&mut self.redraw)
-            || resized
-            || flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
-        {
+        let updated = self.render.updated();
+        if std::mem::take(&mut self.redraw) || resized || updated {
             let texture = unsafe { surface.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };
             self.render.draw(&texture)?;
             unsafe {
                 surface.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
-                sys::mpv_render_context_report_swap(self.render.raw.as_ptr());
+            }
+            self.render.report_swap();
+            if let Some(cadence) = &mut self.cadence {
+                cadence.submitted(&surface.swap_chain);
             }
         }
         Ok(())
@@ -224,100 +205,4 @@ fn set_visual_content(handle: Box<dyn std::any::Any>, swap_chain: &IDXGISwapChai
     let visual: IDCompositionVisual = handle.cast()?;
     unsafe { visual.SetContent(swap_chain)? };
     Ok(())
-}
-
-fn create_device(adapter_index: Option<u32>) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
-    let adapter: Option<IDXGIAdapter> = adapter_index
-        .map(|index| unsafe {
-            let factory = CreateDXGIFactory1::<IDXGIFactory2>()?;
-            factory.EnumAdapters1(index)?.cast()
-        })
-        .transpose()?;
-    let driver = if adapter.is_some() {
-        D3D_DRIVER_TYPE_UNKNOWN
-    } else {
-        D3D_DRIVER_TYPE_HARDWARE
-    };
-    let mut device = None;
-    let mut immediate = None;
-    unsafe {
-        D3D11CreateDevice(
-            adapter.as_ref(),
-            driver,
-            Default::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut immediate),
-        )
-        .context("create D3D11 video device")?;
-    }
-    let device = device.context("D3D11 did not return a device")?;
-    let immediate = immediate.context("D3D11 did not return an immediate context")?;
-    let dxgi: IDXGIDevice = device.cast()?;
-    let adapter: IDXGIAdapter1 = unsafe { dxgi.GetAdapter()?.cast()? };
-    let desc = unsafe { adapter.GetDesc1()? };
-    eprintln!(
-        "D3D11 video adapter: {}",
-        String::from_utf16_lossy(&desc.Description).trim_end_matches('\0')
-    );
-    Ok((device, immediate))
-}
-
-impl RenderContext {
-    fn new(mpv: Arc<Mpv>, device: &ID3D11Device) -> Result<(Self, Receiver<()>)> {
-        let mut init = D3d11RenderParam {
-            interface: device.as_raw(),
-        };
-        let mut params = [
-            sys::mpv_render_param {
-                type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
-                data: c"d3d11".as_ptr().cast_mut().cast(),
-            },
-            render_param(D3D11_INIT_PARAMS, &mut init),
-            param_end(),
-        ];
-        Self::create(mpv, &mut params)
-    }
-
-    fn draw(&self, texture: &ID3D11Texture2D) -> Result<()> {
-        let mut target = D3d11RenderParam {
-            interface: texture.as_raw(),
-        };
-        let mut block_for_target_time = 0_i32;
-        let mut params = [
-            render_param(D3D11_FBO, &mut target),
-            render_param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                &mut block_for_target_time,
-            ),
-            param_end(),
-        ];
-        mpv_result(unsafe {
-            sys::mpv_render_context_render(self.raw.as_ptr(), params.as_mut_ptr())
-        })
-        .context("render video into the DXGI back buffer")
-    }
-
-    fn skip_frame(&self) -> Result<()> {
-        let mut enabled = 1_i32;
-        let mut block_for_target_time = 0_i32;
-        let mut params = [
-            render_param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
-                &mut enabled,
-            ),
-            render_param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                &mut block_for_target_time,
-            ),
-            param_end(),
-        ];
-        let raw = self.raw.as_ptr();
-        mpv_result(unsafe { sys::mpv_render_context_render(raw, params.as_mut_ptr()) })?;
-        unsafe { sys::mpv_render_context_report_swap(raw) };
-        Ok(())
-    }
 }

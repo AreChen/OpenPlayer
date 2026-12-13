@@ -46,3 +46,17 @@ Each directory contains `environment.json` with hardware, driver and binary iden
 | `playbackSeconds` | Position read from the isolated history after closing a media run. This verifies clock progress. Use the [presentation checks](../../docs/architecture/regression-checks.md) for visible motion, dropped frames and A/V sync. |
 
 Report each scenario separately with the number of runs, range and median. Keep raw samples local. Repeat on the same host before attributing a difference to a code change.
+
+## Windows effects
+
+Use a silent synthetic 30 fps video lasting at least 90 seconds instead of the shorter playback fixture. For the rapid seek test, use a seekable file. Keep the verified DLLs in the usual profile or supply `-Runtimes` with the parent of the `dlssnr` and `xefg` directories. Each run copies just the three runtime files and the test executable into an isolated directory under `target/xe-stack-bench`. Run on the interactive desktop with pinned libmpv restored.
+
+~~~powershell
+./tools/benchmarks/windows-effects.ps1 -Media $clip -Trace
+./tools/benchmarks/windows-effects.ps1 -Media $clip -Cases rapid
+./tools/benchmarks/windows-effects.ps1 -Media $clip -Width 1920 -NeuralGpu 1 -GenerationGpu 0 -Cases nr15fg2,nr15fg4,nr15fg6 -Trace
+~~~
+
+The harness requests a 16:9 physical viewport and checks the measured size. A larger test window may extend beyond the monitor. Adapter indices are printed with PCI addresses. Omit the indices to follow the playback adapter. Read `effects.log` in the reported directory. Source submissions and additional queued frames are counted separately over each six-second interval. There is no performance score. Failure to initialize, a frozen movie clock, a restart or loss of frame output needs investigation.
+
+`-Trace` sets `OPENPLAYER_XEMFG_TRACE=1`. D3D12 timestamps measure command-list execution for NR, presentation copies and cross-adapter transfers when those queues exist. Readback uses retired slots and adds no fence waits. GPU timings exclude vendor work outside these lists. The cadence log separates app submission intervals from DXGI present counts, where supported. Neither proves that every generated image reached the display. Verify visible motion separately using the [regression procedure](../../docs/architecture/regression-checks.md).

@@ -58,6 +58,7 @@ const SURFACE_WAIT_MS: u32 = 150;
 struct CommandSlot {
     allocator: ID3D12CommandAllocator,
     completion: u64,
+    timed: bool,
 }
 
 struct SourceSubmission {
@@ -79,6 +80,7 @@ pub(super) struct Gpu {
     source_fence11: ID3D11Fence,
     source_fence: ID3D12Fence,
     source_value: u64,
+    staged: Option<u64>,
     source: Option<SourceSubmission>,
     copy_source: Option<ID3D12Resource>,
     capture: Option<Commands>,
@@ -87,6 +89,7 @@ pub(super) struct Gpu {
 }
 
 struct Commands {
+    clock: Option<super::timing::Clock>,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     peer_fence: Option<ID3D12Fence>,
@@ -140,13 +143,14 @@ impl Gpu {
             .transpose()
             .context(NeuralRenderingFailed)?;
         trace("create the presentation command queue");
-        let presentation = Commands::new(&device, None).context("create presentation queue")?;
+        let presentation =
+            Commands::new(&device, None, "presentation").context("create presentation queue")?;
         let processing = neural_device
             .as_ref()
             .map(|neural_device| {
                 trace("create the neural rendering command queue and completion fence");
                 let peer = (neural_luid != presentation_luid).then_some(&device);
-                Commands::new(neural_device, peer)
+                Commands::new(neural_device, peer, "NR")
                     .context("create neural rendering queue and fence")
             })
             .transpose()
@@ -155,7 +159,7 @@ impl Gpu {
         let capture = (unsafe { input_device.GetAdapterLuid() } != source_luid)
             .then(|| {
                 trace("create the cross-adapter source copy queue and completion fence");
-                Commands::new(&source_device, Some(input_device))
+                Commands::new(&source_device, Some(input_device), "transfer")
                     .context("create cross-adapter video source queue and fence")
             })
             .transpose();
@@ -191,6 +195,7 @@ impl Gpu {
                 source_fence11,
                 source_fence,
                 source_value: 0,
+                staged: None,
                 source: None,
                 copy_source: None,
                 capture,
@@ -320,13 +325,11 @@ impl Gpu {
         // The neural processor can retire independently after its queue drains.
         // Keep the source resource alive for an outstanding presentation copy.
         self.copy_source = enhanced.as_ref().or(cached).cloned();
-        let ready = needs_source
-            .then(|| {
-                trace_frame(frame, "signal and flush the D3D11 source", || {
-                    self.signal_source()
-                })
-            })
-            .transpose()?;
+        let ready = self.staged.take();
+        ensure!(
+            ready.is_some() == needs_source,
+            "unexpected D3D11 input lease"
+        );
         let transferred = if let (Some(capture), Some(ready), true) =
             (&mut self.capture, ready, transmit_source)
         {
@@ -384,7 +387,10 @@ impl Gpu {
         Ok(enhanced)
     }
 
-    fn signal_source(&mut self) -> Result<u64> {
+    // The immediate context belongs to the render thread. A staged fence
+    // travels with the session if the first vendor submission runs elsewhere.
+    pub(super) fn stage_source(&mut self) -> Result<()> {
+        ensure!(self.staged.is_none(), "already staged a D3D11 frame");
         self.source_value += 1;
         unsafe {
             self.context11
@@ -392,7 +398,8 @@ impl Gpu {
                 .context("signal the D3D11 video source")?;
             self.immediate.Flush();
         }
-        Ok(self.source_value)
+        self.staged = Some(self.source_value);
+        Ok(())
     }
 
     pub(super) fn resize_barrier(&mut self) -> Result<()> {
@@ -446,7 +453,11 @@ impl Gpu {
 }
 
 impl Commands {
-    fn new(device: &ID3D12Device, peer: Option<&ID3D12Device>) -> Result<Self> {
+    fn new(
+        device: &ID3D12Device,
+        peer: Option<&ID3D12Device>,
+        label: &'static str,
+    ) -> Result<Self> {
         let queue = unsafe {
             device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
                 Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -470,6 +481,7 @@ impl Commands {
                         device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?
                     },
                     completion: 0,
+                    timed: false,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -482,7 +494,17 @@ impl Commands {
             )?
         };
         unsafe { list.Close()? };
+        let clock = super::abi::tracing_enabled()
+            .then(|| {
+                super::timing::Clock::new(device, &queue, label, COMMAND_SLOT_COUNT)
+                    .map_err(|error| {
+                        eprintln!("Video GPU timing unavailable for {label}: {error:#}")
+                    })
+                    .ok()
+            })
+            .flatten();
         Ok(Self {
+            clock,
             queue,
             fence,
             peer_fence,
@@ -514,7 +536,17 @@ impl Commands {
             slot.allocator.Reset()?;
             self.list.Reset(&slot.allocator, None)?;
         }
+        if let Some(clock) = &mut self.clock {
+            if slot.timed {
+                clock.sample(self.slot_index);
+                self.slots[self.slot_index].timed = false;
+            }
+            clock.start(&self.list, self.slot_index);
+        }
         let recorded = encode(&self.list);
+        if let Some(clock) = &self.clock {
+            clock.finish(&self.list, self.slot_index);
+        }
         let closed = unsafe { self.list.Close() };
         let recorded = recorded?;
         closed.context("close video effects command list")?;
@@ -527,6 +559,7 @@ impl Commands {
         }
         let value = self.signal()?;
         self.slots[self.slot_index].completion = value;
+        self.slots[self.slot_index].timed = self.clock.is_some();
         self.slot_index = (self.slot_index + 1) % self.slots.len();
         Ok(value)
     }

@@ -1,3 +1,18 @@
+//! Render contexts own their mpv handle and callback storage. The non-Send
+//! context stays on the render thread. Only coalesced wakeups cross threads.
+#[cfg(windows)]
+mod cadence;
+#[cfg(windows)]
+mod d3d11;
+#[cfg(windows)]
+pub use cadence::Cadence;
+#[cfg(windows)]
+pub use d3d11::{FrameInfo, create_device};
+#[cfg(unix)]
+mod software;
+#[cfg(unix)]
+pub use software::SoftwareRenderer;
+
 use anyhow::{Context, Result, anyhow};
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
@@ -8,17 +23,14 @@ use std::{
 };
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
-pub(super) struct RenderContext {
-    pub(super) raw: NonNull<sys::mpv_render_context>,
+pub struct RenderContext {
+    raw: NonNull<sys::mpv_render_context>,
     _mpv: Arc<Mpv>,
     updates: Box<Sender<()>>,
 }
 
 impl RenderContext {
-    pub(super) fn create(
-        mpv: Arc<Mpv>,
-        params: &mut [sys::mpv_render_param],
-    ) -> Result<(Self, Receiver<()>)> {
+    fn create(mpv: Arc<Mpv>, params: &mut [sys::mpv_render_param]) -> Result<(Self, Receiver<()>)> {
         let mut raw = ptr::null_mut();
         mpv_result(unsafe {
             sys::mpv_render_context_create(&mut raw, mpv.ctx.as_ptr(), params.as_mut_ptr())
@@ -40,8 +52,16 @@ impl RenderContext {
         Ok((render, receiver))
     }
 
+    pub fn updated(&self) -> bool {
+        let flags = unsafe { sys::mpv_render_context_update(self.raw.as_ptr()) };
+        flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
+    }
+    pub fn report_swap(&self) {
+        unsafe { sys::mpv_render_context_report_swap(self.raw.as_ptr()) }
+    }
+
     #[cfg(windows)]
-    pub(super) fn frame_lateness(&self, target_time: i64) -> std::time::Duration {
+    pub fn frame_lateness(&self, target_time: i64) -> std::time::Duration {
         if target_time <= 0 {
             return std::time::Duration::ZERO;
         }
@@ -70,24 +90,21 @@ unsafe extern "C" fn wake_render(userdata: *mut c_void) {
     let _ = sender.try_send(());
 }
 
-pub(super) fn render_param<T>(
-    type_: sys::mpv_render_param_type,
-    data: &mut T,
-) -> sys::mpv_render_param {
+fn render_param<T>(type_: sys::mpv_render_param_type, data: &mut T) -> sys::mpv_render_param {
     sys::mpv_render_param {
         type_,
         data: ptr::from_mut(data).cast(),
     }
 }
 
-pub(super) fn param_end() -> sys::mpv_render_param {
+fn param_end() -> sys::mpv_render_param {
     sys::mpv_render_param {
         type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_INVALID,
         data: ptr::null_mut(),
     }
 }
 
-pub(super) fn mpv_result(status: i32) -> Result<()> {
+fn mpv_result(status: i32) -> Result<()> {
     if status < 0 {
         let error = unsafe { CStr::from_ptr(sys::mpv_error_string(status)) };
         return Err(anyhow!("{}", error.to_string_lossy()));
