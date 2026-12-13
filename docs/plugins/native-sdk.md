@@ -4,6 +4,8 @@ OpenPlayer 2.0.1 introduced native plugins. This guide covers the API in the cur
 
 | Bundled plugin | Actions |
 | --- | --- |
+| [Segment Export](https://github.com/AreChen/openplayer-plugins/tree/main/native/segment-export) | Mark a local video range and export H.264 to MP4 or MKV. |
+| [IPTV](https://github.com/AreChen/openplayer-plugins/tree/main/native/iptv) | Load a direct M3U URL, search groups and channels, then click the current channel to cycle sources. |
 | Network Stream | Open the player's stream URL dialog and play a network source. |
 | Capture Tools | Save PNG, JPEG or WebP screenshots and record the current media as MKV, MP4 or TS. The camera button opens the capture panel. |
 | Subtitle Typography | Extend **Tracks & Subtitles** with font, size, scale, letter spacing, position, color, outline and shadow controls. A Rust guest also offers three quick scale presets in **Settings → Plugins**. |
@@ -21,6 +23,36 @@ The [official plugin workspace](https://github.com/AreChen/openplayer-plugins/tr
 3. In **Settings → Plugins**, open the plugins folder. Copy `your-plugin.opplugin.json` and, for a programmable plugin, its matching `your-plugin.wasm` into this folder. Choose **Rescan plugins**. Review the listed permissions and enable your plugin. The bundled plugins are enabled on first use. OpenPlayer asks you to enable an external package again after its manifest or code changes.
 
 The native host executes guest code with Wasmi. It limits memory and execution fuel. OpenPlayer validates each action against the package's permissions and handles native commands on behalf of the plugin. [Package and permission definitions](../../crates/openplayer-plugin-sdk/src/manifest.rs)
+
+## Native views in SDK 2.1
+
+Use the [view protocol](../../crates/openplayer-plugin-sdk/src/view.rs) with the SDK's `manifest` feature. Keep `apiVersion` at 2 and export both `export_plugin!(invoke)` and `export_view!(render)`. The first selects an action as before. The second takes a `ViewRequest` and returns a `ViewResponse`. The [segment manifest](https://github.com/AreChen/openplayer-plugins/blob/main/native/segment-export/manifest.json) shows how to declare a button and its minimum player version.
+
+```json
+{
+  "type": "openView",
+  "view": {
+    "minimumHostVersion": "2.1.0",
+    "placement": "sidebar",
+    "events": ["loaded", "ended"]
+  }
+}
+```
+
+Use `panel` for a centered form or `sidebar` for a list. GPUI renders labels, text inputs, buttons and rows in order. Give every input, button and row its own lowercase ID. Each click includes the latest field values. A view may render up to 128 components including eight inputs. Return the next transient state with every response. The host supplies the selected action, language and most recent permitted preference.
+
+| Permission | Available behavior |
+| --- | --- |
+| `nativeView` | Open a Wasm view. Render locally translated strings using `request.chinese`. |
+| `playbackRead` | Read loaded, paused, position and duration. Subscribe the open view to `loaded`, `play`, `pause`, `seek`, `tracksChanged` or `ended`. |
+| `network` | Request `FetchText` from an existing HTTP(S) input on click. Direct responses only, UTF-8 up to 512 KiB. |
+| `openStream` | Request `PlayStream` with an HTTP(S) URL on click. |
+| `export` and `playbackRead` | Request `Export` with start and end milliseconds and a recording format. The player validates the current local video and selects the output path. |
+| `storage` | Save up to 16 KiB on click. Preferences belong to the approved package. A private session keeps earlier data readable and skips writes. |
+
+The host checks commands after each call. Only clicks can submit a command or save data. A job returns a completion, failure or cancellation event. The panel shows progress and the cancel button. Closing the view, disabling the plugin or rescanning the registry drops subscriptions and cancels outstanding work. A new Wasm instance handles each event, with no imports, up to 24 MiB memory, 100 million fuel units and 2 MiB per JSON message. Keep state under 512 KiB and the Wasm file within 1 MiB. The original selector keeps its smaller budget. A manifest without views keeps its SDK 2.0 behavior.
+
+Run `openplayer-plugin test PROJECT` to execute Rust tests and exercise the exported functions with idle and loaded states. On Windows the [isolated playback probe](../../tools/benchmarks/windows-effects.ps1) also accepts `-Cases plugins` with a local video longer than 10 seconds. It exports a clip and loads a loopback M3U into the GPUI sidebar.
 
 ## Repository metadata and updates
 

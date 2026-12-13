@@ -16,6 +16,14 @@ const BUILTINS: &[Builtin] = &[
         include_bytes!("../assets/plugins/subtitle-typography.opplugin.json"),
         Some(include_bytes!("../assets/plugins/subtitle-typography.wasm")),
     ),
+    (
+        include_bytes!("../assets/plugins/segment-export.opplugin.json"),
+        Some(include_bytes!("../assets/plugins/segment-export.wasm")),
+    ),
+    (
+        include_bytes!("../assets/plugins/iptv.opplugin.json"),
+        Some(include_bytes!("../assets/plugins/iptv.wasm")),
+    ),
     #[cfg(all(windows, target_arch = "x86_64"))]
     (include_bytes!("../assets/plugins/xefg.opplugin.json"), None),
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -124,6 +132,115 @@ mod tests {
             );
         }
         assert!(registry.invoke(CAPTURE, "missing", context).is_err());
+    }
+
+    #[test]
+    fn native_views_dispatch_real_guests_and_support_independent_replacement() -> anyhow::Result<()>
+    {
+        use openplayer_plugin_sdk::{
+            Component, RecordingFormat, ViewCommand, ViewEvent, ViewRequest,
+        };
+        let directory = tempdir()?;
+        let registry = PluginRegistry::load(directory.path());
+        let mut request = ViewRequest {
+            action: "open".into(),
+            playback: Some(PlaybackContext {
+                loaded: true,
+                duration_ms: 30000,
+                position_ms: 2000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let clip = "dev.openplayer.segment.export";
+        let iptv = "dev.openplayer.iptv";
+        assert!(matches!(
+            registry.invoke(clip, "open", request.playback.unwrap()),
+            Ok(HostAction::OpenView { .. })
+        ));
+        let initial = registry.dispatch_view(clip, request.clone())?;
+        assert!(initial.components.iter().any(|item|matches!(item,Component::Input{id,value,..} if id=="start"&&value=="00:00:02.000")));
+        request.event = ViewEvent::Click {
+            id: "export".into(),
+        };
+        request.fields.insert("start".into(), "1.250".into());
+        request.fields.insert("end".into(), "3".into());
+        assert!(matches!(
+            registry.dispatch_view(clip, request.clone())?.command,
+            Some(ViewCommand::Export {
+                start_ms: 1250,
+                end_ms: 3000,
+                format: RecordingFormat::Mp4
+            })
+        ));
+        request.fields.clear();
+        request
+            .fields
+            .insert("url".into(), "https://example.com/list".into());
+        request.event = ViewEvent::Click { id: "load".into() };
+        let load = registry.dispatch_view(iptv, request.clone())?;
+        assert!(matches!(load.command, Some(ViewCommand::FetchText { .. })));
+        request.state = load.state;
+        request.event = ViewEvent::Completed {
+            text: (0..1000)
+                .map(|n| {
+                    format!("#EXTINF:-1 group-title=\"TV\",Channel {n}\nhttps://example.com/{n}\n")
+                })
+                .collect(),
+        };
+        let list = registry.dispatch_view(iptv, request.clone())?;
+        request.state = list.state;
+        request.fields.insert("query".into(), "Channel 997".into());
+        request.event = ViewEvent::Click {
+            id: "search".into(),
+        };
+        let result = registry.dispatch_view(iptv, request.clone())?;
+        assert_eq!(
+            result
+                .components
+                .iter()
+                .filter(|c| matches!(c, Component::Row { .. }))
+                .count(),
+            1
+        );
+        request.state = result.state;
+        request.event = ViewEvent::Click {
+            id: "station-997".into(),
+        };
+        assert!(
+            matches!(registry.dispatch_view(iptv,request)?.command,Some(ViewCommand::PlayStream{url}) if url=="https://example.com/997")
+        );
+        let path = directory.path().join("test.opplugin.json");
+        let mut manifest = registry.plugin(clip).unwrap().clone();
+        manifest.id = "test.replace".into();
+        fs::write(&path, manifest.to_json().unwrap())?;
+        let wasm = directory.path().join("test.wasm");
+        fs::write(&wasm, BUILTINS[2].1.unwrap())?;
+        assert!(Registry::check_file(&path).is_err());
+        fs::write(&wasm, BUILTINS[3].1.unwrap())?;
+        let first = Registry::load_single(&path).unwrap();
+        manifest.version = "2.1.1".into();
+        fs::write(&path, manifest.to_json().unwrap())?;
+        let updated = Registry::load_single(&path).unwrap();
+        assert_ne!(
+            first.approval_key(&manifest.id),
+            updated.approval_key(&manifest.id)
+        );
+        for version in [first, updated] {
+            version.dispatch_view(
+                &manifest.id,
+                ViewRequest {
+                    action: "open".into(),
+                    ..Default::default()
+                },
+            )?;
+        }
+        if let HostAction::OpenView { view } = &mut manifest.actions[0].command {
+            view.minimum_host_version = "2.999.0".into();
+        }
+        fs::write(&path, manifest.to_json().unwrap())?;
+        assert!(Registry::check_file(&path).is_err());
+        Ok(())
     }
 
     #[test]

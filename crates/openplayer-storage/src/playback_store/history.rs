@@ -3,7 +3,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use super::{helpers::*, *};
 
 impl PlaybackStore {
-    pub(crate) fn list(&self) -> Result<Vec<PlaybackHistoryEntry>, String> {
+    pub fn list(&self) -> Result<Vec<PlaybackHistoryEntry>, String> {
         let transaction = self
             .database
             .begin_read()
@@ -34,7 +34,7 @@ impl PlaybackStore {
         Ok(entries)
     }
 
-    pub(crate) fn remember(
+    pub fn remember(
         &mut self,
         update: PlaybackHistoryUpdate,
     ) -> Result<Vec<PlaybackHistoryEntry>, String> {
@@ -86,7 +86,7 @@ impl PlaybackStore {
         self.list()
     }
 
-    pub(crate) fn resume_position(&self, path: &str) -> Result<f64, String> {
+    pub fn resume_position(&self, path: &str) -> Result<f64, String> {
         let transaction = self
             .database
             .begin_read()
@@ -101,7 +101,7 @@ impl PlaybackStore {
         Ok(resume_position_for_entry(entry.position, entry.duration))
     }
 
-    pub(crate) fn clear(&mut self) -> Result<Vec<PlaybackHistoryEntry>, String> {
+    pub fn clear(&mut self) -> Result<Vec<PlaybackHistoryEntry>, String> {
         let transaction = self
             .database
             .begin_write()

@@ -31,17 +31,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         history.push(serde_json::from_str::<Value>(item.value())?);
     }
     let preference_path = storage.join("openplayer-settings.redb");
+    let mut retained = serde_json::Map::new();
     let favorites = if preference_path.is_file() {
         let preferences = Database::open(preference_path)?;
         let transaction = preferences.begin_read()?;
         let table = transaction.open_table(PREFERENCES)?;
+        for key in [
+            "mediaFavoriteDirectories",
+            "nativeShortcutBindings",
+            "nativePluginEnablement",
+            "incognitoMode",
+        ] {
+            retained.insert(
+                key.into(),
+                read_json(table.get(key)?.map(|v| v.value().to_owned()))?,
+            );
+        }
         read_json(table.get(FAVORITES)?.map(|value| value.value().to_owned()))?
     } else {
         Value::Null
     };
     println!(
         "{}",
-        json!({ "settings": settings, "history": history, "favorites": favorites })
+        json!({ "settings": settings, "history": history, "favorites": favorites,"retained":retained })
     );
     Ok(())
 }
@@ -76,6 +88,19 @@ fn seed(playback: &Database, storage: &Path, media: &str) -> Result<(), Box<dyn 
         let transaction = preferences.begin_write()?;
         {
             let mut table = transaction.open_table(PREFERENCES)?;
+            table.insert(
+                "mediaFavoriteDirectories",
+                serde_json::to_string(&[storage])?.as_str(),
+            )?;
+            table.insert(
+                "nativeShortcutBindings",
+                r#"{"openMedia":"Ctrl+M","fitWindowToVideo":"Ctrl+H"}"#,
+            )?;
+            table.insert(
+                "nativePluginEnablement",
+                r#"{"dev.openplayer.capture.tools":false}"#,
+            )?;
+            table.insert("incognitoMode", "false")?;
             table.insert(FAVORITES, serde_json::to_string(&[media])?.as_str())?;
         }
         transaction.commit()?;

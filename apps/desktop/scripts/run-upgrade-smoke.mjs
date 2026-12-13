@@ -239,6 +239,7 @@ try {
       result.checks.launchAfterUpgrade = await verifyRelaunch(host, target, media.video);
       const after = await host.readProfile(media.audio);
       assert.deepEqual(after.settings, before.settings, "playback settings changed during upgrade");
+      assert.deepEqual(after.retained, before.retained, "shortcuts, folders, privacy or plugins changed");
       assert.deepEqual(after.favorites, before.favorites, "favorites changed during upgrade");
       assert.deepEqual(after.history.find((entry) => basename(entry.path) === basename(media.audio)), priorAudio);
       result.checks.profile = { volume: after.settings.volume, historyRestored: true, favorites: after.favorites?.length ?? null };

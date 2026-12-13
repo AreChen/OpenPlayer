@@ -9,7 +9,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn network_stream(url: &str) -> Result<(String, String), String> {
+pub fn network_stream(url: &str) -> Result<(String, String), String> {
     let (url, _) = helpers::normalize_network_stream_url(url)?;
     let name = helpers::network_stream_name_from_url(&url);
     Ok((url, name))
@@ -42,32 +42,32 @@ const MAX_PLAYBACK_SPEED: f64 = 4.0;
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackHistoryEntry {
-    pub(crate) path: String,
-    pub(crate) name: String,
-    pub(crate) position: f64,
-    pub(crate) duration: f64,
+    pub path: String,
+    pub name: String,
+    pub position: f64,
+    pub duration: f64,
     updated_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackHistoryUpdate {
-    pub(crate) path: String,
-    pub(crate) name: Option<String>,
-    pub(crate) position: f64,
-    pub(crate) duration: f64,
-    pub(crate) updated_at: Option<i64>,
+    pub path: String,
+    pub name: Option<String>,
+    pub position: f64,
+    pub duration: f64,
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSettings {
-    pub(crate) volume: f64,
-    pub(crate) loop_mode: String,
-    pub(crate) hwdec_mode: String,
-    pub(crate) playback_speed: f64,
-    pub(crate) video_fill: bool,
-    pub(crate) time_display_mode: String,
+    pub volume: f64,
+    pub loop_mode: String,
+    pub hwdec_mode: String,
+    pub playback_speed: f64,
+    pub video_fill: bool,
+    pub time_display_mode: String,
 }
 
 impl Default for PlaybackSettings {
@@ -86,34 +86,34 @@ impl Default for PlaybackSettings {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSettingsUpdate {
-    pub(crate) volume: Option<f64>,
-    pub(crate) loop_mode: Option<String>,
-    pub(crate) hwdec_mode: Option<String>,
-    pub(crate) playback_speed: Option<f64>,
-    pub(crate) video_fill: Option<bool>,
-    pub(crate) time_display_mode: Option<String>,
+    pub volume: Option<f64>,
+    pub loop_mode: Option<String>,
+    pub hwdec_mode: Option<String>,
+    pub playback_speed: Option<f64>,
+    pub video_fill: Option<bool>,
+    pub time_display_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaPlaybackSettings {
     path: String,
-    pub(crate) subtitle_track_id: Option<i64>,
-    pub(crate) has_subtitle_track_selection: bool,
+    pub subtitle_track_id: Option<i64>,
+    pub has_subtitle_track_selection: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaPlaybackSettingsUpdate {
     #[serde(default)]
-    pub(crate) subtitle_track_id: Option<Option<i64>>,
+    pub subtitle_track_id: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkStreamHistoryEntry {
-    pub(crate) url: String,
-    pub(crate) name: String,
+    pub url: String,
+    pub name: String,
     scheme: String,
     updated_at: i64,
 }
@@ -121,11 +121,11 @@ pub struct NetworkStreamHistoryEntry {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkStreamHistoryUpdate {
-    pub(crate) url: String,
-    pub(crate) name: Option<String>,
-    pub(crate) updated_at: Option<i64>,
+    pub url: String,
+    pub name: Option<String>,
+    pub updated_at: Option<i64>,
 }
 
-pub(crate) struct PlaybackStore {
+pub struct PlaybackStore {
     database: Database,
 }

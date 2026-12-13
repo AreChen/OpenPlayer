@@ -4114,6 +4114,7 @@ dependencies = [
  "openplayer-plugin-runtime",
  "openplayer-plugin-sdk",
  "openplayer-renderer",
+ "openplayer-storage",
  "openplayer-updater",
  "openplayer-video-effects",
  "raw-window-handle",
@@ -4183,6 +4184,16 @@ dependencies = [
  "libmpv2-sys",
  "tokio",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "openplayer-storage"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "redb",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

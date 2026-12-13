@@ -234,6 +234,9 @@ async fn exercise(
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
+    if variant == "plugins" {
+        return super::plugins::probe_views(window, cx).await;
+    }
     // Apply the physical size after the normal player has fitted the clip.
     let target = [width, width * 9 / 16];
     window.update(cx, |_, window, _| {

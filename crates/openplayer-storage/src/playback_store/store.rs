@@ -6,7 +6,7 @@ use super::{
 };
 
 impl PlaybackStore {
-    pub(crate) fn open(path: PathBuf) -> Result<Self, String> {
+    pub fn open(path: PathBuf) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("failed to create playback history directory: {error}"))?;

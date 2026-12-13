@@ -19,6 +19,10 @@ use std::{
     time::Duration,
 };
 mod panel;
+#[cfg(all(test, windows))]
+mod probe;
+#[cfg(all(test, windows))]
+pub(in crate::player::player_view) use probe::probe_views;
 
 #[derive(Default)]
 struct Work {

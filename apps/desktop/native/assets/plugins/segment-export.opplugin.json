@@ -1,0 +1,52 @@
+{
+  "apiVersion": 2,
+  "id": "dev.openplayer.segment.export",
+  "version": "2.1.0",
+  "name": {
+    "en": "Segment Export",
+    "zhCn": "片段导出"
+  },
+  "author": "OpenPlayer contributors",
+  "description": {
+    "en": "Mark a range in a local video and export it as MP4 or MKV.",
+    "zhCn": "标记本地视频的起止位置，导出为 MP4 或 MKV。"
+  },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "segment-export.opplugin.json"
+  },
+  "runtime": "wasm",
+  "permissions": [
+    "nativeView",
+    "storage",
+    "playbackRead",
+    "export"
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": {
+        "en": "Segment Export",
+        "zhCn": "片段导出"
+      },
+      "command": {
+        "type": "openView",
+        "view": {
+          "minimumHostVersion": "2.1.0",
+          "placement": "panel",
+          "events": [
+            "loaded",
+            "ended"
+          ]
+        }
+      }
+    }
+  ],
+  "playbackControl": {
+    "icon": "frames",
+    "actions": [
+      "open"
+    ]
+  }
+}

@@ -7,6 +7,8 @@ mod subtitle_style;
 mod tracks;
 mod updates;
 mod views;
+#[cfg(all(test, windows))]
+pub(super) use views::probe_views;
 
 #[cfg(windows)]
 pub(super) use frame_generation::EffectChoice;

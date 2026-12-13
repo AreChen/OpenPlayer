@@ -1,11 +1,7 @@
 #[cfg(windows)]
 mod legacy_shortcuts;
 
-use std::{collections::BTreeMap, fs, path::PathBuf};
-
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-
-const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings_kv");
+use std::{collections::BTreeMap, path::PathBuf};
 
 pub(super) const ACCENT: &str = "accentOverride";
 pub(super) const LANGUAGE: &str = "languageMode";
@@ -123,44 +119,31 @@ impl Preferences {
     }
 
     pub(super) fn read(&self) -> anyhow::Result<BTreeMap<&'static str, String>> {
-        if !self.path.is_file() {
-            return Ok(BTreeMap::new());
-        }
-        let database = Database::open(&self.path)?;
-        let transaction = database.begin_read()?;
-        let table = match transaction.open_table(SETTINGS) {
-            Ok(table) => table,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(BTreeMap::new()),
-            Err(error) => return Err(error.into()),
-        };
-        let mut values = BTreeMap::new();
-        for key in [
-            ACCENT,
-            LANGUAGE,
-            INCOGNITO,
-            QUIET_KEYBOARD,
-            TITLEBAR_OPACITY,
-            TRANSPORT_OPACITY,
-            SHORTCUTS,
-            FAVORITE_DIRECTORIES,
-            FAVORITE_MEDIA,
-            LAST_MEDIA_DIRECTORY,
-            MEDIA_BROWSER_OPTIONS,
-            PLUGIN_ENABLEMENT,
-            PLUGIN_DATA,
-            PLUGIN_PLAYBACK_CONTROLS,
-            NATIVE_PLAYBACK_CONTROLS,
-            CAPTURE_OPTIONS,
-            SUBTITLE_STYLE,
-            FRAME_GENERATION_RESOLUTION,
-            NEURAL_RENDERING,
-            COMPUTE_GPUS,
-        ] {
-            if let Some(value) = table.get(key)? {
-                values.insert(key, value.value().to_owned());
-            }
-        }
-        Ok(values)
+        openplayer_storage::settings(
+            &self.path,
+            [
+                ACCENT,
+                LANGUAGE,
+                INCOGNITO,
+                QUIET_KEYBOARD,
+                TITLEBAR_OPACITY,
+                TRANSPORT_OPACITY,
+                SHORTCUTS,
+                FAVORITE_DIRECTORIES,
+                FAVORITE_MEDIA,
+                LAST_MEDIA_DIRECTORY,
+                MEDIA_BROWSER_OPTIONS,
+                PLUGIN_ENABLEMENT,
+                PLUGIN_DATA,
+                PLUGIN_PLAYBACK_CONTROLS,
+                NATIVE_PLAYBACK_CONTROLS,
+                CAPTURE_OPTIONS,
+                SUBTITLE_STYLE,
+                FRAME_GENERATION_RESOLUTION,
+                NEURAL_RENDERING,
+                COMPUTE_GPUS,
+            ],
+        )
     }
 
     pub(super) fn set(&mut self, key: &'static str, value: Option<String>) {
@@ -204,46 +187,19 @@ impl Preferences {
         &self,
         bindings: &BTreeMap<String, String>,
     ) -> anyhow::Result<BTreeMap<String, String>> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let database = Database::create(&self.path)?;
-        let transaction = database.begin_write()?;
-        {
-            let mut table = transaction.open_table(SETTINGS)?;
-            let existing = table.get(SHORTCUTS)?.map(|value| value.value().to_owned());
-            if let Some(value) = existing {
-                return Ok(decode_chords(&value));
-            }
-            let serialized = encode_chords(bindings)?;
-            table.insert(SHORTCUTS, serialized.as_str())?;
-        }
-        transaction.commit()?;
-        Ok(bindings.clone())
+        let existing = openplayer_storage::insert_if_missing(
+            &self.path,
+            SHORTCUTS,
+            &encode_chords(bindings)?,
+        )?;
+        Ok(existing
+            .as_deref()
+            .map(decode_chords)
+            .unwrap_or_else(|| bindings.clone()))
     }
 
     pub(super) fn flush(&mut self) -> anyhow::Result<()> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let database = Database::create(&self.path)?;
-        let transaction = database.begin_write()?;
-        {
-            let mut table = transaction.open_table(SETTINGS)?;
-            for (&key, value) in &self.pending {
-                if let Some(value) = value {
-                    table.insert(key, value.as_str())?;
-                } else {
-                    table.remove(key)?;
-                }
-            }
-        }
-        transaction.commit()?;
-        self.pending.clear();
-        Ok(())
+        openplayer_storage::write_settings(&self.path, &mut self.pending)
     }
 }
 

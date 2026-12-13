@@ -1,0 +1,49 @@
+{
+  "apiVersion": 2,
+  "id": "dev.openplayer.iptv",
+  "version": "2.1.0",
+  "name": {
+    "en": "IPTV",
+    "zhCn": "IPTV 频道"
+  },
+  "author": "OpenPlayer contributors",
+  "description": {
+    "en": "Load an M3U list, browse groups and switch live streams.",
+    "zhCn": "加载 M3U 频道列表，搜索分组、选择频道和切换播放源。"
+  },
+  "repository": {
+    "owner": "AreChen",
+    "name": "openplayer-plugins",
+    "manifest": "iptv.opplugin.json"
+  },
+  "runtime": "wasm",
+  "permissions": [
+    "nativeView",
+    "storage",
+    "network",
+    "openStream"
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": {
+        "en": "IPTV",
+        "zhCn": "IPTV 频道"
+      },
+      "command": {
+        "type": "openView",
+        "view": {
+          "minimumHostVersion": "2.1.0",
+          "placement": "sidebar",
+          "events": []
+        }
+      }
+    }
+  ],
+  "playbackControl": {
+    "icon": "stream",
+    "actions": [
+      "open"
+    ]
+  }
+}

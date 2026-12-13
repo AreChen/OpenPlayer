@@ -155,6 +155,19 @@ jobs:
           esac
           "${prefix[@]}" node apps/desktop/scripts/run-package-smoke.mjs candidate "$PACKAGE_TAG" "$PACKAGE_COMMIT" evidence "$helper"
 
+      - name: Upgrade the published 2.0.5 installation to the exact candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          helper="target/release/examples/package-profile"
+          prefix=()
+          case "$RUNNER_OS" in
+            Linux) prefix=(xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session --) ;;
+            Windows) helper="$helper.exe" ;;
+          esac
+          "${prefix[@]}" node apps/desktop/scripts/run-published-upgrade.mjs candidate "$PACKAGE_TAG" "$PACKAGE_COMMIT" evidence "$helper"
+
       - name: Prepare next version in this runner checkout
         id: next
         shell: bash

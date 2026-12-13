@@ -14,16 +14,18 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$runtimePath = (Resolve-Path -LiteralPath $Runtimes).Path
+$runtimePath = if ($Cases -ne "plugins") { (Resolve-Path -LiteralPath $Runtimes).Path }
 $mpv = (Resolve-Path "$root/vendor/native/mpv/windows-x64").Path
 $lab = (New-Item -ItemType Directory -Path "$root/target/xe-stack-bench" -Force).FullName
 $run = (New-Item -ItemType Directory -Path "$lab/$([guid]::NewGuid().ToString('N'))").FullName
 Write-Host "Isolated benchmark in $run"
 $profile = "$run/roaming/dev.openplayer.gpui-smoke-cadence/storage/video-runtimes"
 foreach ($lib in 'xefg/libxess_fg.dll', 'xefg/libxell.dll', 'dlssnr/nvngx_dlssnr.dll') {
+    if ($Cases -eq "plugins") { break }
     New-Item -ItemType Directory -Force -Path (Split-Path "$profile/$lib") | Out-Null
     Copy-Item -LiteralPath "$runtimePath/$lib" -Destination "$profile/$lib"
 }
+New-Item -ItemType Directory -Force -Path "$run/roaming" | Out-Null
 New-Item -ItemType Directory -Path "$run/local" | Out-Null
 
 $previous = @{}
