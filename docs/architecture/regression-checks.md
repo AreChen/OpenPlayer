@@ -7,6 +7,24 @@ Run the Rust tests and Clippy on each target. Use a disposable OS account or pro
 - **Window.** Play portrait and landscape footage, drag-resize, then press Ctrl+H to resume fitting. Check dragging from the stage, fullscreen, titlebar actions, focus and keyboard input. On Linux verify both X11 and Wayland. On macOS also open a file from Finder with the application already running.
 - **Update.** Exercise the installed package on an isolated release feed. Verify the original package survives a failed download, bad checksum or cancellation. Install the next fixture and confirm playback, favorites and history after relaunch. Windows uses NSIS, macOS opens the downloaded DMG, and Linux tests both apt and AppImage replacement. [Harness](../../apps/desktop/scripts/run-upgrade-smoke.mjs)
 
+## Performance comparisons
+
+Start with Windows. Use the [reference figures](roadmap.md#performance-references) to guide investigation. A measurement alone never blocks a build, merge or release. Report freezes, failure to release resources and lost playback as separate functional issues.
+
+1. Record the build or commit, OS, CPU, GPU and driver, display refresh, viewport in physical pixels, power mode, media, cache state, active decoder and plugin settings. Use the same machine, media and settings for the released build and the candidate. Keep separate reports for different machines. For context, repeat comparable scenarios in mpv, PotPlayer on Windows and VLC where available.
+2. Measure cold launch from process start to the first interactive window. Separately time an open in a running app to the first visible video frame, a browser request to the first visible browser view, and input to visible feedback. Report cold and warm runs separately. Retain sample counts and raw timings, and report medians and tail latency when the sample size supports it.
+3. Sample idle, browsing, preview playback, normal playback and the settled state after stop. Use the same settling interval and record it. Compare Windows private working set, process CPU and GPU memory separately. Repeat open, seek, loop and stop to distinguish retained caches from continuing growth. Record the equivalent OS metric by name on macOS and Linux.
+4. Compare 1080p, 4K and, where supported, 8K. Record codec, bit depth, source rate and hardware decode status. For effects, separate target rate, submitted base frames, generated frames and visible frame intervals. Note skipped frames, GPU waits and fallback behavior. A playback clock advancing alone cannot demonstrate visible output.
+
+## Published build upgrade
+
+The [automated fixture](../../.github/workflows/package-validation.yml) builds two versions from the same checkout. For the 2.1.0 migration, also test a real upgrade in a disposable account on each supported package path.
+
+1. Install the matching [published 2.0.5 package](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.5). Seed known history and resume positions, directory and media favorites, theme, keyboard shortcuts, playback bar visibility and an approved SDK 2.0.0 plugin. Keep a copy of the isolated profile.
+2. Play a different file and stream in Incognito. Turn it off during playback, stop and restart. Confirm the old entries remain visible and neither private item appears.
+3. Upgrade in place using the candidate installer or package. Relaunch with the same profile. Check playback, saved state and plugin actions. Unchanged packages should retain approval. Check that a changed plugin asks for approval again.
+4. Record the source and destination versions, package type, platform and result. Keep the existing cancellation, checksum failure and next-patch checks as separate evidence.
+
 ## CUDA XeMFG and DLSS NR on Windows x64
 
 Use a Windows x64 profile with the verified runtimes, a 60 Hz display and a seekable local SDR clip with audio and an object moving a fixed distance in every source frame. Test a 10 fps clip and a 24 or 30 fps clip. Record the GPU, driver, display refresh, video size and active backend. Compare standard playback, CUDA XeMFG at 2×, 4× and 6×, DLSS NR, and both effects together. [CUDA XeMFG setup](../plugins/native-sdk.md#cuda-xemfg-frame-generation-on-windows-x64) · [DLSS NR setup](../plugins/native-sdk.md#dlss-nr-on-windows-x64)

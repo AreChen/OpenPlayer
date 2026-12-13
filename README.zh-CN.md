@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer 与紫色环形行星"></p>
 
 <p align="center"><strong>用 Rust 和 libmpv 构建的开源桌面影音播放器。</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/latest">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="LICENSE">MIT 许可证</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/latest">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="docs/architecture/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">MIT 许可证</a></p>
 
 ## 播放
 
@@ -17,15 +17,15 @@
 
 两张截图均来自 Windows 正式版的英文界面。封面和演示影片素材为本项目生成。[图像来源](docs/assets/readme/credits.md)
 
-## 下载 OpenPlayer 2.0.4
+## 下载 OpenPlayer 2.0.5
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_x64.dmg) |
-| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_amd64.AppImage) |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_amd64.AppImage) |
 
-在**设置 → 关于**中可以检查当前主版本的稳定更新、下载匹配的安装包并校验 SHA-256。发布页也提供了每个安装包的校验文件。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.4)
+在**设置 → 关于**中可以检查当前主版本的稳定更新、下载匹配的安装包并校验 SHA-256。发布页也提供了每个安装包的校验文件。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.5)
 
 ## 从源码运行
 

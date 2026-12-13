@@ -1,5 +1,7 @@
 # Desktop architecture
 
+[OpenPlayer 2.x roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [Regression checks](regression-checks.md)
+
 The desktop binary has one GPUI Fast window. Playback controls, settings, the playlist, the file browser and its previews use the same Rust views on each platform. libmpv starts on first playback. Stopping releases the main playback core, and closing the browser releases the preview decoder. [Player sources](../../apps/desktop/native/src/player/)
 
 | Platform | Video presentation | Installed update |
@@ -10,6 +12,13 @@ The desktop binary has one GPUI Fast window. Playback controls, settings, the pl
 
 The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. The Linux and macOS packages ship the unified native interface starting with 2.0.1. [Updater](../../apps/desktop/native/src/updater/) · [2.0.1 release notes](../releases/v2.0.1.md)
 
+## Changing playback code
+
+- [PlayerView](../../apps/desktop/native/src/player/player_view.rs) creates the mpv instance and attaches its video renderer before passing it to the [controller](../../apps/desktop/native/src/player/controller.rs). On stop, cancel render notifications and detach the renderer before releasing the playback core. The [render context](../../apps/desktop/native/src/player/render_context.rs) unregisters its callback before freeing the context.
+- Video updates wake GPUI through a single-slot channel. Timeline sampling runs separately. The controller's `snapshot()` currently processes playback events, including end-of-file handling and history writes. Cover those side effects when extracting session logic.
+- [Windows presentation](../../apps/desktop/native/src/player/video.rs) and [Unix presentation](../../apps/desktop/native/src/player/video_unix.rs) share the UI. Profile [Windows effects](../../apps/desktop/native/src/player/video/frame_generation.rs) first. Preserve seek, resize and loop recovery as well as ordinary playback on both paths.
+- Keep plugin requests behind the [SDK contract](../plugins/native-sdk.md). Validate permissions and arguments in the host, then test both an existing package and the new behavior. The [2.x roadmap](roadmap.md) tracks planned extensions separately.
+
 ## Build
 
 Use Rust 1.100.0 from the repository toolchain file. Commands run from the repository root.
@@ -17,7 +26,7 @@ Use Rust 1.100.0 from the repository toolchain file. Commands run from the repos
 | Platform | Prerequisites | Build an installer |
 | --- | --- | --- |
 | Windows x64 | Restore the pinned libmpv runtime, set PATH, install NSIS. [Windows instructions](../windows-gpui.md) | `./apps/desktop/scripts/build-windows.ps1` |
-| macOS | Xcode tools, Homebrew mpv and pkg-config | The [packaging action](../../.github/actions/build-desktop-packages/action.yml) creates an app bundle, embeds its dylibs, signs it and builds a DMG. |
+| macOS | Xcode tools, Homebrew mpv and pkg-config for local builds. [CI restores a verified runtime on Intel](../native-deps/README.md) | The [packaging action](../../.github/actions/build-desktop-packages/action.yml) creates an app bundle, embeds its dylibs, signs it and builds a DMG. |
 | Linux x64 | [Distribution development packages](../../apps/desktop/scripts/install-linux-build-deps.sh) and a Vulkan driver | `bash apps/desktop/scripts/build-linux.sh` creates a .deb and an AppImage. |
 
 ~~~sh

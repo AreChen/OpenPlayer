@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer beside a violet ringed planet"></p>
 
 <p align="center"><strong>An open-source desktop player for video and audio, built with Rust and libmpv.</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/latest">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="LICENSE">MIT license</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/latest">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">MIT license</a></p>
 
 ## Watch
 
@@ -17,15 +17,15 @@ Double-click the empty window to browse. Jump straight to a path, pin a folder, 
 
 Both screenshots show the released Windows player running in English. The cover and the sample footage were created for this project. [Image credits](docs/assets/readme/credits.md)
 
-## Get OpenPlayer 2.0.4
+## Get OpenPlayer 2.0.5
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.4/OpenPlayer_2.0.4_amd64.AppImage) |
+| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.0.5/OpenPlayer_2.0.5_amd64.AppImage) |
 
-**Settings → About** checks for stable releases in the installed major version, downloads the matching package and verifies its SHA-256. The release includes a checksum for each installer. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.4)
+**Settings → About** checks for stable releases in the installed major version, downloads the matching package and verifies its SHA-256. The release includes a checksum for each installer. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.5)
 
 ## Play from source
 
