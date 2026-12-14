@@ -21,17 +21,19 @@
 
 在**设置 → 插件**中打开片段导出，为本地视频标记起止点并保存为 MP4 或 MKV。IPTV 侧栏可以加载 M3U 地址，搜索频道，按分组浏览。再次选择同一频道即可切换播放源。两个工具都能通过**设置 → 播放栏**添加快捷按钮。
 
-想开发自己的工具，可以从 [Rust SDK 2.1](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
+右键单击播放画面即可打开截图录制工具。你可以在**设置 → 快捷键**中为保存 PNG 截图指定按键。Windows x64 用户还可以在播放时按 **Ctrl+Shift+P** 查看帧率和 GPU 耗时。
 
-## 下载 OpenPlayer 2.1.1
+想开发自己的工具，可以从 [Rust SDK 2.2](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
+
+## 下载 OpenPlayer 2.2.0
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_x64.dmg) |
-| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_amd64.AppImage) |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_amd64.AppImage) |
 
-在**设置 → 关于**中选择**更新并重启**，即可下载下一个 2.x 稳定版。播放器会显示下载进度和速度，校验 SHA-256 后再安装。Linux 可能需要系统授权。若 macOS 无法替换应用，会打开磁盘映像供手动安装。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.1.1)
+在**设置 → 关于**中选择**更新并重启**，即可下载下一个 2.x 稳定版。播放器会显示下载进度和速度，校验 SHA-256 后再安装。Linux 可能需要系统授权。若 macOS 无法替换应用，会打开磁盘映像供手动安装。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.2.0)
 
 ## 从源码运行
 

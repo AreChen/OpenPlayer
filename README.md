@@ -21,17 +21,19 @@ Both screenshots show the released Windows player running in English. The cover 
 
 Open **Settings → Plugins** to mark a clip and export it as MP4 or MKV. In the IPTV sidebar, load an M3U URL, browse groups and search channels. Select a channel again to cycle through its sources. Add either tool to the playback bar in **Settings → Playback bar**.
 
-Build your own tools with the [Rust SDK 2.1](docs/plugins/native-sdk.md), [plugin CLI](tools/plugin-cli/README.md) and [official examples](https://github.com/AreChen/openplayer-plugins/tree/main/native).
+Right-click the player to open Capture Tools. In **Settings → Shortcuts**, assign a key to save a PNG screenshot. On Windows x64, press **Ctrl+Shift+P** during playback to inspect frame rates and GPU timings.
 
-## Get OpenPlayer 2.1.1
+Build your own tools with the [Rust SDK 2.2](docs/plugins/native-sdk.md), [plugin CLI](tools/plugin-cli/README.md) and [official examples](https://github.com/AreChen/openplayer-plugins/tree/main/native).
+
+## Get OpenPlayer 2.2.0
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_amd64.AppImage) |
+| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.2.0/OpenPlayer_2.2.0_amd64.AppImage) |
 
-In **Settings → About**, choose **Update and restart** to download the next stable 2.x release. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.1.1)
+In **Settings → About**, choose **Update and restart** to download the next stable 2.x release. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.2.0)
 
 ## Play from source
 
