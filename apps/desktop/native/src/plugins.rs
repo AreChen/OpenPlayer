@@ -25,11 +25,14 @@ const BUILTINS: &[Builtin] = &[
         Some(include_bytes!("../assets/plugins/iptv.wasm")),
     ),
     #[cfg(all(windows, target_arch = "x86_64"))]
-    (include_bytes!("../assets/plugins/xefg.opplugin.json"), None),
+    (
+        include_bytes!("../assets/plugins/xefg.opplugin.json"),
+        Some(include_bytes!("../assets/plugins/xefg.dll")),
+    ),
     #[cfg(all(windows, target_arch = "x86_64"))]
     (
         include_bytes!("../assets/plugins/dlssnr.opplugin.json"),
-        None,
+        Some(include_bytes!("../assets/plugins/dlssnr.dll")),
     ),
 ];
 
@@ -56,6 +59,41 @@ mod tests {
     use openplayer_plugin_sdk::{NativePanel, PanelSlot, PlaybackControlIcon};
     use std::fs;
     use tempfile::tempdir;
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn native_approval_covers_manifest_and_dll() -> anyhow::Result<()> {
+        let tmp = tempdir()?;
+        let id = "example.filter";
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../assets/plugins/dlssnr.opplugin.json"))?;
+        meta["id"] = id.into();
+        let manifest = tmp.path().join("filter.opplugin.json");
+        fs::write(&manifest, serde_json::to_vec(&meta)?)?;
+        let dll = tmp.path().join("filter.dll");
+        let mut bytes = include_bytes!("../assets/plugins/dlssnr.dll").to_vec();
+        fs::write(&dll, &bytes)?;
+        let first = PluginRegistry::load(tmp.path());
+        assert!(first.diagnostics().is_empty(), "{:?}", first.diagnostics());
+        let key = first.approval_key(id).unwrap();
+        assert_ne!(id, key);
+        assert!(first.native_module(id, id).is_none());
+        assert_eq!(&*first.native_module(id, key).unwrap(), bytes.as_slice());
+        bytes.push(0);
+        fs::write(&dll, &bytes)?;
+        let second = PluginRegistry::load(tmp.path());
+        assert!(second.approval_key(id).is_some());
+        assert!(second.native_module(id, key).is_none());
+        meta["version"] = "2.2.1".into();
+        fs::write(manifest, serde_json::to_vec(&meta)?)?;
+        let third = PluginRegistry::load(tmp.path());
+        assert!(
+            third
+                .native_module(id, second.approval_key(id).unwrap())
+                .is_none()
+        );
+        Ok(())
+    }
 
     const SUBTITLES: &str = "dev.openplayer.subtitle.typography";
     const CAPTURE: &str = "dev.openplayer.capture.tools";
@@ -267,6 +305,40 @@ mod tests {
             PluginRegistry::load(tmp.path()).approval_key(&manifest.id),
             Some(key)
         );
+    }
+
+    #[test]
+    fn rescan_discovers_wrapped_plugins_and_keeps_root_priority() -> anyhow::Result<()> {
+        let tmp = tempdir()?;
+        let nested = tmp.path().join("ins");
+        let deeper = nested.join("assets");
+        fs::create_dir_all(&deeper)?;
+        let (json, wasm) = BUILTINS[2];
+        let mut manifest = PluginManifest::from_json(json).unwrap();
+        manifest.id = "example.wrapped".into();
+        let name = "test.opplugin.json";
+        let before = PluginRegistry::load(tmp.path());
+        assert!(before.plugin(&manifest.id).is_none());
+        fs::write(nested.join(name), manifest.to_json().unwrap())?;
+        fs::write(deeper.join("ignored.opplugin.json"), "{}")?;
+        fs::write(tmp.path().join("test.wasm"), wasm.unwrap())?;
+        let missing = PluginRegistry::load(tmp.path());
+        assert!(missing.plugin(&manifest.id).is_none());
+        assert_eq!(missing.diagnostics().len(), 1);
+        assert!(missing.diagnostics()[0].contains("ins"));
+        fs::write(nested.join("test.wasm"), wasm.unwrap())?;
+        let found = PluginRegistry::load(tmp.path());
+        assert!(found.diagnostics().is_empty());
+        let key = found.approval_key(&manifest.id).unwrap();
+        assert!(!found.is_bundled(&manifest.id));
+        fs::write(tmp.path().join(name), manifest.to_json().unwrap())?;
+        manifest.version = "9.9.9".into();
+        fs::write(nested.join(name), manifest.to_json().unwrap())?;
+        let duplicate = PluginRegistry::load(tmp.path());
+        assert_eq!(duplicate.approval_key(&manifest.id), Some(key));
+        assert_eq!(duplicate.diagnostics().len(), 1);
+        assert!(duplicate.diagnostics()[0].contains("duplicate plugin ID"));
+        Ok(())
     }
 
     #[test]

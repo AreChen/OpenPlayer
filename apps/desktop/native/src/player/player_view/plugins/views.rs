@@ -18,11 +18,13 @@ use std::{
     },
     time::Duration,
 };
+pub(super) mod controls;
 mod panel;
 #[cfg(all(test, windows))]
 mod probe;
+mod window;
 #[cfg(all(test, windows))]
-pub(in crate::player::player_view) use probe::probe_views;
+pub(in crate::player::player_view) use probe::{probe_extensions, probe_views};
 
 #[derive(Default)]
 struct Work {
@@ -39,6 +41,7 @@ pub(in crate::player::player_view) struct Session {
     state: String,
     private: bool,
     components: Vec<Component>,
+    controls: controls::Form,
     inputs: BTreeMap<String, Entity<AddressInput>>,
     pending: VecDeque<PlaybackEvent>,
     working: bool,
@@ -62,6 +65,7 @@ impl PlayerView {
         plugin: String,
         action: String,
         spec: View,
+        first_event: ViewEvent,
         cx: &mut Context<Self>,
     ) {
         let Some(registry) = &self.plugins.registry else {
@@ -89,6 +93,7 @@ impl PlayerView {
             state: String::new(),
             private: self.controller.private_session(),
             components: vec![],
+            controls: Default::default(),
             inputs: BTreeMap::new(),
             pending: VecDeque::new(),
             working: false,
@@ -97,7 +102,8 @@ impl PlayerView {
             notice: None,
             entrance: Entrance::default(),
         });
-        self.guest_event(ViewEvent::Open, cx);
+        self.open_guest_window(cx);
+        self.guest_event(first_event, cx);
     }
 
     pub(in crate::player::player_view) fn guest_events(
@@ -174,7 +180,7 @@ impl PlayerView {
         if view.working || view.job.is_some() {
             return;
         }
-        let fields: BTreeMap<_, _> = view
+        let mut fields: BTreeMap<_, _> = view
             .inputs
             .iter()
             .filter_map(|(id, field)| {
@@ -186,6 +192,7 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        fields.extend(view.controls.values.clone());
         if matches!(event, ViewEvent::Click { .. }) {
             view.notice = None;
         }
@@ -261,8 +268,18 @@ impl PlayerView {
             }
         }
         view.inputs = inputs;
+        view.controls.refresh(&response.components);
+        #[cfg(windows)]
+        let scan = response.components.iter().any(|c|matches!(c, Component::Control(control) if matches!(control.widget,openplayer_plugin_sdk::Widget::DevicePicker{..})));
         view.components = response.components;
         view.state = response.state;
+        #[cfg(windows)]
+        if scan && self.plugins.compute_adapters.is_none() {
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |this, cx| this.refresh_compute_adapters(cx));
+            });
+        }
         if let Some(data) = response.save
             && !view.private
         {

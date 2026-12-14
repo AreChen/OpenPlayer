@@ -7,6 +7,7 @@ param(
     [ValidateRange(320,3840)][int]$Width = 1280,
     [int]$NeuralGpu = -1,
     [int]$GenerationGpu = -1,
+    [string]$Example,
     [switch]$Trace
 )
 
@@ -14,14 +15,29 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$runtimePath = if ($Cases -ne "plugins") { (Resolve-Path -LiteralPath $Runtimes).Path }
+$needsRuntime = $Cases -notin @("plugins","native","high-depth","extensions","disclosure")
+$runtimePath = if ($needsRuntime) { (Resolve-Path -LiteralPath $Runtimes).Path }
 $mpv = (Resolve-Path "$root/vendor/native/mpv/windows-x64").Path
 $lab = (New-Item -ItemType Directory -Path "$root/target/xe-stack-bench" -Force).FullName
 $run = (New-Item -ItemType Directory -Path "$lab/$([guid]::NewGuid().ToString('N'))").FullName
 Write-Host "Isolated benchmark in $run"
 $profile = "$run/roaming/dev.openplayer.gpui-smoke-cadence/storage/video-runtimes"
+if ($Cases -eq 'extensions') {
+    if (!$Example) { throw 'Supply -Example with the local inspector package directory.' }
+    $plugins = New-Item -ItemType Directory -Force -Path "$run/roaming/inspector-fixture"
+    foreach ($file in 'example.inspector.opplugin.json','example.inspector.wasm') {
+        Copy-Item -LiteralPath "$Example/$file" -Destination $plugins.FullName
+    }
+}
+if ($Cases -eq 'native') {
+    if (!$Example) { throw 'Supply -Example with the trusted, locally built pass-through package directory.' }
+    $plugins = New-Item -ItemType Directory -Force -Path "$(Split-Path $profile)/plugins"
+    foreach ($file in 'example.opplugin.json','example.dll') {
+        Copy-Item -LiteralPath "$Example/$file" -Destination $plugins.FullName
+    }
+}
 foreach ($lib in 'xefg/libxess_fg.dll', 'xefg/libxell.dll', 'dlssnr/nvngx_dlssnr.dll') {
-    if ($Cases -eq "plugins") { break }
+    if (!$needsRuntime) { break }
     New-Item -ItemType Directory -Force -Path (Split-Path "$profile/$lib") | Out-Null
     Copy-Item -LiteralPath "$runtimePath/$lib" -Destination "$profile/$lib"
 }

@@ -39,6 +39,11 @@ pub(super) struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(d) = path.strip_prefix("plugin-icon:") {
+            return Ok(openplayer_plugin_sdk::valid_icon_path(d).then(||Cow::Owned(format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></svg>"#
+            ).into_bytes())));
+        }
         if path == LOGO {
             return Ok(Some(Cow::Borrowed(LOGO_SVG)));
         }

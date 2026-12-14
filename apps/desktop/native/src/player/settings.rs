@@ -516,41 +516,51 @@ impl PlayerView {
                         cx,
                     )),
             )
-            .children(ui.shortcut_rows.iter().map(|shortcut| {
-                let active = ui.recording_shortcut.as_ref() == Some(&shortcut.id);
-                let label = if active {
-                    ui.label("common.inputting")
-                } else {
-                    shortcut.binding.as_ref().map_or_else(
-                        || ui.label("common.unset"),
-                        |binding| binding.clone().into(),
-                    )
-                };
-                card(palette)
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(div().flex_1().truncate().child(shortcut.label.clone()))
-                    .child(command(
-                        tooltip(
-                            text_button(item_id("shortcut", &shortcut.id), label, palette, active),
-                            ui.label(if active {
-                                "common.cancel"
-                            } else {
-                                "settings.shortcuts.change"
-                            }),
-                            palette,
-                        ),
-                        "recordShortcut",
-                        if active {
-                            Value::Null
+            .children(
+                ui.shortcut_rows
+                    .iter()
+                    .chain(self.plugin_shortcuts().iter())
+                    .map(|shortcut| {
+                        let active = ui.recording_shortcut.as_ref() == Some(&shortcut.id);
+                        let label = if active {
+                            ui.label("common.inputting")
                         } else {
-                            json!(shortcut.id)
-                        },
-                        true,
-                        cx,
-                    ))
-            }))
+                            shortcut.binding.as_ref().map_or_else(
+                                || ui.label("common.unset"),
+                                |binding| binding.clone().into(),
+                            )
+                        };
+                        card(palette)
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(div().flex_1().truncate().child(shortcut.label.clone()))
+                            .child(command(
+                                tooltip(
+                                    text_button(
+                                        item_id("shortcut", &shortcut.id),
+                                        label,
+                                        palette,
+                                        active,
+                                    ),
+                                    ui.label(if active {
+                                        "common.cancel"
+                                    } else {
+                                        "settings.shortcuts.change"
+                                    }),
+                                    palette,
+                                ),
+                                "recordShortcut",
+                                if active {
+                                    Value::Null
+                                } else {
+                                    json!(shortcut.id)
+                                },
+                                true,
+                                cx,
+                            ))
+                    }),
+            )
     }
 
     fn about(&self, cx: &Context<Self>) -> Div {
@@ -784,7 +794,7 @@ impl PlayerView {
 pub(super) fn toolbar_choice_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    glyph: &'static str,
+    glyph: impl Into<SharedString>,
     visible: bool,
     palette: Palette,
 ) -> Stateful<Div> {

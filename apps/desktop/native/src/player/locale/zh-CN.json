@@ -49,6 +49,7 @@
       "toggleFullscreen": "全屏",
       "toggleAlwaysOnTop": "窗口置顶",
       "openSettings": "设置",
+      "performanceMonitor": "性能监视器",
       "fitWindowToVideo": "窗口适配视频"
     }
   },
@@ -75,6 +76,8 @@
   "plugins": {
     "enabled": "已启用",
     "disabled": "已停用",
+    "nativeTrust": "原生 DLL 在 Wasm 沙箱外运行，拥有当前账户的完整权限。请仅启用来源可信的代码。",
+    "nativeEnable": "信任并启用 DLL",
     "enable": "启用",
     "disable": "停用",
     "rescan": "重新扫描插件",
@@ -88,6 +91,7 @@
     "updated": "更新已安装，启用前请核对权限。",
     "invalidInput": "请完成输入，且每项不超过 4096 字节",
     "nativeView": "显示原生面板",
+    "browserSelection": "读取你在媒体浏览器中指定的文件或文件夹路径",
     "playbackRead": "读取播放状态与进度",
     "network": "读取指定网址的文本",
     "storage": "保存插件偏好",
@@ -143,7 +147,7 @@
     "computeGpuNone": "未检测到可用的 NVIDIA 计算显卡。",
     "computeGpuMissing": "上次选中的计算显卡当前不可用。",
     "computeGpuRefresh": "刷新显卡列表",
-    "enhancementNeedsVideo": "请先打开可跳转且帧率已知的本地 SDR 视频。",
+    "enhancementNeedsVideo": "请先打开可跳转且帧率已知的本地 8 位 SDR 视频。",
     "enhancementWindows": "此视频效果需要 Windows x64。",
     "working": "处理中…",
     "needsMedia": "请先打开媒体。",

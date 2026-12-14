@@ -4,11 +4,11 @@
 
 Opening a file should start playback with minimal overhead. OpenPlayer starts libmpv on demand. AI models, compute runtimes and separate services should load only when a feature needs them. OpenPlayer 2.x uses Rust and GPUI Fast for the native app. libmpv remains the sole playback engine.
 
-**[OpenPlayer 2.1.0](../releases/v2.1.0.md) and Rust SDK 2.1.0 are available.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
+**[OpenPlayer 2.2.0](../releases/v2.2.0.md) is in local testing.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
 
 ## Starting point
 
-[2.0.5](../releases/v2.0.5.md) is the [measurement baseline](../../tools/benchmarks/windows-2.1.0.md). The current [workspace](../../Cargo.toml) includes the independently versioned [SDK 2.1.0](../../crates/openplayer-plugin-sdk/Cargo.toml). Of seven official packages, Subtitle Typography, Segment Export and IPTV use Wasm. The player still implements capture, recording, encoding, NR and XeMFG.
+Use [2.1.1](../releases/v2.1.1.md) as the [same-machine reference](../../tools/benchmarks/windows-2.2.0.md). [SDK 2.2](../plugins/video-providers.md) retains API 2. Subtitle Typography, Segment Export and IPTV use Wasm. The player provides capture, recording and encoding. Separate Windows x64 providers call the NR and XeMFG runtimes. The host manages devices, textures, scheduling and presentation. Enhancement currently takes 8-bit SDR input. HDR and high bit depths retain ordinary playback.
 
 The milestones and design below describe planned work. For shipping interfaces, see the [SDK definitions](../../crates/openplayer-plugin-sdk/src/manifest.rs) and [host implementation](../../apps/desktop/native/src/plugins.rs).
 
@@ -44,9 +44,9 @@ Prefer Rust types internally. Serialize at plugin, storage and process boundarie
 
 ## Plugin contracts
 
-**Compatibility.** Version the player, SDK and plugins independently. SDK 2.1 retains `apiVersion: 2`, existing manifests and `openplayer_invoke_v2`. New features declare minimum host support and permissions. The 2.0.5 parser rejects unknown fields, so keep compatible packages available and test update selection in the old host. Preserve a working package on installation failure. Reserve breaking protocol changes for a new SDK major version.
+**Compatibility.** Version the player, SDK and plugins independently. SDK 2.2 retains `apiVersion: 2`, existing manifests and `openplayer_invoke_v2`. New features declare minimum host support and permissions. The 2.0.5 parser rejects unknown fields, so keep compatible packages available and test update selection in the old host. Preserve a working package on installation failure. Reserve breaking protocol changes for a new SDK major version.
 
-**Execution and UI.** Use Wasm for general logic, a stable C ABI for trusted Native extensions and IPC for independent Service processes. Share manifests, configuration, permissions and updates. Plugins describe layout and interaction. GPUI renders them with the user's theme, language, motion and scale. Extend the playback bar, title bar, sidebars, overlays, context menus, settings, media browser and separate windows without adding a WebView.
+**Execution and UI.** Use Wasm for general logic, a stable C ABI for trusted Native extensions and IPC for independent Service processes. Share manifests, configuration, permissions and updates. Plugins describe layout and interaction. GPUI renders them with the user's theme, language, motion and scale. [SDK 2.2](../plugins/native-sdk.md#launch-surfaces) covers the playback bar, title bar, sidebars, overlays, context menus, settings, browser file and folder menus, assignable shortcuts and separate windows without a WebView.
 
 **Lifecycle and privacy.** Activate plugins on demand based on declared subscriptions. Support installation, enablement, disablement, removal, media load, play, pause, seek, track changes and end of playback. Grant media access, playback control, audio and video sampling and processing, subtitle access, networking, export, GPU compute and private storage separately. Disabling a plugin removes subscriptions, cancels work and releases resources.
 

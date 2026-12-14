@@ -1,4 +1,5 @@
 mod frame_generation;
+mod metrics;
 
 use anyhow::{Context, Result, anyhow};
 use gpui::{Bounds, DevicePixels, Window, WindowCompositionSurface, point, px};
@@ -38,6 +39,8 @@ pub(super) struct VideoRenderer {
     enhancement: Option<EnhancementSession>,
     warming: Option<frame_generation::Warmup>,
     redraw: bool,
+    pub(super) retry_requested: bool,
+    metrics: Option<metrics::Metrics>,
     cadence: Option<openplayer_renderer::Cadence>,
 }
 
@@ -81,6 +84,8 @@ impl VideoRenderer {
                 enhancement: None,
                 warming: None,
                 redraw: false,
+                retry_requested: false,
+                metrics: None,
                 cadence: openplayer_renderer::Cadence::from_environment(),
             },
             updates,
@@ -151,6 +156,15 @@ impl VideoRenderer {
         }
     }
 
+    pub(super) fn monitor(&mut self, show: bool) {
+        if show != self.metrics.is_some() {
+            self.metrics = show.then(metrics::Metrics::new);
+        }
+    }
+    pub(super) fn report(&self) -> Option<metrics::Report> {
+        self.metrics.as_ref().and_then(|m| m.output)
+    }
+
     pub(super) fn draw(&mut self, window: &Window) -> Result<()> {
         let surface = self
             .surface
@@ -180,9 +194,27 @@ impl VideoRenderer {
         let updated = self.render.updated();
         if std::mem::take(&mut self.redraw) || resized || updated {
             let texture = unsafe { surface.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };
+            let source = if self.metrics.is_some() {
+                self.render.next_frame().is_ok_and(|info| info.new_frame)
+            } else {
+                false
+            };
             self.render.draw(&texture)?;
+            let timer = self.metrics.as_ref().map(|_| std::time::Instant::now());
             unsafe {
                 surface.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+            }
+            if let Some(metrics) = &mut self.metrics {
+                metrics.times = Default::default();
+                metrics.extent = [bounds.size.width.0 as u32, bounds.size.height.0 as u32];
+                metrics.submitted(
+                    &surface.swap_chain,
+                    source,
+                    false,
+                    0,
+                    false,
+                    timer.unwrap().elapsed(),
+                );
             }
             self.render.report_swap();
             if let Some(cadence) = &mut self.cadence {

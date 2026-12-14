@@ -53,7 +53,6 @@ use transfer::{CrossAdapterCopy, cross_adapter_fence, local_video_texture};
 pub(super) const COLOR_FORMAT: DXGI_FORMAT =
     windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 const COMMAND_SLOT_COUNT: usize = 3;
-const SURFACE_WAIT_MS: u32 = 150;
 
 struct CommandSlot {
     allocator: ID3D12CommandAllocator,
@@ -89,6 +88,9 @@ pub(super) struct Gpu {
 }
 
 struct Commands {
+    device: ID3D12Device,
+    label: &'static str,
+    profile: bool,
     clock: Option<super::timing::Clock>,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
@@ -402,8 +404,32 @@ impl Gpu {
         Ok(())
     }
 
-    pub(super) fn resize_barrier(&mut self) -> Result<()> {
-        self.wait_idle(SURFACE_WAIT_MS)?;
+    pub(super) fn profile(&mut self, enabled: bool) -> super::GpuTimes {
+        let transfer = self.capture.as_mut().and_then(|q| q.profile(enabled));
+        let nr = self.processing.as_mut().and_then(|q| q.profile(enabled));
+        let presentation = self.presentation.profile(enabled);
+        super::GpuTimes {
+            transfer,
+            nr,
+            presentation,
+        }
+    }
+
+    // Poll the last signal on every queue. The presentation fence follows the
+    // upload and processing fences, including any guide initialization.
+    pub(super) fn resize_barrier(&mut self) -> Result<bool> {
+        for commands in [
+            Some(&self.presentation),
+            self.processing.as_ref(),
+            self.capture.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if commands.completed()? < commands.last_signal {
+                return Ok(false);
+            }
+        }
         self.presentation.record(|_| Ok(()))?;
         if let Some(processing) = &mut self.processing {
             processing
@@ -415,12 +441,7 @@ impl Gpu {
         }
         self.source = None;
         self.copy_source = None;
-        Ok(())
-    }
-
-    pub(super) fn wait_idle(&mut self, timeout_ms: u32) -> Result<()> {
-        self.wait_neural_idle(timeout_ms)?;
-        self.wait_presentation_idle(timeout_ms)
+        Ok(true)
     }
 
     pub(super) fn wait_neural_idle(&mut self, timeout_ms: u32) -> Result<()> {
@@ -504,6 +525,9 @@ impl Commands {
             })
             .flatten();
         Ok(Self {
+            device: device.clone(),
+            label,
+            profile: super::abi::tracing_enabled(),
             clock,
             queue,
             fence,
@@ -514,6 +538,31 @@ impl Commands {
             slot_index: 0,
             pending_waits: Vec::new(),
         })
+    }
+
+    fn profile(&mut self, enabled: bool) -> Option<f64> {
+        let requested = enabled || super::abi::tracing_enabled();
+        if requested != self.profile {
+            // Queries already referenced by an in-flight command list must
+            // survive a toggle. Keep the small allocation until retirement.
+            if requested && self.clock.is_none() {
+                self.clock = super::timing::Clock::new(
+                    &self.device,
+                    &self.queue,
+                    self.label,
+                    COMMAND_SLOT_COUNT,
+                )
+                .ok();
+            }
+            for slot in &mut self.slots {
+                slot.timed = false;
+            }
+            if let Some(clock) = &mut self.clock {
+                clock.recent_ms = None;
+            }
+            self.profile = requested;
+        }
+        self.clock.as_ref().and_then(|clock| clock.recent_ms)
     }
 
     fn consumer_fence(&self) -> &ID3D12Fence {
@@ -536,7 +585,9 @@ impl Commands {
             slot.allocator.Reset()?;
             self.list.Reset(&slot.allocator, None)?;
         }
-        if let Some(clock) = &mut self.clock {
+        if self.profile
+            && let Some(clock) = &mut self.clock
+        {
             if slot.timed {
                 clock.sample(self.slot_index);
                 self.slots[self.slot_index].timed = false;
@@ -544,7 +595,9 @@ impl Commands {
             clock.start(&self.list, self.slot_index);
         }
         let recorded = encode(&self.list);
-        if let Some(clock) = &self.clock {
+        if self.profile
+            && let Some(clock) = &self.clock
+        {
             clock.finish(&self.list, self.slot_index);
         }
         let closed = unsafe { self.list.Close() };
@@ -559,7 +612,7 @@ impl Commands {
         }
         let value = self.signal()?;
         self.slots[self.slot_index].completion = value;
-        self.slots[self.slot_index].timed = self.clock.is_some();
+        self.slots[self.slot_index].timed = self.profile && self.clock.is_some();
         self.slot_index = (self.slot_index + 1) % self.slots.len();
         Ok(value)
     }

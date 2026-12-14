@@ -1,0 +1,80 @@
+{
+  "apiVersion": 2,
+  "id": "example.inspector",
+  "name": {
+    "en": "Inspector",
+    "zhCn": "信息查看器"
+  },
+  "author": "OpenPlayer contributors",
+  "version": "2.2.0",
+  "description": {
+    "en": "Inspect a selected browser entry or the playback clock in a separate window.",
+    "zhCn": "在独立窗口中查看浏览器所选项目或播放器时间。"
+  },
+  "runtime": "wasm",
+  "iconPath": "M 10 3 C 1 3 1 17 10 17 C 19 17 19 3 10 3 Z M 15 15 L 21 21 M 10 9 V 13 M 10 6 V 6.2",
+  "permissions": [
+    "nativeView",
+    "browserSelection",
+    "playbackRead"
+  ],
+  "actions": [
+    {
+      "id": "inspect",
+      "label": {
+        "en": "Inspect in new window",
+        "zhCn": "在新窗口查看"
+      },
+      "command": {
+        "type": "openView",
+        "view": {
+          "minimumHostVersion": "2.2.0",
+          "placement": "window",
+          "events": [
+            "play",
+            "pause",
+            "seek"
+          ]
+        }
+      }
+    }
+  ],
+  "playbackControl": {
+    "actions": [
+      "inspect"
+    ],
+    "defaultVisible": false
+  },
+  "panelContributions": [
+    {
+      "slot": "playerMenu",
+      "actions": [
+        "inspect"
+      ]
+    },
+    {
+      "slot": "browserMedia",
+      "actions": [
+        "inspect"
+      ]
+    },
+    {
+      "slot": "browserFolder",
+      "actions": [
+        "inspect"
+      ]
+    },
+    {
+      "slot": "titlebar",
+      "actions": [
+        "inspect"
+      ]
+    },
+    {
+      "slot": "shortcuts",
+      "actions": [
+        "inspect"
+      ]
+    }
+  ]
+}

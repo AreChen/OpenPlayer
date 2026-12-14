@@ -1,7 +1,8 @@
 {
   "apiVersion": 2,
   "id": "dev.openplayer.dlssnr",
-  "version": "2.0.0",
+  "version": "2.2.0",
+  "runtime": "native",
   "name": {
     "en": "DLSS NR",
     "zhCn": "DLSS NR"
@@ -38,5 +39,95 @@
       "open-neural-rendering"
     ],
     "defaultVisible": true
-  }
+  },
+  "videoSettings": [
+    {
+      "id": "strength",
+      "label": {
+        "en": "Strength",
+        "zhCn": "增强强度"
+      },
+      "widget": {
+        "kind": "slider",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "value": 75
+      }
+    },
+    {
+      "id": "detail",
+      "label": {
+        "en": "Texture detail",
+        "zhCn": "纹理细节"
+      },
+      "widget": {
+        "kind": "slider",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "value": 100
+      }
+    },
+    {
+      "id": "tone",
+      "label": {
+        "en": "Local tone",
+        "zhCn": "局部色调"
+      },
+      "widget": {
+        "kind": "slider",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "value": 100
+      }
+    },
+    {
+      "id": "skin-detail",
+      "label": {
+        "en": "Skin detail",
+        "zhCn": "肤色结构"
+      },
+      "widget": {
+        "kind": "slider",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "value": 50
+      }
+    },
+    {
+      "id": "skin-mask",
+      "label": {
+        "en": "Automatic skin mask",
+        "zhCn": "自动肤色蒙版"
+      },
+      "widget": {
+        "kind": "switch",
+        "checked": false
+      }
+    },
+    {
+      "id": "style",
+      "label": {
+        "en": "Style",
+        "zhCn": "风格"
+      },
+      "widget": {
+        "kind": "segmentedControl",
+        "index": 0,
+        "options": [
+          "Standard",
+          "Natural",
+          "Cinema"
+        ]
+      },
+      "zhOptions": [
+        "标准",
+        "自然",
+        "电影"
+      ]
+    }
+  ]
 }

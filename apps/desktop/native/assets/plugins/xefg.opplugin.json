@@ -1,7 +1,8 @@
 {
   "apiVersion": 2,
   "id": "dev.openplayer.xefg",
-  "version": "2.0.0",
+  "version": "2.2.0",
+  "runtime": "native",
   "name": {
     "en": "XeFG",
     "zhCn": "XeFG 插帧"
@@ -38,5 +39,22 @@
       "open-frame-generation"
     ],
     "defaultVisible": true
-  }
+  },
+  "videoSettings": [
+    {
+      "id": "pacing",
+      "label": {
+        "en": "XeLL frame pacing",
+        "zhCn": "XeLL 帧节奏控制"
+      },
+      "tooltip": {
+        "en": "Allow XeLL to pace input frames before interpolation.",
+        "zhCn": "允许 XeLL 在插帧前调度输入帧。"
+      },
+      "widget": {
+        "kind": "switch",
+        "checked": true
+      }
+    }
+  ]
 }

@@ -693,7 +693,8 @@ impl Controller {
             "assignShortcut" => {
                 if let Some(binding) = value.as_array()
                     && let Some(action) = binding.first().and_then(Value::as_str)
-                    && DEFAULT_CHORDS.iter().any(|(id, _)| *id == action)
+                    && (DEFAULT_CHORDS.iter().any(|(id, _)| *id == action)
+                        || action.starts_with("plugin:"))
                 {
                     let bindings = Arc::make_mut(&mut self.ui.shortcut_bindings);
                     bindings.remove(action);

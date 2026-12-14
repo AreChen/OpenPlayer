@@ -4,11 +4,11 @@
 
 OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，用户启用相应功能时才加载 AI 模型、计算运行库或独立服务。2.x 继续使用 Rust、GPUI Fast 和 libmpv，保持原生界面。libmpv 是唯一播放内核。
 
-**[OpenPlayer 2.1.0](../releases/v2.1.0.md) 和 Rust SDK 2.1.0 已发布。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
+**[OpenPlayer 2.2.0](../releases/v2.2.0.md) 正在本地验证。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
 
 ## 从哪里出发
 
-[2.0.5](../releases/v2.0.5.md) 是[本次性能比较](../../tools/benchmarks/windows-2.1.0.md)的基线。当前[工作区](../../Cargo.toml)包含独立版本的 [SDK 2.1.0](../../crates/openplayer-plugin-sdk/Cargo.toml)。七个官方插件中，字幕排版、片段导出和 IPTV 使用 Wasm。播放器仍负责截图、录制、编码和 GPU 效果处理。
+以 [2.1.1](../releases/v2.1.1.md) 为[本次同机对照](../../tools/benchmarks/windows-2.2.0.md)。[SDK 2.2](../plugins/video-providers.md) 延续 API 2。字幕排版、片段导出和 IPTV 使用 Wasm，截图、录制和编码由宿主提供。Windows x64 上，NR 与 XeMFG 分别由独立 DLL 调用厂商运行库。宿主负责设备、纹理、调度和呈现。增强管线当前只接收 8 位 SDR，HDR 和高位深视频使用普通播放。
 
 下表和后文描述开发计划。查找当前可用接口时，以 [SDK 定义](../../crates/openplayer-plugin-sdk/src/manifest.rs) 和 [宿主实现](../../apps/desktop/native/src/plugins.rs) 为准。
 
@@ -44,9 +44,9 @@ OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，�
 
 ## SDK 的开放范围
 
-**兼容性。** 播放器、SDK 和插件分别版本化。SDK 2.1 保留 `apiVersion: 2`、现有清单和 `openplayer_invoke_v2`。新增能力声明最低宿主版本和所需权限。2.0.5 会拒绝未知字段，发布时需保留兼容包，测试旧宿主选择更新的行为。安装失败保留可用包。破坏性协议变更留给下一个 SDK 主版本。
+**兼容性。** 播放器、SDK 和插件分别版本化。SDK 2.2 保留 `apiVersion: 2`、现有清单和 `openplayer_invoke_v2`。新增能力声明最低宿主版本和所需权限。2.0.5 会拒绝未知字段，发布时需保留兼容包，测试旧宿主选择更新的行为。安装失败保留可用包。破坏性协议变更留给下一个 SDK 主版本。
 
-**执行与界面。** Wasm 处理通用逻辑，受信任的 Native 扩展通过稳定 C ABI 执行高性能任务，Service 通过 IPC 连接独立进程。三者共用清单、配置、授权和更新。插件声明布局和交互，由 GPUI 绘制并继承主题、语言、动画和缩放。逐步覆盖控制栏、标题栏、侧栏、覆盖层、右键菜单、设置、媒体浏览器和独立窗口，保持无 WebView。
+**执行与界面。** Wasm 处理通用逻辑，受信任的 Native 扩展通过稳定 C ABI 执行高性能任务，Service 通过 IPC 连接独立进程。三者共用清单、配置、授权和更新。插件声明布局和交互，由 GPUI 绘制并继承主题、语言、动画和缩放。[SDK 2.2 扩展点](../plugins/native-sdk.md#launch-surfaces)已覆盖控制栏、标题栏、侧栏、覆盖层、右键菜单、设置、媒体浏览器的文件与目录菜单、快捷键和独立窗口，保持无 WebView。
 
 **生命周期与隐私。** 按清单声明和实际订阅按需激活。支持安装、启停、卸载、载入媒体、播放、暂停、跳转、切轨和结束事件。将媒体读取、播放控制、音视频采样与处理、字幕读写、网络、导出、GPU 计算和插件私有存储分别授权。禁用插件时撤销订阅、取消任务并释放资源。
 

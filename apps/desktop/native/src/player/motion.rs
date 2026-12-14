@@ -44,25 +44,20 @@ impl<Key: Clone + PartialEq> Entrance<Key> {
     }
 }
 
-pub(super) fn disclosure_frame(
+pub(super) fn sample_disclosure(
     state: &mut MotionState,
     open: bool,
     now: Duration,
     reduced: bool,
-    window: &mut Window,
 ) -> Frame {
-    request_frame(sample_disclosure(state, open, now, reduced), window)
-}
-
-fn sample_disclosure(state: &mut MotionState, open: bool, now: Duration, reduced: bool) -> Frame {
     let closed = Target::default().opacity(0.);
     let motion = Motion::new(Target::default().opacity(1.))
         .initial(closed)
         .exit(closed)
         .present(open)
         .transition(Transition::Tween(
-            Duration::from_millis(180),
-            Easing::EaseInOut,
+            Duration::from_millis(if open { 112 } else { 88 }),
+            Easing::EaseOut,
         ));
     state.sample(motion, now, reduced)
 }
@@ -116,8 +111,9 @@ mod tests {
     fn collapsing_a_row_retains_its_current_progress_until_exit_finishes() {
         let mut state = MotionState::default();
         sample_disclosure(&mut state, true, time(0), false);
-        let opened = sample_disclosure(&mut state, true, time(90), false);
-        let closing = sample_disclosure(&mut state, false, time(90), false);
+        let opened = sample_disclosure(&mut state, true, time(32), false);
+        assert!(opened.target().alpha() > 0.35);
+        let closing = sample_disclosure(&mut state, false, time(32), false);
         assert_eq!(closing.target().alpha(), opened.target().alpha());
         assert!(closing.is_mounted());
         assert!(!sample_disclosure(&mut state, false, time(350), false).is_mounted());

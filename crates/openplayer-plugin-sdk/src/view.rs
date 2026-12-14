@@ -1,4 +1,5 @@
 //! SDK 2.1 native views. Each event runs in a fresh instance without imports.
+use crate::Control;
 use crate::{Permission, PlaybackContext, RecordingFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -20,6 +21,9 @@ pub enum Placement {
     #[default]
     Panel,
     Sidebar,
+    QuickPanel,
+    Overlay,
+    Window,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -39,6 +43,13 @@ impl View {
         if version < semver::Version::new(2, 1, 0) || version.major != 2 {
             return Err("native views require a 2.x host from 2.1.0".into());
         }
+        if matches!(
+            self.placement,
+            Placement::QuickPanel | Placement::Overlay | Placement::Window
+        ) && version.minor < 2
+        {
+            return Err("quick panels, overlays and windows require host 2.2".into());
+        }
         if !self.events.is_empty() && !permissions.contains(&Permission::PlaybackRead) {
             return Err("playback events require playbackRead".into());
         }
@@ -54,6 +65,10 @@ impl View {
 pub enum ViewEvent {
     #[default]
     Open,
+    BrowserOpen {
+        path: String,
+        folder: bool,
+    },
     Click {
         id: String,
     },
@@ -84,6 +99,7 @@ pub struct ViewRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Component {
+    Control(Control),
     Label {
         text: String,
     },
@@ -175,6 +191,7 @@ impl ViewResponse {
         let mut inputs = 0;
         for component in &self.components {
             let (id, label) = match component {
+                Component::Control(control) if control.valid() => (&control.id, &control.label),
                 Component::Label { text } if valid(text) => continue,
                 Component::Button { id, label, .. } => (id, label),
                 Component::Row { id, label, detail } if valid(detail) => (id, label),

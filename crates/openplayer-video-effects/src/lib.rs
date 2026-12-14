@@ -5,6 +5,7 @@
 
 mod adapters;
 mod frame_generation;
+mod native;
 mod nr;
 mod source_pacing;
 mod xefg;
@@ -16,4 +17,4 @@ pub use nr::{
     VerifiedNrRuntime,
 };
 pub use source_pacing::SourcePacing;
-pub use xefg::{FrameGenerationResolution, PresentStatus, XeFgSurface};
+pub use xefg::{FrameGenerationResolution, GpuTimes, PresentStatus, XeFgSurface};

@@ -21,6 +21,8 @@ fn subtitles() -> PluginManifest {
         description: None,
         repository: None,
         runtime: None,
+        video_settings: Vec::new(),
+        icon_path: None,
         permissions: vec![Permission::SubtitleStyle],
         actions: vec![Action {
             id: "reset".into(),
@@ -483,4 +485,49 @@ fn subscriptions_require_a_wasm_runtime_and_playback_read() {
     assert!(manifest.validate().is_err());
     manifest.permissions.push(Permission::PlaybackRead);
     manifest.validate().unwrap();
+}
+
+#[test]
+fn launch_surfaces_and_selection_require_declared_capabilities() {
+    let fixture = include_bytes!("../../../tools/plugin-cli/examples/inspector/manifest.json");
+    let mut manifest = PluginManifest::from_json(fixture).unwrap();
+    assert_eq!(manifest.panel_contributions.len(), 5);
+    assert_eq!(
+        PluginManifest::from_json(manifest.to_json().unwrap().as_bytes()).unwrap(),
+        manifest
+    );
+    manifest
+        .permissions
+        .retain(|p| *p != Permission::BrowserSelection);
+    assert!(manifest.validate().is_err());
+    manifest.permissions.push(Permission::BrowserSelection);
+    let HostAction::OpenView { view } = &mut manifest.actions[0].command else {
+        panic!()
+    };
+    view.minimum_host_version = "2.1.0".into();
+    assert!(manifest.validate().is_err());
+    let mut action = subtitles();
+    action.panel_contributions = manifest.panel_contributions;
+    for c in &mut action.panel_contributions {
+        c.actions = vec!["reset".into()]
+    }
+    action.permissions.push(Permission::BrowserSelection);
+    assert!(action.validate().is_err());
+}
+
+#[test]
+fn icon_geometry_is_bounded_and_cannot_include_markup() {
+    use openplayer_plugin_sdk::valid_icon_path;
+    assert!(valid_icon_path("M 1 2 Q 2 3 4.5 6 H 20 V 6 Z"));
+    for invalid in [
+        "",
+        "M 1 2",
+        "M -1 2 L 2 3",
+        "M 1 2 L 200 10",
+        "M 3 4 L 2",
+        "M 1 2 L 3 4\"/><image",
+        "M 1 2 L NaN 2",
+    ] {
+        assert!(!valid_icon_path(invalid));
+    }
 }

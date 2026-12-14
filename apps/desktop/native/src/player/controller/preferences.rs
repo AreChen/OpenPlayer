@@ -28,7 +28,10 @@ pub(super) const DEFAULT_TRANSPORT_OPACITY: f64 = 0.54;
 
 const FIT_WINDOW: (&str, &str) = ("fitWindowToVideo", "Ctrl+H");
 
-pub(super) const DEFAULT_CHORDS: [(&str, &str); 14] = [
+const MONITOR: (&str, &str) = ("performanceMonitor", "Ctrl+Shift+P");
+pub(super) const DEFAULT_CHORDS: [(&str, &str); 14 + cfg!(windows) as usize] = [
+    #[cfg(windows)]
+    MONITOR,
     ("openMedia", "Ctrl+O"),
     ("togglePlayback", "Space"),
     ("restart", "R"),
@@ -56,11 +59,16 @@ fn decode_chords(value: &str) -> BTreeMap<String, String> {
     let Ok(mut stored) = serde_json::from_str::<BTreeMap<String, Option<String>>>(value) else {
         return default_chords();
     };
-    let (action, chord) = FIT_WINDOW;
-    // Older native profiles have no entry for the new action. A saved null is an explicit unbind.
-    if !stored.contains_key(action) && !stored.values().any(|value| value.as_deref() == Some(chord))
-    {
-        stored.insert(action.to_owned(), Some(chord.to_owned()));
+    for (action, chord) in [FIT_WINDOW, MONITOR] {
+        if !cfg!(windows) && action == MONITOR.0 {
+            continue;
+        }
+        // Older native profiles have no entry for the new action. A saved null is an explicit unbind.
+        if !stored.contains_key(action)
+            && !stored.values().any(|value| value.as_deref() == Some(chord))
+        {
+            stored.insert(action.to_owned(), Some(chord.to_owned()));
+        }
     }
     stored
         .into_iter()
@@ -74,6 +82,8 @@ fn encode_chords(bindings: &BTreeMap<String, String>) -> serde_json::Result<Stri
         .map(|(action, chord)| (action.as_str(), Some(chord.as_str())))
         .collect();
     stored.entry(FIT_WINDOW.0).or_insert(None);
+    #[cfg(windows)]
+    stored.entry(MONITOR.0).or_insert(None);
     serde_json::to_string(&stored)
 }
 
@@ -206,6 +216,15 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_shortcuts_round_trip_and_reset_without_changing_native_defaults() {
+        let mut bindings = default_chords();
+        let id = "plugin:example.inspector:inspect";
+        bindings.insert(id.into(), "Ctrl+Shift+I".into());
+        assert_eq!(decode_chords(&encode_chords(&bindings).unwrap()), bindings);
+        assert!(!default_chords().contains_key(id));
+    }
 
     #[test]
     fn supplies_the_new_fit_shortcut_to_existing_profiles() {

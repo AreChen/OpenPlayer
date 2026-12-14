@@ -25,7 +25,7 @@ use windows::{
 
 use super::{
     frame_generation::EnhancementConfig,
-    nr::{NeuralRenderingParameters, NrPreset, NrProcessor},
+    nr::{NeuralRenderingParameters, NrProcessor},
 };
 
 #[path = "xefg/abi.rs"]
@@ -34,6 +34,9 @@ mod abi;
 mod gpu;
 mod timing;
 
+pub(super) fn trace_enabled() -> bool {
+    abi::tracing_enabled()
+}
 use abi::{Engine, Marker, ResourceKind, trace, trace_frame};
 use gpu::{COLOR_FORMAT, FrameTextures, Gpu};
 
@@ -83,6 +86,13 @@ impl fmt::Display for EnhancementQueueStalled {
 
 impl std::error::Error for EnhancementQueueStalled {}
 
+#[derive(Default, Clone, Copy, Debug)]
+pub struct GpuTimes {
+    pub transfer: Option<f64>,
+    pub nr: Option<f64>,
+    pub presentation: Option<f64>,
+}
+
 pub struct XeFgSurface {
     session: Option<Session>,
 }
@@ -96,6 +106,8 @@ struct Session {
     nr_output: Option<ID3D12Resource>,
     nr: Option<NrProcessor>,
     textures: FrameTextures,
+    spare: Option<FrameTextures>,
+    resize_started: Option<Instant>,
     gpu: Gpu,
     presentation: Option<PresentationBacklog>,
     viewport: [u32; 2],
@@ -191,12 +203,11 @@ impl XeFgSurface {
                     trace("initialize DLSS NR on its processing queue");
                 }
                 NrProcessor::new(
-                    runtime.clone(),
+                    runtime,
                     gpu.neural_device(),
                     gpu.neural_queue(),
                     width,
                     height,
-                    NrPreset::Standard,
                 )
                 .context("initialize neural rendering")
             })
@@ -228,7 +239,7 @@ impl XeFgSurface {
             factory.CreateSwapChainForComposition(gpu.presentation_queue(), &desc, None)?
         };
         let (engine, swap_chain) = if let Some((runtime, factor)) = generation {
-            let mut engine = Engine::new(&runtime.directory, &gpu.device)?;
+            let mut engine = Engine::new(runtime, &gpu.device)?;
             let swap_chain =
                 engine.swap_chain(gpu.presentation_queue(), &composition_chain, factor)?;
             trace("set the DirectComposition swap chain scale");
@@ -252,6 +263,8 @@ impl XeFgSurface {
                 nr_output: None,
                 nr,
                 textures,
+                spare: None,
+                resize_started: None,
                 gpu,
                 presentation,
                 viewport,
@@ -271,12 +284,41 @@ impl XeFgSurface {
         Ok(surface)
     }
 
+    pub fn profile(&mut self, enabled: bool) -> (GpuTimes, [u32; 2]) {
+        let session = self.session.as_mut().unwrap();
+        (session.gpu.profile(enabled), session.textures.extent)
+    }
+
     pub fn composition_chain(&self) -> &IDXGISwapChain1 {
         &self.session.as_ref().unwrap().composition_chain
     }
 
     pub fn input_texture(&self) -> &ID3D11Texture2D {
         &self.session.as_ref().unwrap().textures.input
+    }
+
+    /// Apply changed parameter blocks after prepare has retired the previous input.
+    pub fn configure(
+        &mut self,
+        options: [openplayer_plugin_sdk::native::Settings; 2],
+    ) -> Result<()> {
+        let session = self.session.as_mut().unwrap();
+        if options[0].count > 0
+            && let Some(filter) = &session.nr
+        {
+            filter
+                .session
+                .configure(options[0])
+                .context(NeuralRenderingFailed)?;
+            session.nr_output = None;
+        }
+        if options[1].count > 0
+            && let Some(engine) = &session.engine
+        {
+            engine.session.configure(options[1])?;
+        }
+        session.reset_history = true;
+        Ok(())
     }
 
     pub fn set_nr_controls(&mut self, controls: NeuralRenderingParameters) -> bool {
@@ -468,18 +510,20 @@ impl XeFgSurface {
         });
         presented.context("present video effects swap chain")?;
         end.transpose()?;
-        let status = engine.map_or(
-            PresentStatus {
-                frames_presented: 1,
-                frame_generation_result: 0,
-                generation_enabled: false,
+        let status = engine.map_or_else(
+            || {
+                anyhow::Ok(PresentStatus {
+                    frames_presented: 1,
+                    frame_generation_result: 0,
+                    generation_enabled: false,
+                })
             },
             |engine| {
                 trace_frame(frame_id, "read XeMFG present status", || {
                     engine.present_status()
                 })
             },
-        );
+        )?;
         if let Some(presentation) = &mut session.presentation {
             let presents = if generate && status.generation_enabled {
                 status.frames_presented.max(1)
@@ -512,30 +556,43 @@ impl XeFgSurface {
         } else {
             viewport
         };
+        if session.textures.extent == extent {
+            session.resize_started = None;
+        }
         if session.viewport == viewport && session.textures.extent == extent {
             return Ok(true);
         }
         if session.textures.extent != extent {
-            if frame_generation {
-                // The CUDA presenter can still issue native presents after the
-                // application's last source copy has finished. Let those frames
-                // leave the old buffers before resizing the proxy.
-                if !session.drained_presentation()? {
-                    return Ok(false);
+            // Never wait on a D3D12 event on the window thread. A retry uses
+            // the latest viewport, coalescing stale interactive resize requests.
+            if !session.drained_presentation()? || !session.gpu.resize_barrier()? {
+                if session
+                    .resize_started
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    >= STALL_LIMIT
+                {
+                    return Err(EnhancementQueueStalled.into());
                 }
+                return Ok(false);
             }
+            session.resize_started = None;
             let [width, height] = extent;
-            let textures = FrameTextures::new(
-                &session.gpu,
-                width,
-                height,
-                frame_generation,
-                session.nr.is_some(),
-            )?;
+            let spare = session.spare.take().filter(|t| t.extent == extent);
+            let reused = spare.is_some();
+            let textures = match spare {
+                Some(t) => t,
+                None => FrameTextures::new(
+                    &session.gpu,
+                    width,
+                    height,
+                    frame_generation,
+                    session.nr.is_some(),
+                )?,
+            };
             if let Some(engine) = &mut session.engine {
                 engine.set_enabled(false)?;
             }
-            session.gpu.resize_barrier()?;
             unsafe {
                 session.swap_chain.ResizeBuffers(
                     0,
@@ -550,8 +607,18 @@ impl XeFgSurface {
                 *presentation =
                     PresentationBacklog::new(present_count(&session.composition_chain)?);
             }
-            session.textures = textures;
-            session.textures.initialize_guides(&mut session.gpu)?;
+            // Retain at most one small preset on this session's exact device
+            // topology. Reused guide textures are already in shader-read state.
+            let old = std::mem::replace(&mut session.textures, textures);
+            if matches!(
+                old.extent,
+                [1280, 720] | [720, 1280] | [1920, 1080] | [1080, 1920]
+            ) {
+                session.spare = Some(old);
+            }
+            if !reused {
+                session.textures.initialize_guides(&mut session.gpu)?;
+            }
             session.nr_output = None;
             if let Some(nr) = &mut session.nr {
                 nr.resize(width, height)

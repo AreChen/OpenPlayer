@@ -15,6 +15,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 
 pub(in crate::player) struct EnhancementPlayback {
+    pub options: [openplayer_plugin_sdk::native::Settings; 2],
     pub advancing: bool,
     pub generation: u64,
     // Inverting a rounded frame interval can make an equal NR cap appear lower.
@@ -72,11 +73,13 @@ pub(in crate::player) struct EnhancementSession {
     retry_frame: bool,
     pacing: SourcePacing,
     last_generated: Option<Instant>,
+    applied: [openplayer_plugin_sdk::native::Settings; 2],
     last_drawn_multiplier: Option<FrameGenerationFactor>,
     last_rendered_controls: Option<NeuralRenderingParameters>,
     monitor_refresh: Option<(Instant, Option<u32>)>,
     warmed: bool,
     show_after_present: bool,
+    profiling: bool,
     source_frames: u64,
     additional_frames: u64,
 }
@@ -108,11 +111,13 @@ impl EnhancementInitialization {
             retry_frame: false,
             pacing: SourcePacing::default(),
             last_generated: None,
+            applied: Default::default(),
             last_drawn_multiplier: None,
             last_rendered_controls: None,
             monitor_refresh: None,
             warmed: false,
             show_after_present: false,
+            profiling: false,
             source_frames: 0,
             additional_frames: 0,
         })
@@ -246,7 +251,7 @@ impl VideoRenderer {
             result,
         });
         self.draw(window)?;
-        window.request_animation_frame();
+        self.retry_requested = true;
         Ok(())
     }
 
@@ -343,7 +348,7 @@ impl VideoRenderer {
                         "XeMFG warmup timed out"
                     );
                     self.draw(window)?;
-                    window.request_animation_frame();
+                    self.retry_requested = true;
                     return Ok(None);
                 }
                 Err(_) => anyhow::bail!("XeMFG warmup worker exited"),
@@ -358,6 +363,14 @@ impl VideoRenderer {
             generation.generation = None;
             return Ok(None);
         }
+        if generation.profiling || self.metrics.is_some() {
+            generation.profiling = self.metrics.is_some();
+            let (times, extent) = generation.surface.profile(generation.profiling);
+            if let Some(metrics) = &mut self.metrics {
+                metrics.times = times;
+                metrics.extent = extent;
+            }
+        }
         let resolution = playback.frame_generation_resolution;
         let resized = bounds != generation.bounds
             || resolution != generation.config.frame_generation_resolution;
@@ -368,7 +381,7 @@ impl VideoRenderer {
             }
             let viewport = [bounds.size.width.0 as u32, bounds.size.height.0 as u32];
             if !generation.surface.resize(viewport, resolution)? {
-                window.request_animation_frame();
+                self.retry_requested = true;
                 return Ok(None);
             }
             self.surface
@@ -403,7 +416,7 @@ impl VideoRenderer {
             && generation.generation.is_some()
             && !generation.surface.timeline_discontinuity_ready()?
         {
-            window.request_animation_frame();
+            self.retry_requested = true;
             return Ok(None);
         }
         if generation_discontinuity || nr_rate_changed || factor != generation.last_drawn_multiplier
@@ -414,12 +427,14 @@ impl VideoRenderer {
         if let Some(factor) = factor
             && !generation.surface.set_multiplier(factor)?
         {
-            window.request_animation_frame();
+            self.retry_requested = true;
             return Ok(None);
         }
         let updated = self.render.updated();
         let reset = generation_discontinuity;
-        let controls_pending = nr_active && generation.last_rendered_controls != Some(controls);
+        let changed = generation.applied != playback.options;
+        let controls_pending =
+            changed || (nr_active && generation.last_rendered_controls != Some(controls));
         if !updated
             && !reset
             && !generation.retry_frame
@@ -448,10 +463,18 @@ impl VideoRenderer {
         {
             // Keep displaying the last enhanced frame. Consume the update before libmpv
             // draws RGBA or NR evaluates, and preserve audio and media timing.
+            if let Some(m) = &mut self.metrics
+                && !info.repeat
+            {
+                m.skipped(true);
+            }
             self.render.skip_frame()?;
             return Ok(None);
         }
         if !generation.surface.prepare()? {
+            if let Some(m) = &mut self.metrics {
+                m.blocked(now);
+            }
             generation.pacing.blocked();
             if generation.pacing.defer_once(
                 now,
@@ -459,12 +482,15 @@ impl VideoRenderer {
             ) {
                 // A short presentation backlog often clears before the next source frame.
                 // Return to GPUI instead of waiting on the GPU or discarding the frame.
-                window.request_animation_frame();
+                self.retry_requested = true;
             } else if disposable_update {
+                if let Some(m) = &mut self.metrics {
+                    m.skipped(false);
+                }
                 self.render.skip_frame()?;
             } else {
                 generation.retry_frame = true;
-                window.request_animation_frame();
+                self.retry_requested = true;
             }
             let activity = generation.frame_activity(now, true);
             return Ok(Some(
@@ -475,7 +501,11 @@ impl VideoRenderer {
             || (factor.is_some()
                 && new_frame
                 && self.render.frame_lateness(info.target_time) > interval.saturating_mul(2));
-        let controls_changed = generation.surface.set_nr_controls(controls);
+        if changed {
+            generation.surface.configure(playback.options)?;
+            generation.applied = playback.options;
+        }
+        let controls_changed = generation.surface.set_nr_controls(controls) || changed;
         let generate = factor.is_some() && playback.advancing && new_frame && !late && !reset;
         let process = reset
             || retrying
@@ -491,9 +521,25 @@ impl VideoRenderer {
             self.warm_first_pair(window, frame_ms)?;
             return Ok(None);
         }
+        let start = self.metrics.as_ref().map(|_| Instant::now());
         let status = generation
             .surface
             .present(frame_ms, reset_history, generate, process)?;
+        if let Some(metrics) = &mut self.metrics {
+            let extra = if generate && status.generation_enabled {
+                status.frames_presented.saturating_sub(1)
+            } else {
+                0
+            };
+            metrics.submitted(
+                generation.surface.composition_chain(),
+                new_frame,
+                nr_active && process,
+                extra,
+                late,
+                start.unwrap().elapsed(),
+            );
+        }
         self.render.report_swap();
         if let Some(cadence) = &mut self.cadence {
             cadence.submitted(generation.surface.composition_chain());

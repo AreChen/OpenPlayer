@@ -13,7 +13,7 @@ use super::{PlayerView, playback_controls};
 use crate::player::video::VideoEffect;
 use crate::player::{
     locale,
-    motion::disclosure_frame,
+    motion::sample_disclosure,
     theme::icon,
     widgets::{command, heading, item_id, text_button, tooltip},
 };
@@ -31,16 +31,8 @@ pub(super) struct DetailMotion {
 impl DetailMotion {
     fn body(&self, details: Div, open: bool) -> Div {
         let height = self.height.clone();
-        let animating = self.animating;
         let measure = canvas(
-            move |bounds, window, _| {
-                if height.replace(bounds.size.height) != bounds.size.height
-                    && animating
-                    && window.visibility().is_visible()
-                {
-                    window.request_animation_frame();
-                }
-            },
+            move |bounds, _, _| height.set(bounds.size.height),
             |_, _, _, _| {},
         )
         .absolute()
@@ -52,7 +44,6 @@ impl DetailMotion {
             .flex_col()
             .flex_none()
             .overflow_hidden()
-            .opacity(self.progress)
             .when(self.animating, |el| {
                 el.h((self.height.get() * self.progress).max(px(0.5)))
             })
@@ -69,13 +60,37 @@ impl DetailMotion {
 }
 
 impl PlayerView {
+    #[cfg(all(test, windows))]
+    pub(in crate::player::player_view) fn plugin_details_settled(
+        &self,
+        expected: Option<&str>,
+    ) -> bool {
+        let details = &self.plugins.detail_motion;
+        self.plugins.detail_tick.is_none()
+            && self.plugins.expanded_plugin.as_deref() == expected
+            && match expected {
+                Some(id) => {
+                    details.len() == 1
+                        && details.get(id).is_some_and(|m| {
+                            !m.animating && m.progress == 1. && m.height.get() > px(0.)
+                        })
+                }
+                None => details.is_empty(),
+            }
+    }
+
     pub(in crate::player::player_view) fn animate_plugin_details(
         &mut self,
         now: Duration,
         reduced: bool,
         window: &mut Window,
+        _cx: &Context<Self>,
     ) {
         if self.ui.settings.as_deref() != Some("plugins") {
+            #[cfg(windows)]
+            {
+                self.plugins.detail_tick = None;
+            }
             return;
         }
         let details = &mut self.plugins.detail_motion;
@@ -84,17 +99,31 @@ impl PlayerView {
             details.insert(id.clone(), DetailMotion::default());
         }
         details.retain(|id, motion| {
-            let frame = disclosure_frame(
-                &mut motion.state,
-                expanded == Some(id),
-                now,
-                reduced,
-                window,
-            );
+            let frame = sample_disclosure(&mut motion.state, expanded == Some(id), now, reduced);
             motion.progress = frame.target().alpha();
             motion.animating = frame.is_animating();
             frame.is_mounted()
         });
+        if window.visibility().is_visible() && details.values().any(|m| m.animating) {
+            // The Windows HWND wake-up also runs for GPUI's on_next_frame callback.
+            // Coalesce idle disclosure ticks, while letting video draws sample freely.
+            #[cfg(windows)]
+            if self.plugins.detail_tick.is_none() {
+                self.plugins.detail_tick = Some(_cx.spawn(async move |owner, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(12))
+                        .await;
+                    let _ = owner.update(cx, |view, cx| {
+                        view.plugins.detail_tick = None;
+                        if view.ui.settings.as_deref() == Some("plugins") {
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+            #[cfg(unix)]
+            window.request_animation_frame();
+        }
     }
 
     pub(in crate::player) fn plugin_settings(&self, wide: bool, cx: &Context<Self>) -> Div {
@@ -203,12 +232,7 @@ impl PlayerView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.palette;
-        let glyph = plugin
-            .playback_control
-            .as_ref()
-            .map_or("plugin", |control| {
-                playback_controls::control_icon(control.icon)
-            });
+        let glyph = playback_controls::playback_icon(plugin);
         let name = plugin.name.get(chinese).to_owned();
         let status = self.ui.label(if enabled {
             "plugins.enabled"
@@ -220,13 +244,19 @@ impl PlayerView {
         } else {
             palette.muted
         };
-        let caret = icon("chevronRight", palette.muted, 13.)
-            .with_transformation(Transformation::rotate(radians(FRAC_PI_2 * progress)));
+        let open = self.plugins.expanded_plugin.as_deref() == Some(plugin.id.as_str());
+        let caret = icon(
+            "chevronRight",
+            if open { palette.accent } else { palette.muted },
+            13.,
+        )
+        .with_transformation(Transformation::rotate(radians(FRAC_PI_2 * progress)));
         let header = div()
             .id(item_id("plugin-details", &plugin.id))
             .flex()
             .items_center()
             .min_h(px(46.))
+            .when(open, |header| header.bg(palette.control))
             .gap_2()
             .px_3()
             .py_1()
@@ -311,6 +341,12 @@ impl PlayerView {
     ) -> Div {
         let palette = self.palette;
         let ui = &self.ui;
+        let trusted_only = plugin.runtime == Some(openplayer_plugin_sdk::Runtime::Native)
+            && self
+                .plugins
+                .registry
+                .as_ref()
+                .is_some_and(|r| !r.is_bundled(&plugin.id));
         let actions = plugin
             .actions
             .iter()
@@ -381,6 +417,28 @@ impl PlayerView {
                             .child(ui.label(permission_label(*permission)))
                     })),
             )
+            .when(trusted_only, |el| {
+                let fingerprint = self
+                    .plugins
+                    .registry
+                    .as_ref()
+                    .and_then(|r| r.approval_key(&plugin.id))
+                    .and_then(|s| s.rsplit_once('@'))
+                    .map(|(_, s)| s)
+                    .unwrap_or_default();
+                el.child(
+                    div()
+                        .text_color(palette.danger)
+                        .text_size(px(12.))
+                        .child(ui.label("plugins.nativeTrust")),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(palette.muted)
+                        .child(format!("SHA-256 · {fingerprint}")),
+                )
+            })
             .children(self.plugin_repository_controls(plugin, cx))
             .child(
                 div()
@@ -398,6 +456,8 @@ impl PlayerView {
                             item_id("plugin-enabled", &plugin.id),
                             ui.label(if enabled {
                                 "plugins.disable"
+                            } else if trusted_only {
+                                "plugins.nativeEnable"
                             } else {
                                 "plugins.enable"
                             }),
@@ -455,6 +515,7 @@ impl PlayerView {
 fn permission_label(permission: Permission) -> &'static str {
     match permission {
         Permission::NativeView => "plugins.nativeView",
+        Permission::BrowserSelection => "plugins.browserSelection",
         Permission::PlaybackRead => "plugins.playbackRead",
         Permission::Network => "plugins.network",
         Permission::Storage => "plugins.storage",

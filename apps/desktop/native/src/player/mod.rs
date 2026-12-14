@@ -157,6 +157,13 @@ fn run_player() -> Result<()> {
             move |window, cx| {
                 #[cfg(target_os = "macos")]
                 window.set_native_titlebar_visibility(false);
+                let main_id = gpui::Window::window_handle(window).window_id();
+                cx.on_window_closed(move |cx, id| {
+                    if id == main_id {
+                        cx.quit()
+                    }
+                })
+                .detach();
                 let controller = Controller::new(options.media);
                 cx.new(|cx| {
                     PlayerView::new(
@@ -170,14 +177,17 @@ fn run_player() -> Result<()> {
                 })
             },
         );
-        if let Err(error) = window {
-            *result.borrow_mut() = Some(error);
-            cx.quit();
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        if let Ok(handle) = window {
-            cx.spawn(async move |cx| {
+
+        cx.spawn(async move |cx| {
+            let window = window.await;
+            if let Err(error) = window {
+                *result.borrow_mut() = Some(error);
+                cx.update(|app| app.quit());
+                return;
+            }
+            cx.update(|app| app.activate(true));
+            #[cfg(target_os = "macos")]
+            if let Ok(handle) = window {
                 while let Some(paths) = opened_files.recv().await {
                     if handle
                         .update(cx, |view, _, cx| {
@@ -188,11 +198,9 @@ fn run_player() -> Result<()> {
                         break;
                     }
                 }
-            })
-            .detach();
-        }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+            }
+        })
+        .detach();
     });
 
     match launch_error.borrow_mut().take() {

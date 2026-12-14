@@ -15,14 +15,39 @@ impl PlayerView {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let view = self.plugins.view.as_mut()?;
+        let devices = vec![if locale::resolve_language(&self.ui.language) == "zh-CN" {
+            "自动".to_string()
+        } else {
+            "Auto".to_string()
+        }];
+        #[cfg(windows)]
+        let devices = {
+            let mut list = devices;
+            if let Some(Ok(adapters)) = &self.plugins.compute_adapters {
+                list.extend(
+                    adapters
+                        .iter()
+                        .enumerate()
+                        .map(|(index, gpu)| format!("{} · {} {}", index + 1, gpu.name, gpu.pci)),
+                );
+            }
+            list
+        };
         let palette = self.palette;
         let frame = view.entrance.frame(Some(&()), now, reduced, window);
         let viewport = window.viewport_size();
-        let side = view.spec.placement == Placement::Sidebar;
+        let side = view.spec.placement != Placement::Panel;
+        let bottom = view.spec.placement == Placement::QuickPanel;
+        let overlay = view.spec.placement == Placement::Overlay;
+        let detached = view.spec.placement == Placement::Window;
         let width = (viewport.width - px(24.))
             .min(px(if side { 366. } else { 430. }))
             .max(px(120.));
-        let height = (viewport.height - px(124.)).max(px(108.));
+        let height = if detached {
+            viewport.height
+        } else {
+            (viewport.height - px(124.)).max(px(108.))
+        };
         let mut body = div()
             .id("guest-content")
             .flex()
@@ -33,8 +58,8 @@ impl PlayerView {
         let busy = view.working || view.job.is_some();
         let mut buttons = Vec::new();
         for component in view
-            .components
-            .iter()
+            .controls
+            .visible(&view.components)
             .map(Some)
             .chain(std::iter::once(None))
         {
@@ -49,6 +74,19 @@ impl PlayerView {
                 );
             }
             match component {
+                Some(Component::Control(c)) => {
+                    body = body.child(
+                        controls::Controls {
+                            target: controls::Target::Guest,
+                            form: &view.controls,
+                            devices: &devices,
+                            palette,
+                            busy,
+                            cx,
+                        }
+                        .render(c),
+                    );
+                }
                 Some(Component::Label { text }) => {
                     body = body.child(
                         div()
@@ -145,9 +183,11 @@ impl PlayerView {
             } else {
                 (viewport.width - width) * 0.5
             })
-            .top(px(46. + frame.target().y_px()))
+            .when(bottom, |el| el.bottom(px(96. - frame.target().y_px())))
+            .when(!bottom, |el| el.top(px(46. + frame.target().y_px())))
             .w(width)
             .max_h(height)
+            .when(detached, |el| el.top_0().right_0().w_full().h_full())
             .opacity(frame.target().alpha().clamp(0., 1.))
             .overflow_hidden()
             .flex()
@@ -155,7 +195,15 @@ impl PlayerView {
             .gap_3()
             .p_4()
             .rounded(px(16.))
-            .bg(palette.strong)
+            .when(detached, |el| el.rounded_none())
+            .bg(if overlay {
+                gpui::Rgba {
+                    a: 0.78,
+                    ..palette.strong
+                }
+            } else {
+                palette.strong
+            })
             .border_1()
             .border_color(palette.line)
             .text_size(px(13.))
@@ -199,7 +247,10 @@ impl PlayerView {
             })
             .when_some(view.job.as_ref(), |el, work| {
                 let value = work.progress.load(Ordering::Relaxed);
-                el.child(
+                el.when(value > 0, |el| {
+                    el.child(controls::progress("work", &view.title, value, palette))
+                })
+                .child(
                     div()
                         .flex_none()
                         .flex()

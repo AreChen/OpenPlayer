@@ -72,8 +72,19 @@ pub(super) fn control_icon(icon: PlaybackControlIcon) -> &'static str {
     }
 }
 
-fn playback_icon(plugin: &PluginManifest) -> &'static str {
-    control_icon(
+pub(super) fn plugin_icon(
+    plugin: &PluginManifest,
+    fallback: PlaybackControlIcon,
+) -> gpui::SharedString {
+    plugin.icon_path.as_ref().map_or_else(
+        || control_icon(fallback).into(),
+        |path| format!("plugin-icon:{path}").into(),
+    )
+}
+
+pub(super) fn playback_icon(plugin: &PluginManifest) -> gpui::SharedString {
+    plugin_icon(
+        plugin,
         plugin
             .playback_control
             .as_ref()

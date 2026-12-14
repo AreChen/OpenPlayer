@@ -100,8 +100,15 @@ impl PlayerView {
             EntryKind::Video | EntryKind::Audio => &files,
         };
         let size = window.viewport_size();
-        let width = px(196.);
-        let height = px(12. + actions.len() as f32 * 33.);
+        let extra = match menu.kind {
+            EntryKind::Other => vec![],
+            EntryKind::Folder => self.plugin_menu_rows(Some((&menu.path, true)), cx),
+            _ => self.plugin_menu_rows(Some((&menu.path, false)), cx),
+        };
+        let width =
+            px(if extra.is_empty() { 196. } else { 244. }).min((size.width - px(16.)).max(px(64.)));
+        let height = px(12. + (actions.len() + extra.len()) as f32 * 33.)
+            .min((size.height - px(16.)).max(px(32.)));
         let left = menu.position.x.min(size.width - width - px(8.)).max(px(8.));
         let top = menu
             .position
@@ -149,37 +156,45 @@ impl PlayerView {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .children(actions.iter().enumerate().map(
-                        |(index, &(action, glyph, label))| {
-                            let path = path.clone();
-                            row(("quick-entry-action", index), palette, false)
-                                .gap_2()
-                                .text_size(px(13.))
-                                .cursor_pointer()
-                                .child(icon(glyph, palette.accent, 14.))
-                                .child(self.ui.label(label))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.close_quick_entry_context(cx);
-                                    match action {
-                                        Action::Play => view.play_quick_entry(path.clone(), cx),
-                                        Action::EnterFolder => {
-                                            view.quick_open_directory(path.clone(), cx)
+                    .id("browser-entry-menu")
+                    .max_h(height)
+                    .overflow_y_scroll()
+                    .children(
+                        actions
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &(action, glyph, label))| {
+                                let path = path.clone();
+                                row(("quick-entry-action", index), palette, false)
+                                    .flex_none()
+                                    .gap_2()
+                                    .text_size(px(13.))
+                                    .cursor_pointer()
+                                    .child(icon(glyph, palette.accent, 14.))
+                                    .child(self.ui.label(label))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.close_quick_entry_context(cx);
+                                        match action {
+                                            Action::Play => view.play_quick_entry(path.clone(), cx),
+                                            Action::EnterFolder => {
+                                                view.quick_open_directory(path.clone(), cx)
+                                            }
+                                            Action::ToggleFolderFavorite => {
+                                                view.toggle_quick_favorite(path.clone(), cx)
+                                            }
+                                            Action::ToggleMediaFavorite => {
+                                                view.toggle_quick_media_favorite(path.clone(), cx)
+                                            }
+                                            Action::Reveal => view.reveal_quick_entry(&path, cx),
+                                            Action::MediaProperties => {
+                                                view.open_quick_media_properties(path.clone(), cx)
+                                            }
                                         }
-                                        Action::ToggleFolderFavorite => {
-                                            view.toggle_quick_favorite(path.clone(), cx)
-                                        }
-                                        Action::ToggleMediaFavorite => {
-                                            view.toggle_quick_media_favorite(path.clone(), cx)
-                                        }
-                                        Action::Reveal => view.reveal_quick_entry(&path, cx),
-                                        Action::MediaProperties => {
-                                            view.open_quick_media_properties(path.clone(), cx)
-                                        }
-                                    }
-                                    cx.stop_propagation();
-                                }))
-                        },
-                    )),
+                                        cx.stop_propagation();
+                                    }))
+                            }),
+                    )
+                    .children(extra),
             )
     }
 }

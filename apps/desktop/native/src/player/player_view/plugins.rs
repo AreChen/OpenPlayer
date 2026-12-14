@@ -1,6 +1,7 @@
 mod capture;
+mod extensions;
 #[cfg(windows)]
-mod frame_generation;
+pub(super) mod frame_generation;
 mod playback_controls;
 mod settings;
 mod subtitle_style;
@@ -8,7 +9,7 @@ mod tracks;
 mod updates;
 mod views;
 #[cfg(all(test, windows))]
-pub(super) use views::probe_views;
+pub(super) use views::{probe_extensions, probe_views};
 
 #[cfg(windows)]
 pub(super) use frame_generation::EffectChoice;
@@ -44,6 +45,8 @@ pub(super) struct PluginPanel {
     message: Option<String>,
     expanded_plugin: Option<String>,
     detail_motion: BTreeMap<String, settings::DetailMotion>,
+    #[cfg(windows)]
+    detail_tick: Option<gpui::Task<()>>,
     updates: BTreeMap<String, updates::UpdateStatus>,
     playback_control_popup: Option<PlaybackControlPopup>,
     playback_popup_entrance: Entrance<PlaybackControlPopup>,
@@ -180,6 +183,23 @@ impl PlayerView {
         origin: ActionOrigin,
         cx: &mut Context<Self>,
     ) {
+        self.invoke_with_event(
+            plugin,
+            action,
+            origin,
+            openplayer_plugin_sdk::ViewEvent::Open,
+            cx,
+        );
+    }
+
+    fn invoke_with_event(
+        &mut self,
+        plugin: String,
+        action: String,
+        origin: ActionOrigin,
+        event: openplayer_plugin_sdk::ViewEvent,
+        cx: &mut Context<Self>,
+    ) {
         let Some(registry) = self.plugins.registry.clone() else {
             return;
         };
@@ -226,7 +246,7 @@ impl PlayerView {
                         anyhow::bail!("plugin has no command for this playback state")
                     };
                     if let HostAction::OpenView { view: spec } = effect {
-                        view.open_guest_view(invoked_plugin, action, spec, cx);
+                        view.open_guest_view(invoked_plugin, action, spec, event, cx);
                         return Ok(());
                     }
                     view.apply_plugin_action(effect, &invoked_plugin, origin, source.as_deref(), cx)

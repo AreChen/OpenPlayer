@@ -49,8 +49,15 @@ impl PlayerView {
     ) -> Div {
         let palette = self.palette;
         let viewport = window.viewport_size();
-        let height = px((menu.items.len() as f32 * 30. + 18.).min(520.))
+        let extra = self.plugin_menu_rows(None, cx);
+        let height = px((((menu.items.len() + extra.len()) as f32) * 32. + 18.).min(520.))
             .min((viewport.height - px(16.)).max(px(20.)));
+        // Keep extension actions near the top, between the open and playback groups.
+        let split = menu
+            .items
+            .iter()
+            .position(|item| item.divider)
+            .unwrap_or(menu.items.len());
         let MenuPosition::Pointer { x, y } = menu.position;
         let x = px(x).max(px(8.)).min(viewport.width - px(258.));
         let y = px(y).max(px(8.)).min(viewport.height - height - px(8.));
@@ -72,42 +79,48 @@ impl PlayerView {
                     .id("context-menu")
                     .max_h(height - px(8.))
                     .overflow_y_scroll()
-                    .children(menu.items.iter().map(|item| {
-                        if item.divider {
-                            return div()
-                                .h(px(1.))
-                                .my_1()
-                                .mx_2()
-                                .bg(palette.line)
-                                .into_any_element();
-                        }
-                        let mut entry = row(item_id("context-item", &item.id), palette, false)
-                            .gap_2()
-                            .min_h(px(29.))
-                            .text_size(px(13.));
-                        if let Some(glyph) = item.icon.as_ref() {
-                            entry = entry.child(icon(glyph.clone(), palette.accent, 15.));
-                        }
-                        entry = entry.child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .child(item.label.clone().unwrap_or_default()),
-                        );
-                        if let Some(shortcut) = item.shortcut.as_ref() {
+                    .children({
+                        let mut rows = menu.items.iter().map(|item| {
+                            if item.divider {
+                                return div()
+                                    .h(px(1.))
+                                    .my_1()
+                                    .mx_2()
+                                    .bg(palette.line)
+                                    .into_any_element();
+                            }
+                            let mut entry = row(item_id("context-item", &item.id), palette, false)
+                                .gap_2()
+                                .min_h(px(29.))
+                                .text_size(px(13.));
+                            if let Some(glyph) = item.icon.as_ref() {
+                                entry = entry.child(icon(glyph.clone(), palette.accent, 15.));
+                            }
                             entry = entry.child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(palette.faint)
-                                    .child(shortcut.clone()),
+                                    .flex_1()
+                                    .truncate()
+                                    .child(item.label.clone().unwrap_or_default()),
                             );
-                        }
-                        let enabled = !item.disabled
-                            && (item.id != "fitWindowToVideo"
-                                || (!window.is_fullscreen() && !window.is_maximized()));
-                        command(entry, "contextItem", json!(item.id), enabled, cx)
-                            .into_any_element()
-                    })),
+                            if let Some(shortcut) = item.shortcut.as_ref() {
+                                entry = entry.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(palette.faint)
+                                        .child(shortcut.clone()),
+                                );
+                            }
+                            let enabled = !item.disabled
+                                && (item.id != "fitWindowToVideo"
+                                    || (!window.is_fullscreen() && !window.is_maximized()));
+                            command(entry, "contextItem", json!(item.id), enabled, cx)
+                                .into_any_element()
+                        });
+                        let mut entries = rows.by_ref().take(split).collect::<Vec<_>>();
+                        entries.extend(extra);
+                        entries.extend(rows);
+                        entries
+                    }),
             )
     }
 

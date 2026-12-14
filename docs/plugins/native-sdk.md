@@ -9,8 +9,8 @@ OpenPlayer 2.0.1 introduced native plugins. This guide covers the API in the cur
 | Network Stream | Open the player's stream URL dialog and play a network source. |
 | Capture Tools | Save PNG, JPEG or WebP screenshots and record the current media as MKV, MP4 or TS. The camera button opens the capture panel. |
 | Subtitle Typography | Extend **Tracks & Subtitles** with font, size, scale, letter spacing, position, color, outline and shadow controls. A Rust guest also offers three quick scale presets in **Settings → Plugins**. |
-| XeFG (development) | Open the player's CUDA XeMFG settings on Windows x64. |
-| DLSS NR (development) | Open the player's neural rendering settings on Windows x64. |
+| XeFG | Open the player's CUDA XeMFG settings on Windows x64. |
+| DLSS NR | Open the player's neural rendering settings on Windows x64. |
 
 ## Build and install a plugin
 
@@ -20,9 +20,40 @@ The [official plugin workspace](https://github.com/AreChen/openplayer-plugins/tr
 
 1. Give the package a unique ID and declare its localized name, actions and required permissions in a `PluginManifest`. Generate the `.opplugin.json` file with the SDK. An action can directly invoke a typed player command.
 2. For behavior that depends on playback state, build a Rust `cdylib` for `wasm32-unknown-unknown`. Export a callback using `openplayer_plugin_sdk::export_plugin!`. It receives the chosen action index and a snapshot containing loaded/paused state, position, duration and subtitle scale. Return the index of the declared command to invoke, or `None` to skip it.
-3. In **Settings → Plugins**, open the plugins folder. Copy `your-plugin.opplugin.json` and, for a programmable plugin, its matching `your-plugin.wasm` into this folder. Choose **Rescan plugins**. Review the listed permissions and enable your plugin. The bundled plugins are enabled on first use. OpenPlayer asks you to enable an external package again after its manifest or code changes.
+3. In **Settings → Plugins**, open the plugins folder. Keep `your-plugin.opplugin.json` and its matching `your-plugin.wasm` (if required) together in this folder or one direct subfolder such as `plugins/ins/`. OpenPlayer scans the root first and skips deeper directories.
+4. Choose **Rescan plugins**. Review the listed permissions and enable your plugin. The bundled plugins are enabled on first use. OpenPlayer asks you to enable an external package again after its manifest or code changes.
 
 The native host executes guest code with Wasmi. It limits memory and execution fuel. OpenPlayer validates each action against the package's permissions and handles native commands on behalf of the plugin. [Package and permission definitions](../../crates/openplayer-plugin-sdk/src/manifest.rs)
+
+## SDK 2.2
+
+See [video providers and shared controls](video-providers.md) for the Win64 DLL contract, trust model, developer example and the controls available to API 2 views.
+
+### Launch surfaces
+
+The [Inspector manifest](../../tools/plugin-cli/examples/inspector/manifest.json) and [Rust guest](../../tools/plugin-cli/examples/inspector/src/lib.rs) demonstrate a single action available from multiple surfaces. Use a unique entry per slot in `panelContributions`. Each entry lists its declared action IDs in display order. Older hosts reject new slots, so retain prior API 2 packages for those users.
+
+| Slot | Behavior |
+| --- | --- |
+| `titlebar` | A button in windowed mode. The tooltip includes the plugin name and localized action. |
+| `playerMenu` | A player context menu item. A configured shortcut appears at the right. |
+| `browserMedia`, `browserFolder` | A context menu item for playable files or folders. Requires the `browserSelection` permission and a Wasm view requiring 2.2.0 or later. |
+| `shortcuts` | An unbound row in Settings → Shortcuts. The user picks the chord. Binding IDs use the plugin ID and action ID. Disabling the plugin removes the entry and stops dispatch. |
+| `tracks` | Existing track panel contributions remain supported. |
+
+When invoked through the browser, the initial event is `ViewEvent::BrowserOpen { path, folder }` instead of `Open`. The guest receives the selected path once. There is no filesystem handle or directory listing. The runtime checks the resolved action and matching selection slot, even when the Wasm selector redirects a call. The initial event cannot request a job or save a preference. Respect the sensitivity of paths. Keep the value in temporary view state only when necessary.
+
+Use `placement: "window"` and `minimumHostVersion: "2.2.0"` for an independent GPUI window. There is one active guest view per player. Opening another supersedes the previous session. Closing, disabling or rescanning releases the session and cancels its work. A window creation error falls back to the inline panel.
+
+An optional manifest-level `iconPath` draws a theme-colored stroke on a 24 × 24 grid. Separate commands and coordinates with spaces. Use absolute M, L, H, V, Q, C and Z commands, repeat each command explicitly, and keep the path within 1024 bytes. The SDK accepts coordinates from 0 to 24. Markup, URLs and scripts are rejected.
+
+Build from the player root. On Windows, the optional isolated probe automatically enables the locally built example in its own temporary profile.
+
+```powershell
+cargo run --locked -p openplayer-plugin -- package tools/plugin-cli/examples/inspector target/inspector
+cargo run --locked -p openplayer-plugin -- check target/inspector/example.inspector.opplugin.json
+./tools/benchmarks/windows-effects.ps1 -Cases extensions -Example target/inspector -Media C:/test/clip.mp4
+```
 
 ## Native views in SDK 2.1
 
@@ -178,8 +209,8 @@ Both Windows video effects have a **Compute GPU** control. Devices are listed by
 The `frameGeneration` permission authorizes `openPanel` with `panel: "frameGeneration"`. Existing packages can continue using `openFrameGeneration`. The host controls activation, media frames, graphics devices and DLL loading. The official catalog emits the `xefg.opplugin.json` manifest. [Host action](../../crates/openplayer-plugin-sdk/src/manifest.rs)
 
 1. Choose the XeFG button on the playback bar and open its runtime folder. The same controls are available under **Settings → Plugins → Open XeFG settings…**. The folder is `storage/video-runtimes/xefg` under the current profile.
-2. Copy `libxess_fg.dll` and `libxell.dll` from your existing CUDA XeMFG runtime into that folder. OpenPlayer verifies the byte lengths and SHA-256 hashes of the pair listed below. [Runtime verification](../../crates/openplayer-video-effects/src/frame_generation.rs)
-3. Play a seekable local SDR video with a known frame rate and choose **2×**, **4×** or **6×**. The target is the rate entering frame generation multiplied by the selected factor. A 30 fps input with 4× selected targets 120 fps. If NR is limited to 15 fps, the same multiplier targets 60 fps. The panel shows the screen refresh separately. Switching multipliers drains submitted frames and reuses the active swap chain. A late input can still be presented as a base frame, and interpolation resumes when timely inputs return. If a graphics queue stalls, playback continues and the panel reports the failing stage.
+2. Copy `libxess_fg.dll` and `libxell.dll` from your existing CUDA XeMFG runtime into that folder. The XeMFG provider verifies the byte lengths and SHA-256 hashes of the pair listed below. [Runtime verification](https://github.com/AreChen/openplayer-plugins/blob/main/native/gpu/xefg/src/runtime.rs)
+3. Play a seekable local 8-bit SDR video with a known frame rate and choose **2×**, **4×** or **6×**. The target is the rate entering frame generation multiplied by the selected factor. A 30 fps input with 4× selected targets 120 fps. If NR is limited to 15 fps, the same multiplier targets 60 fps. The panel shows the screen refresh separately. Switching multipliers drains submitted frames and reuses the active swap chain. A late input can still be presented as a base frame, and interpolation resumes when timely inputs return. If a graphics queue stalls, playback continues and the panel reports the failing stage.
 4. Under **Processing resolution**, choose **Original**, **1080p** or **720p**. Original is the default and uses the playback area's physical pixel size. The other options fit the picture within 1920 × 1080 or 1280 × 720 in landscape and swap the limits in portrait. This setting also applies to DLSS NR when both effects are active. OpenPlayer remembers the selection.
 
 | Runtime file | Bytes | SHA-256 |
@@ -191,10 +222,10 @@ The player shares libmpv's D3D11 video frames with D3D12 on the same adapter and
 
 ## DLSS NR on Windows x64
 
-The official catalog emits `dlssnr.opplugin.json` with package ID `dev.openplayer.dlssnr`. The `neuralRendering` permission authorizes `openPanel` with `panel: "neuralRendering"`. Existing packages can continue using `openNeuralRendering`. The player controls GPU eligibility, runtime validation and activation. [Host action](../../crates/openplayer-plugin-sdk/src/manifest.rs)
+The official catalog emits `dlssnr.opplugin.json` with package ID `dev.openplayer.dlssnr`. The `neuralRendering` permission authorizes `openPanel` with `panel: "neuralRendering"`. Existing packages can continue using `openNeuralRendering`. The player controls GPU eligibility and activation. The provider validates the runtime. [Host action](../../crates/openplayer-plugin-sdk/src/manifest.rs)
 
-1. Choose the DLSS NR button on the playback bar or open the same controls under **Settings → Plugins**. Copy the compatible `nvngx_dlssnr.dll` into the profile's `storage/video-runtimes/dlssnr` directory. OpenPlayer uses the Standard preset for the original runtime and automatically chooses Small (preset 2) for the verified RTX 30 optimized runtime. [Runtime verifier](../../crates/openplayer-video-effects/src/nr/abi.rs)
-2. Open a seekable local SDR video with a known frame rate and choose **On**. Select **Standard**, **Natural** or **Cinema** style. Adjust **Strength**, **Texture detail** and **Local tone**, or enable **Automatic skin mask** to tune **Skin detail**. The settings accept 0–100% and persist in the profile. Pause and choose **Show original** or **Show enhanced** to compare the same decoded frame.
+1. Choose the DLSS NR button on the playback bar or open the same controls under **Settings → Plugins**. Copy the compatible `nvngx_dlssnr.dll` into the profile's `storage/video-runtimes/dlssnr` directory. OpenPlayer uses the Standard preset for the original runtime and automatically chooses Small (preset 2) for the verified RTX 30 optimized runtime. [Runtime verifier](https://github.com/AreChen/openplayer-plugins/blob/main/native/gpu/dlssnr/src/nr/abi.rs)
+2. Open a seekable local 8-bit SDR video with a known frame rate and choose **On**. Select **Standard**, **Natural** or **Cinema** style. Adjust **Strength**, **Texture detail** and **Local tone**, or enable **Automatic skin mask** to tune **Skin detail**. The settings accept 0–100% and persist in the profile. Pause and choose **Show original** or **Show enhanced** to compare the same decoded frame.
 3. Set the NR frame rate limit to 10, 15, 20, 24, 30 fps or the source rate. The default is 15 fps. The player advances libmpv at the current media speed and holds the last enhanced picture between admitted frames. It skips the GPU render and NR evaluation for excluded frames. Enable XeFG to interpolate between the admitted NR frames.
 
 | DLSS NR runtime | SHA-256 |

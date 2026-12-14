@@ -105,7 +105,7 @@ impl PlayerView {
             return;
         }
         let vertical = match event.delta {
-            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => f32::from(pixels.y),
         };
         if vertical != 0. {
@@ -134,7 +134,7 @@ impl PlayerView {
             self.quick_open_key(event, window, cx);
             return;
         }
-        if self.plugins.view.is_some() {
+        if self.has_inline_guest() {
             if key == "escape" {
                 self.plugins.view = None;
                 cx.notify();
@@ -192,6 +192,12 @@ impl PlayerView {
             return;
         };
         cx.stop_propagation();
+        if action.starts_with("plugin:") {
+            if !event.is_held {
+                self.invoke_plugin_shortcut(&action, cx);
+            }
+            return;
+        }
         let repeating = matches!(
             action.as_str(),
             "volumeDown"
@@ -224,6 +230,11 @@ impl PlayerView {
             "volumeDown" => self.change_volume(-VOLUME_STEP, !quiet, cx),
             "volumeUp" => self.change_volume(VOLUME_STEP, !quiet, cx),
             "toggleFullscreen" => self.toggle_fullscreen(window, cx),
+            #[cfg(windows)]
+            "performanceMonitor" => {
+                self.monitor = !self.monitor;
+                cx.notify();
+            }
             "fitWindowToVideo" => self.request_window_fit(cx),
             "toggleAlwaysOnTop" => self.toggle_topmost(window, cx),
             "openSettings" => self.send("openSettings", Value::Null, cx),

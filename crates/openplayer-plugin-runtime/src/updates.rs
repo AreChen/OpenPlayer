@@ -12,7 +12,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Guest, MAX_MANIFEST, MAX_WASM, PACKAGE_SUFFIX, Package, PluginRegistry, read_file};
+use super::{MAX_MANIFEST, MAX_WASM, PACKAGE_SUFFIX, Package, PluginRegistry, read_file};
 use openplayer_updater::{github_release_client, parse_checksum, small_body};
 
 const RELEASE_PAGE_SIZE: usize = 50;
@@ -182,15 +182,15 @@ fn select_update(
                 Version::parse(&manifest.version)? == version,
                 "Plugin version differs from its release tag"
             );
-            let guest = if manifest.runtime.is_some() {
+            let guest = if let Some(runtime) = manifest.runtime {
                 let stem = repository
                     .manifest
                     .strip_suffix(PACKAGE_SUFFIX)
                     .context("Invalid plugin manifest filename")?;
                 Some(
                     release
-                        .asset(&format!("{stem}.wasm"), MAX_WASM)
-                        .context("Plugin release is missing its Wasm guest")?,
+                        .asset(&format!("{stem}.{}", runtime.extension()), MAX_WASM)
+                        .context("Plugin release is missing its runtime module")?,
                 )
             } else {
                 None
@@ -349,15 +349,11 @@ pub(super) fn load(directory: &Path, current: &Package) -> Result<Option<Package
                 encoded.len() <= 2 * MAX_WASM,
                 "Stored guest exceeds the package size limit"
             );
-            hex::decode(encoded).context("Read stored Wasm guest")
+            hex::decode(encoded).context("Read stored module")
         })
         .transpose()?;
     if let Some(bytes) = &guest {
-        Guest::compile(
-            bytes,
-            super::views::check_host(&cached.manifest).map_err(anyhow::Error::msg)?,
-        )
-        .map_err(anyhow::Error::msg)?;
+        super::check_module(&cached.manifest, bytes).map_err(anyhow::Error::msg)?;
     }
     // A downloaded override always has a content-bound approval. A locally
     // editable version record cannot inherit the bundled package's approval.
@@ -381,11 +377,7 @@ fn store(
             bytes.len() <= MAX_WASM,
             "Downloaded guest exceeds the package size limit"
         );
-        Guest::compile(
-            bytes,
-            super::views::check_host(&update.manifest).map_err(anyhow::Error::msg)?,
-        )
-        .map_err(anyhow::Error::msg)?;
+        super::check_module(&update.manifest, bytes).map_err(anyhow::Error::msg)?;
     }
     let snapshot = StoredUpdate {
         manifest: update.manifest.clone(),

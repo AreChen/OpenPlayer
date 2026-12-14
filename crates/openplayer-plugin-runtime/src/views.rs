@@ -89,6 +89,25 @@ impl PluginRegistry {
                 _ => None,
             })
             .context("unknown view")?;
+        if let ViewEvent::BrowserOpen { path, folder } = &request.event {
+            use openplayer_plugin_sdk::PanelSlot;
+            let slot = if *folder {
+                PanelSlot::BrowserFolder
+            } else {
+                PanelSlot::BrowserMedia
+            };
+            ensure!(
+                manifest.permissions.contains(&Permission::BrowserSelection)
+                    && manifest
+                        .panel_contributions
+                        .iter()
+                        .any(|c| c.slot == slot && c.actions.contains(&request.action))
+                    && !path.is_empty()
+                    && !path.contains('\0')
+                    && path.len() <= 131072,
+                "unauthorized browser selection"
+            );
+        }
         if let ViewEvent::Playback { event } = &request.event {
             ensure!(view.events.contains(event), "event not subscribed");
         }

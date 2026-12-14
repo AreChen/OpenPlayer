@@ -76,7 +76,11 @@ pub(super) enum EditTarget {
 }
 
 pub(super) struct PlayerView {
+    #[cfg(windows)]
+    monitor: bool,
     renderer: Option<VideoRenderer>,
+    #[cfg(windows)]
+    retry_paint: Option<Task<()>>,
     render_updates: Option<Task<()>>,
     video_adapter: Option<u32>,
     controller: Controller,
@@ -147,6 +151,23 @@ impl PlayerView {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // GPUI Fast coalesces requests made while a native HWND is still
+        // hidden. A dirty DirectComposition portal must also wake WM_PAINT.
+        // Invalidate asynchronously only on actual view changes.
+        #[cfg(windows)]
+        if let Ok(handle) = hwnd(window) {
+            cx.observe_self(move |_, _| unsafe {
+                use windows_sys::Win32::{
+                    Graphics::Gdi::InvalidateRect,
+                    UI::WindowsAndMessaging::{IsIconic, IsWindowVisible},
+                };
+                let hwnd = handle as _;
+                if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+            })
+            .detach();
+        }
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
                 view.focus.focus(window, cx);
@@ -181,7 +202,11 @@ impl PlayerView {
         let ui = controller.snapshot();
         let now = Instant::now();
         let mut view = Self {
+            #[cfg(windows)]
+            monitor: false,
             renderer: None,
+            #[cfg(windows)]
+            retry_paint: None,
             render_updates: None,
             video_adapter,
             controller,
@@ -294,8 +319,34 @@ impl PlayerView {
 
     fn draw_video(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> anyhow::Result<()> {
         #[cfg(windows)]
-        if self.draw_video_enhancements(window, _cx)? {
-            return Ok(());
+        if let Some(renderer) = &mut self.renderer {
+            renderer.monitor(self.monitor);
+        }
+        #[cfg(windows)]
+        {
+            let enhanced = self.draw_video_enhancements(window, _cx)?;
+            let pending = self
+                .renderer
+                .as_mut()
+                .is_some_and(|renderer| std::mem::take(&mut renderer.retry_requested));
+            if !pending {
+                self.retry_paint = None;
+            } else if self.retry_paint.is_none() {
+                // A deferred mpv frame can suppress the next update callback.
+                // A single wake retries it without polling an idle GPU.
+                self.retry_paint = Some(_cx.spawn(async move |view, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(8))
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.retry_paint = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            if enhanced {
+                return Ok(());
+            }
         }
         if let Some(renderer) = &mut self.renderer {
             renderer.draw(window)?;
@@ -906,7 +957,7 @@ impl PlayerView {
         )
     }
 
-    fn titlebar(&self, window: &Window) -> Div {
+    fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let (maximize_icon, maximize_label) = if window.is_maximized() {
             ("restore", "controls.restore")
@@ -937,6 +988,14 @@ impl PlayerView {
             .overflow_hidden()
             .bg(palette.titlebar)
             .occlude()
+            .child(
+                div()
+                    .id("titlebar-actions")
+                    .flex()
+                    .max_w((window.viewport_size().width - px(184.)).max(px(0.)))
+                    .overflow_x_scroll()
+                    .children(self.titlebar_actions(cx)),
+            )
             .child(minimize)
             .child(
                 // Client-area hit testing keeps Windows from showing Snap Layout on hover.
@@ -1030,7 +1089,7 @@ impl Render for PlayerView {
             || self.ui.playlist
             || self.ui.settings.is_some()
             || self.ui.stream.is_some();
-        let body_modal = self.plugins.view.is_some()
+        let body_modal = self.has_inline_guest()
             || has_panel
             || self.ui.context.is_some()
             || self.quick_open.is_some()
@@ -1104,7 +1163,7 @@ impl Render for PlayerView {
             reduced,
             window,
         );
-        self.animate_plugin_details(now, reduced, window);
+        self.animate_plugin_details(now, reduced, window, cx);
         let playback_popup_motion = self.sample_playback_control_popup(now, reduced, window);
 
         let view = cx.weak_entity();
@@ -1157,6 +1216,51 @@ impl Render for PlayerView {
             overlay = overlay.child(gpui::img(frame).absolute().inset_0().size_full());
         }
         overlay = overlay.child(self.stage(window, cx));
+        #[cfg(windows)]
+        if self.monitor {
+            let zh = super::locale::resolve_language(&self.ui.language) == "zh-CN";
+            let mut meter = div()
+                .absolute()
+                .left(px(16.))
+                .top(px(51.))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded(px(11.))
+                .bg(palette.transport)
+                .p_3()
+                .text_color(palette.text)
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.accent)
+                        .child(format!(
+                            "{}   ·   {:.2} fps",
+                            if zh { "片源" } else { "Source" },
+                            self.ui.fps.unwrap_or_default()
+                        )),
+                );
+            if self.ui.advancing
+                && let Some(report) = self.renderer.as_ref().and_then(VideoRenderer::report)
+            {
+                meter = meter.children(report.lines(zh));
+            } else {
+                meter = meter.child(if !self.ui.advancing {
+                    if zh {
+                        "等待播放"
+                    } else {
+                        "Waiting for playback"
+                    }
+                } else if zh {
+                    "采样中…"
+                } else {
+                    "Sampling…"
+                });
+            }
+            overlay = overlay.child(meter);
+        }
 
         if chrome.is_mounted() {
             if show_chrome
@@ -1172,7 +1276,7 @@ impl Render for PlayerView {
                 .inset_0()
                 .opacity(target.alpha().clamp(0., 1.))
                 .when(!window.is_fullscreen(), |el| {
-                    el.child(self.titlebar(window))
+                    el.child(self.titlebar(window, cx))
                 })
                 .child(self.transport(target.y_px(), volume_allowed, window, cx));
             overlay = overlay.child(controls);
@@ -1246,7 +1350,9 @@ impl Render for PlayerView {
                         .child(message.clone()),
                 )
             });
-        if let Some(panel) = self.guest_panel(now, reduced, window, cx) {
+        if self.has_inline_guest()
+            && let Some(panel) = self.guest_panel(now, reduced, window, cx)
+        {
             overlay = overlay.child(panel);
         }
         if self.quick_open.is_some() {

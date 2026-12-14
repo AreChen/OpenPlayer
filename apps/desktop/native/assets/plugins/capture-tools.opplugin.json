@@ -1,7 +1,7 @@
 {
   "apiVersion": 2,
   "id": "dev.openplayer.capture.tools",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "name": {
     "en": "Capture Tools",
     "zhCn": "截图录制"
@@ -48,5 +48,21 @@
       "open-capture"
     ],
     "defaultVisible": true
-  }
+  },
+  "panelContributions": [
+    {
+      "slot": "playerMenu",
+      "icon": "camera",
+      "actions": [
+        "open-capture"
+      ]
+    },
+    {
+      "slot": "shortcuts",
+      "actions": [
+        "save-screenshot",
+        "open-capture"
+      ]
+    }
+  ]
 }

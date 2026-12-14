@@ -113,7 +113,7 @@ fn only_declared_actions() {
     Ok(())
 }
 
-fn guest(root: &Path, test: bool) -> Result<Vec<u8>> {
+fn guest(root: &Path, test: bool, runtime: openplayer_plugin_sdk::Runtime) -> Result<Vec<u8>> {
     let cargo = || {
         let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
         cmd.current_dir(root)
@@ -137,7 +137,10 @@ fn guest(root: &Path, test: bool) -> Result<Vec<u8>> {
             "--lib",
             "--release",
             "--target",
-            "wasm32-unknown-unknown",
+            match runtime {
+                openplayer_plugin_sdk::Runtime::Native => "x86_64-pc-windows-msvc",
+                _ => "wasm32-unknown-unknown",
+            },
             "--message-format=json-render-diagnostics",
         ])
         .stderr(std::process::Stdio::inherit())
@@ -150,18 +153,21 @@ fn guest(root: &Path, test: bool) -> Result<Vec<u8>> {
         }
         let msg: Value = serde_json::from_slice(line)?;
         if msg["reason"] == "compiler-artifact"
+            && msg["target"]["crate_types"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|name| name == "cdylib"))
             && let Some(paths) = msg["filenames"].as_array()
         {
             files.extend(
                 paths
                     .iter()
                     .filter_map(Value::as_str)
-                    .filter(|f| f.ends_with(".wasm"))
+                    .filter(|f| f.ends_with(runtime.extension()))
                     .map(PathBuf::from),
             );
         }
     }
-    ensure!(files.len() == 1, "expected one cdylib .wasm artifact");
+    ensure!(files.len() == 1, "expected one cdylib artifact");
     Ok(fs::read(&files[0])?)
 }
 
@@ -174,10 +180,14 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
         .map(|r| r.manifest.clone())
         .unwrap_or_else(|| format!("{}.opplugin.json", manifest.id));
     let mut files = vec![(name.clone(), source)];
-    if manifest.runtime.is_some() {
+    if let Some(runtime) = manifest.runtime {
         files.push((
-            format!("{}.wasm", name.strip_suffix(".opplugin.json").unwrap()),
-            guest(root, test)?,
+            format!(
+                "{}.{}",
+                name.strip_suffix(".opplugin.json").unwrap(),
+                runtime.extension()
+            ),
+            guest(root, test, runtime)?,
         ));
     }
     let parent = output

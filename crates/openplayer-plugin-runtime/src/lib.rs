@@ -8,11 +8,11 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::Path,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 pub use openplayer_plugin_sdk::{HostAction, PlaybackContext};
-use openplayer_plugin_sdk::{LocalizedText, PluginManifest};
+use openplayer_plugin_sdk::{LocalizedText, PluginManifest, Runtime};
 use sha2::{Digest, Sha256};
 pub use updates::PluginUpdate;
 use wasmi::{
@@ -101,6 +101,7 @@ impl Guest {
 struct Package {
     manifest: PluginManifest,
     guest: Option<Guest>,
+    native: Option<Arc<[u8]>>,
     bundled: bool,
     approval_key: String,
 }
@@ -120,6 +121,14 @@ impl Package {
             format!("{}@{}", manifest.id, hex::encode(digest.finalize()))
         };
         let view = views::check_host(&manifest)?;
+        let mut wasm = wasm;
+        let native = if manifest.runtime == Some(Runtime::Native) {
+            let code = wasm.take().ok_or("missing native module")?;
+            check_native(&code)?;
+            Some(Arc::from(code))
+        } else {
+            None
+        };
         let guest = wasm.map(|bytes| Guest {
             view,
             bytes,
@@ -127,6 +136,7 @@ impl Package {
         });
         Ok(Self {
             manifest,
+            native,
             guest,
             bundled,
             approval_key,
@@ -184,32 +194,16 @@ impl PluginRegistry {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
-        let mut files = BTreeSet::new();
-        let mut overflow = false;
-        for entry in entries {
-            let path = match entry {
-                Ok(entry) => entry.path(),
-                Err(error) => {
-                    self.diagnostics.push(error.to_string());
-                    continue;
-                }
-            };
-            if package_stem(&path).is_some() {
-                files.insert(path);
-                if files.len() > MAX_USER_PACKAGES {
-                    files.pop_last();
-                    overflow = true;
-                }
-            }
-        }
-        if overflow {
+        let mut candidates = Candidates::default();
+        candidates.collect(entries, true, &mut self.diagnostics);
+        if candidates.overflow {
             self.diagnostics.push(format!(
-                "Only the first {MAX_USER_PACKAGES} plugin packages by filename can be loaded"
+                "Only the first {MAX_USER_PACKAGES} plugin packages by path can be loaded"
             ));
         }
-        for path in files {
+        for (_, path) in candidates.files {
             if let Err(error) = self.load_file(&path) {
-                let filename = path.file_name().unwrap_or_default().to_string_lossy();
+                let filename = path.strip_prefix(directory).unwrap_or(&path).display();
                 self.diagnostics.push(format!("{filename}: {error}"));
             }
         }
@@ -268,6 +262,15 @@ impl PluginRegistry {
 
     pub fn is_bundled(&self, id: &str) -> bool {
         self.packages.get(id).is_some_and(|p| p.bundled)
+    }
+
+    /// Returns only the immutable bytes in the approved snapshot. Discovery never executes DLLs.
+    pub fn native_module(&self, id: &str, approved: &str) -> Option<Arc<[u8]>> {
+        self.packages
+            .get(id)
+            .filter(|p| p.approval_key == approved)?
+            .native
+            .clone()
     }
 
     pub fn approval_key(&self, id: &str) -> Option<&str> {
@@ -339,6 +342,53 @@ impl PluginRegistry {
     }
 }
 
+#[derive(Default)]
+struct Candidates {
+    // Retain the original root-level priority, even at the global package limit.
+    files: BTreeSet<(bool, std::path::PathBuf)>,
+    overflow: bool,
+}
+
+impl Candidates {
+    fn collect(&mut self, entries: fs::ReadDir, root: bool, errors: &mut Vec<String>) {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    errors.push(error.to_string());
+                    continue;
+                }
+            };
+            let path = entry.path();
+            if package_stem(&path).is_some() {
+                self.files.insert((!root, path));
+                if self.files.len() > MAX_USER_PACKAGES {
+                    self.files.pop_last();
+                    self.overflow = true;
+                }
+            } else if root && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                // Archive tools commonly create a wrapper directory. Only descend once,
+                // and never follow a directory symlink or Windows junction.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const REPARSE_POINT: u32 = 0x400;
+                    if !entry
+                        .metadata()
+                        .is_ok_and(|m| m.file_attributes() & REPARSE_POINT == 0)
+                    {
+                        continue;
+                    }
+                }
+                match fs::read_dir(&path) {
+                    Ok(children) => self.collect(children, false, errors),
+                    Err(e) => errors.push(format!("{}: {e}", path.display())),
+                }
+            }
+        }
+    }
+}
+
 fn package_stem(path: &Path) -> Option<&str> {
     path.file_name()?
         .to_str()?
@@ -367,8 +417,8 @@ fn read_package(path: &Path, validate: bool) -> Result<(PluginManifest, Option<V
     let stem = package_stem(path).ok_or("expected a .opplugin.json filename")?;
     let bytes = read_file(path, MAX_MANIFEST).map_err(|e| e.to_string())?;
     let manifest = PluginManifest::from_json(&bytes)?;
-    let wasm = if manifest.runtime.is_some() {
-        let wasm_path = path.with_file_name(format!("{stem}.wasm"));
+    let wasm = if let Some(runtime) = manifest.runtime {
+        let wasm_path = path.with_file_name(format!("{stem}.{}", runtime.extension()));
         Some(
             read_file(&wasm_path, MAX_WASM)
                 .map_err(|e| format!("cannot read guest module: {e}"))?,
@@ -377,7 +427,39 @@ fn read_package(path: &Path, validate: bool) -> Result<(PluginManifest, Option<V
         None
     };
     if validate && let Some(code) = wasm.as_ref() {
-        Guest::compile(code, views::check_host(&manifest)?)?;
+        check_module(&manifest, code)?;
     }
     Ok((manifest, wasm))
+}
+
+// Offline package checks deliberately avoid LoadLibrary (even DllMain executes code).
+fn check_native(code: &[u8]) -> Result<(), String> {
+    let pe = code
+        .get(60..64)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()) as usize)
+        .ok_or("short PE image")?;
+    let header = code
+        .get(pe..)
+        .and_then(|s| s.get(..26))
+        .ok_or("missing PE header")?;
+    if !code.starts_with(b"MZ")
+        || !header.starts_with(b"PE\0\0\x64\x86")
+        || header[23] & 0x20 == 0
+        || header[24..26] != [0x0b, 2]
+    {
+        return Err("expected an x64 PE32+ DLL".into());
+    }
+    let entry = openplayer_plugin_sdk::native::ENTRY.to_bytes_with_nul();
+    if !code.windows(entry.len()).any(|s| s == entry) {
+        return Err("missing openplayer_video_v2 symbol".into());
+    }
+    Ok(())
+}
+
+fn check_module(manifest: &PluginManifest, code: &[u8]) -> Result<(), String> {
+    match manifest.runtime {
+        Some(Runtime::Native) => check_native(code),
+        Some(Runtime::Wasm) => Guest::compile(code, views::check_host(manifest)?).map(|_| ()),
+        None => Err("unexpected module".into()),
+    }
 }

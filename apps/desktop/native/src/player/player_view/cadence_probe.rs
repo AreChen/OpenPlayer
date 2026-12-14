@@ -79,7 +79,7 @@ fn probe_xemfg_cadence() -> Result<()> {
                 extent.width,
                 extent.height
             );
-            cx.open_window(
+            Ok(cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     display_id: Some(display.id()),
@@ -108,11 +108,19 @@ fn probe_xemfg_cadence() -> Result<()> {
                         view
                     })
                 },
-            )
+            ))
         })();
         match open {
             Ok(window) => cx
                 .spawn(async move |cx| {
+                    let window = match window.await {
+                        Ok(window) => window,
+                        Err(error) => {
+                            *completion.borrow_mut() = Some(Err(error));
+                            cx.update(|app| app.quit());
+                            return;
+                        }
+                    };
                     let result = exercise(window, cx, &variant, w).await;
                     let _ = window.update(cx, |view, window, cx| {
                         view.playback(openplayer_core::PlaybackCommand::Stop, cx);
@@ -234,6 +242,85 @@ async fn exercise(
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
+    if variant == "high-depth" {
+        let supported = window.update(cx, |v, _, _| {
+            let (mpv, _) = v.controller.plugin_local_video()?;
+            for key in [
+                "video-params/pixelformat",
+                "video-params/plane-depth",
+                "video-params/hw-pixelformat",
+                "video-params/gamma",
+                "video-out-params/gamma",
+            ] {
+                eprintln!("CADENCE {key} {:?}", mpv.get_property::<String>(key));
+            }
+            super::plugins::frame_generation::enhancement_format_supported(&mpv)
+        })?;
+        ensure!(
+            supported == Some(false) && sample(window, cx)?.ready,
+            "expected standard playback"
+        );
+        eprintln!("CADENCE end high-depth");
+        return Ok(());
+    }
+    if variant == "native" {
+        window.update(cx, |v, _, cx| v.toggle_plugin("example.pass", cx))?;
+        command(
+            window,
+            cx,
+            "runPluginAction",
+            json!(["example.pass", "filter"]),
+        )?;
+        cx.background_executor()
+            .timer(Duration::from_millis(500))
+            .await;
+        command(window, cx, "setNeuralRendering", json!(true))?;
+        cx.background_executor().timer(Duration::from_secs(3)).await;
+        let last = sample(window, cx)?;
+        ensure!(
+            matches!(last.effects,Some((true,false,n,0)) if n>1),
+            "pass-through filter failed {last:?}"
+        );
+        eprintln!("CADENCE end native {last:?}");
+        return Ok(());
+    }
+    if variant == "disclosure" {
+        window.update(cx, |v, _, cx| {
+            v.playback(openplayer_core::PlaybackCommand::Stop, cx);
+            v.send("openPlugins", Value::Null, cx);
+        })?;
+        cx.background_executor()
+            .timer(Duration::from_millis(500))
+            .await;
+        for (id, open) in [
+            ("dev.openplayer.capture.tools", true),
+            ("dev.openplayer.dlssnr", true),
+            ("dev.openplayer.dlssnr", false),
+        ] {
+            window.update(cx, |v, _, cx| {
+                v.send("expandPluginSettings", json!(id), cx);
+            })?;
+            let start = Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+                if window.update(cx, |v, _, _| v.plugin_details_settled(open.then_some(id)))? {
+                    break;
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "plugin disclosure did not settle for {id}"
+                );
+            }
+            eprintln!("CADENCE disclosure {id} open={open} {:?}", start.elapsed());
+        }
+        eprintln!("CADENCE end disclosure");
+        return Ok(());
+    }
+    if variant == "extensions" {
+        return super::plugins::probe_extensions(window, cx).await;
+    }
     if variant == "plugins" {
         return super::plugins::probe_views(window, cx).await;
     }
@@ -296,6 +383,12 @@ async fn exercise(
             view.controller.set_compute_gpu(effect, gpu)
         })?;
     }
+    if variant == "rapid" || variant == "loop" {
+        window.update(cx, |view, _, cx| {
+            view.monitor = true;
+            cx.notify();
+        })?;
+    }
     if variant == "rapid" {
         return rapid_switches(window, cx).await;
     }
@@ -306,6 +399,7 @@ async fn exercise(
         ("nr10solo", 10, None),
         ("nr10coldfg2", 10, Some(FrameGenerationFactor::X2)),
         ("nr15fg2", 15, Some(FrameGenerationFactor::X2)),
+        ("loop", 15, Some(FrameGenerationFactor::X2)),
         ("nr15fg4", 15, Some(FrameGenerationFactor::X4)),
         ("nr30fg2", 30, Some(FrameGenerationFactor::X2)),
         ("nr10fg2", 10, Some(FrameGenerationFactor::X2)),
@@ -351,6 +445,26 @@ async fn exercise(
         cx.background_executor()
             .timer(Duration::from_millis(900))
             .await;
+        if name == "loop" {
+            command(window, cx, "loop", json!("one"))?;
+            for _ in 0..2 {
+                let duration = window.update(cx, |v, _, cx| {
+                    let duration = v.ui.duration;
+                    v.playback(
+                        openplayer_core::PlaybackCommand::SeekTo(duration - 0.65),
+                        cx,
+                    );
+                    duration
+                })?;
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let state = sample(window, cx)?;
+                ensure!(
+                    duration > 5. && state.position < 5. && state.ready,
+                    "loop failed: {state:?}"
+                );
+                eprintln!("CADENCE loop to {state:?}");
+            }
+        }
         let first = sample(window, cx)?;
         eprintln!("CADENCE begin {name} {:.3} {first:?}", tick_ms());
         cx.background_executor().timer(Duration::from_secs(6)).await;
@@ -420,6 +534,16 @@ async fn rapid_switches(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> 
             "CADENCE rapid round {round} NR={cap} MFG={factor:?} {:.3}",
             tick_ms()
         );
+        if round % 4 == 0 {
+            window.update(cx, |v, _, cx| {
+                v.configure_video_option(
+                    VideoEffect::NeuralRendering,
+                    "style".into(),
+                    (round % 3).to_string(),
+                    cx,
+                )
+            })?;
+        }
         command(window, cx, "setNeuralRenderingRate", json!(cap))?;
         if round % 5 == 0 {
             cx.background_executor()
@@ -457,6 +581,16 @@ async fn rapid_switches(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> 
         last.position > first.position,
         "video clock stopped after rapid switches"
     );
+    let report = window
+        .update(cx, |view, _, _| {
+            view.renderer
+                .as_ref()
+                .and_then(|renderer| renderer.report())
+        })?
+        .context("Missing GPU report")?;
+    for line in report.lines(false) {
+        eprintln!("CADENCE metrics {line}");
+    }
     let first = first
         .effects
         .context("effects stopped before the final sample")?;

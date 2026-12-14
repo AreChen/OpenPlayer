@@ -12,7 +12,10 @@ use libmpv2::Mpv;
 use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
 
-use super::{PlayerView, PluginPanel};
+use super::{
+    PlayerView, PluginPanel,
+    views::controls::{Controls, Form, Target},
+};
 use crate::player::{
     video::{
         ComputeGpuId, ComputeGpuPreferences, EnhancementConfig, EnhancementFrame,
@@ -22,6 +25,7 @@ use crate::player::{
     },
     widgets::{command, icon_button, slider, text_button, tooltip},
 };
+use openplayer_plugin_sdk::{Component, native::Settings};
 
 const MULTIPLIERS: [FrameGenerationFactor; 3] = [
     FrameGenerationFactor::X2,
@@ -52,15 +56,17 @@ pub(in crate::player::player_view) enum EffectChoice {
 }
 
 impl EffectChoice {
-    fn verify(self, directory: &std::path::Path) -> Result<EffectRequest> {
+    fn verify(self, directory: &std::path::Path, module: &[u8]) -> Result<EffectRequest> {
+        // Only immutable built-in bytes or an explicitly approved content hash can reach this call.
+        use openplayer_plugin_sdk::native::{FILTER, INTERPOLATOR};
         match self {
             Self::FrameGeneration(factor) => Ok(EffectRequest::FrameGeneration(
-                Arc::new(VerifiedXeFg::open(directory)?),
+                Arc::new(unsafe { VerifiedXeFg::load(directory, module, INTERPOLATOR) }?),
                 factor,
             )),
-            Self::NeuralRendering => Ok(EffectRequest::NeuralRendering(Arc::new(
-                VerifiedNrRuntime::open(directory)?,
-            ))),
+            Self::NeuralRendering => Ok(EffectRequest::NeuralRendering(Arc::new(unsafe {
+                VerifiedNrRuntime::load(directory, module, FILTER)
+            }?))),
         }
     }
 }
@@ -80,6 +86,8 @@ impl EffectRequest {
 }
 
 pub(in crate::player::player_view) struct Panel {
+    pub(super) form: Form,
+    options: Settings,
     pub(super) plugin: String,
     pub(super) approval: String,
     checking: Option<Task<()>>,
@@ -148,7 +156,7 @@ impl PluginPanel {
         }
     }
 
-    fn effect_mut(&mut self, effect: VideoEffect) -> &mut Option<Panel> {
+    pub(super) fn effect_mut(&mut self, effect: VideoEffect) -> &mut Option<Panel> {
         match effect {
             VideoEffect::FrameGeneration => &mut self.frame_generation,
             VideoEffect::NeuralRendering => &mut self.neural_rendering,
@@ -240,10 +248,57 @@ impl PlayerView {
             .context("The video enhancement plugin is disabled")?
             .to_owned();
         let panel = self.plugins.effect_mut(effect);
-        if panel.as_ref().is_none_or(|panel| {
-            panel.plugin != plugin && panel.requested.is_none() && panel.checking.is_none()
-        }) {
-            *panel = Some(Panel {
+        if panel
+            .as_ref()
+            .is_none_or(|panel| panel.plugin != plugin || panel.approval != approval)
+        {
+            let manifest = self
+                .plugins
+                .registry
+                .as_ref()
+                .and_then(|r| r.plugin(plugin))
+                .context("Missing provider")?;
+            let mut saved = self
+                .controller
+                .plugin_preference(&approval)
+                .and_then(|s| {
+                    serde_json::from_str::<std::collections::BTreeMap<String, String>>(&s).ok()
+                })
+                .unwrap_or_default();
+            // Preserve existing 2.x neural-rendering preferences on first use.
+            if plugin == "dev.openplayer.dlssnr" && saved.is_empty() {
+                let nr = self.controller.neural_rendering_parameters();
+                for (key, value) in [
+                    ("strength", nr.strength.to_string()),
+                    ("detail", nr.detail.to_string()),
+                    ("tone", nr.tone.to_string()),
+                    ("skin-detail", nr.skin_detail.to_string()),
+                    ("skin-mask", nr.skin_mask.to_string()),
+                    ("style", (nr.style as u8).to_string()),
+                ] {
+                    saved.insert(key.into(), value);
+                }
+            }
+            let mut options = Settings::default();
+            let components: Vec<_> = manifest
+                .video_settings
+                .iter()
+                .enumerate()
+                .map(|(index, setting)| {
+                    let mut control = setting.control(false);
+                    if let Some(value) = saved.get(&control.id) {
+                        control.set_value(value);
+                    }
+                    options.values[index] = control.slot();
+                    options.count += 1;
+                    Component::Control(control)
+                })
+                .collect();
+            let mut form = Form::default();
+            form.refresh(&components);
+            *self.plugins.effect_mut(effect) = Some(Panel {
+                options,
+                form,
                 plugin: plugin.to_owned(),
                 approval,
                 checking: None,
@@ -258,6 +313,100 @@ impl PlayerView {
             self.refresh_compute_adapters(cx);
         }
         Ok(())
+    }
+
+    pub(in crate::player::player_view) fn configure_video_option(
+        &mut self,
+        effect: VideoEffect,
+        id: String,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(registry) = self.plugins.registry.clone() else {
+            return;
+        };
+        let Some(panel) = self.plugins.effect_mut(effect) else {
+            return;
+        };
+        let Some(manifest) = registry.plugin(&panel.plugin) else {
+            return;
+        };
+        let Some((index, setting)) = manifest
+            .video_settings
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.id == id)
+        else {
+            return;
+        };
+        let mut control = setting.control(false);
+        if control.set_value(&value).is_none() {
+            return;
+        }
+        panel.options.values[index] = control.slot();
+        panel.form.values.insert(id, value);
+        panel.form.close_menu();
+        panel.compare_original = false;
+        if let Ok(data) = serde_json::to_string(&panel.form.values) {
+            self.controller
+                .save_plugin_preference(&panel.approval, data);
+        }
+        cx.notify();
+    }
+
+    fn video_options(&self, effect: VideoEffect, panel: &Panel, cx: &Context<Self>) -> Div {
+        let Some(plugin) = self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|r| r.plugin(&panel.plugin))
+        else {
+            return div();
+        };
+        if plugin.video_settings.is_empty() {
+            return div();
+        }
+        let chinese = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+        let items: Vec<_> = plugin
+            .video_settings
+            .iter()
+            .map(|option| {
+                let mut c = option.control(chinese);
+                if let Some(value) = panel.form.values.get(&c.id) {
+                    c.set_value(value);
+                }
+                Component::Control(c)
+            })
+            .collect();
+        let mut devices = vec![if chinese {
+            "自动".to_string()
+        } else {
+            "Auto".to_string()
+        }];
+        if let Some(Ok(adapters)) = &self.plugins.compute_adapters {
+            devices.extend(
+                adapters
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| format!("{} · {} {}", i + 1, d.name, d.pci)),
+            );
+        }
+        let controls = Controls {
+            target: Target::Video(effect),
+            palette: self.palette,
+            form: &panel.form,
+            busy: false,
+            devices: &devices,
+            cx,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(panel.form.visible(&items).filter_map(|item| match item {
+                Component::Control(c) => Some(controls.render(c)),
+                _ => None,
+            }))
     }
 
     pub(in crate::player::player_view) fn refresh_compute_adapters(
@@ -600,6 +749,9 @@ impl PlayerView {
                     })
             })
             .child(self.compute_gpu_controls(effect, cx))
+            .when(panel.options.count > 0, |el| {
+                el.child(self.video_options(effect, panel, cx))
+            })
             .when(effect == VideoEffect::NeuralRendering, |el| {
                 el.child(self.neural_rendering_controls(panel, cx))
             })
@@ -717,82 +869,101 @@ impl PlayerView {
                         )
                     })),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(palette.muted)
-                    .child(ui.label("plugins.nrStyle")),
+            .when(
+                panel.options.count == 0
+                    && self
+                        .plugins
+                        .registry
+                        .as_ref()
+                        .and_then(|r| r.plugin(&panel.plugin))
+                        .is_some_and(|p| p.runtime != Some(openplayer_plugin_sdk::Runtime::Native)),
+                |el| {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.muted)
+                            .child(ui.label("plugins.nrStyle")),
+                    )
+                    .child(
+                        div().flex().flex_wrap().gap_1().children(
+                            [
+                                (NeuralRenderingStyle::Standard, "plugins.nrStyleStandard"),
+                                (NeuralRenderingStyle::Natural, "plugins.nrStyleNatural"),
+                                (NeuralRenderingStyle::Cinema, "plugins.nrStyleCinema"),
+                            ]
+                            .map(|(style, label)| {
+                                command(
+                                    text_button(
+                                        label,
+                                        ui.label(label),
+                                        palette,
+                                        parameters.style == style,
+                                    ),
+                                    "setNeuralRenderingStyle",
+                                    json!(style),
+                                    true,
+                                    cx,
+                                )
+                            }),
+                        ),
+                    )
+                    .child(field(
+                        "setNeuralRenderingStrength",
+                        "plugins.nrStrength",
+                        parameters.strength,
+                    ))
+                    .child(field(
+                        "setNeuralRenderingDetail",
+                        "plugins.nrDetail",
+                        parameters.detail,
+                    ))
+                    .child(field(
+                        "setNeuralRenderingTone",
+                        "plugins.nrTone",
+                        parameters.tone,
+                    ))
+                    .child(div().child(command(
+                        text_button(
+                            "dlssnr-skin-mask",
+                            ui.label("plugins.nrSkinMask"),
+                            palette,
+                            parameters.skin_mask,
+                        ),
+                        "setNeuralRenderingSkinMask",
+                        json!(!parameters.skin_mask),
+                        true,
+                        cx,
+                    )))
+                    .when(parameters.skin_mask, |el| {
+                        el.child(field(
+                            "setNeuralRenderingSkinDetail",
+                            "plugins.nrSkinDetail",
+                            parameters.skin_detail,
+                        ))
+                    })
+                },
             )
-            .child(
-                div().flex().flex_wrap().gap_1().children(
-                    [
-                        (NeuralRenderingStyle::Standard, "plugins.nrStyleStandard"),
-                        (NeuralRenderingStyle::Natural, "plugins.nrStyleNatural"),
-                        (NeuralRenderingStyle::Cinema, "plugins.nrStyleCinema"),
-                    ]
-                    .map(|(style, label)| {
-                        command(
-                            text_button(label, ui.label(label), palette, parameters.style == style),
-                            "setNeuralRenderingStyle",
-                            json!(style),
-                            true,
-                            cx,
-                        )
-                    }),
-                ),
+            .when(
+                panel.requested.is_some() && (panel.options.count > 0 || parameters.strength > 0),
+                |el| {
+                    el.child(div().child(command(
+                        text_button(
+                            "dlssnr-compare",
+                            self.ui.label(if panel.compare_original {
+                                "plugins.nrShowProcessed"
+                            } else {
+                                "plugins.nrShowOriginal"
+                            }),
+                            palette,
+                            panel.compare_original,
+                        ),
+                        "compareNeuralRendering",
+                        json!(!panel.compare_original),
+                        true,
+                        cx,
+                    )))
+                },
             )
-            .child(field(
-                "setNeuralRenderingStrength",
-                "plugins.nrStrength",
-                parameters.strength,
-            ))
-            .child(field(
-                "setNeuralRenderingDetail",
-                "plugins.nrDetail",
-                parameters.detail,
-            ))
-            .child(field(
-                "setNeuralRenderingTone",
-                "plugins.nrTone",
-                parameters.tone,
-            ))
-            .child(div().child(command(
-                text_button(
-                    "dlssnr-skin-mask",
-                    ui.label("plugins.nrSkinMask"),
-                    palette,
-                    parameters.skin_mask,
-                ),
-                "setNeuralRenderingSkinMask",
-                json!(!parameters.skin_mask),
-                true,
-                cx,
-            )))
-            .when(parameters.skin_mask, |el| {
-                el.child(field(
-                    "setNeuralRenderingSkinDetail",
-                    "plugins.nrSkinDetail",
-                    parameters.skin_detail,
-                ))
-            })
-            .when(panel.requested.is_some() && parameters.strength > 0, |el| {
-                el.child(div().child(command(
-                    text_button(
-                        "dlssnr-compare",
-                        self.ui.label(if panel.compare_original {
-                            "plugins.nrShowProcessed"
-                        } else {
-                            "plugins.nrShowOriginal"
-                        }),
-                        palette,
-                        panel.compare_original,
-                    ),
-                    "compareNeuralRendering",
-                    json!(!panel.compare_original),
-                    true,
-                    cx,
-                )))
-            })
     }
 
     pub(in crate::player::player_view) fn compare_neural_rendering(&mut self, original: bool) {
@@ -847,10 +1018,19 @@ impl PlayerView {
     }
 
     fn enhancement_runtime(&self, effect: VideoEffect) -> PathBuf {
+        let custom = self.plugins.video_effect_panel(effect).and_then(|panel| {
+            let plugin = self.plugins.registry.as_ref()?.plugin(&panel.plugin)?;
+            (plugin.runtime == Some(openplayer_plugin_sdk::Runtime::Native)
+                && !matches!(
+                    panel.plugin.as_str(),
+                    "dev.openplayer.dlssnr" | "dev.openplayer.xefg"
+                ))
+            .then_some(panel.plugin.as_str())
+        });
         self.controller
             .plugin_directory()
             .with_file_name("video-runtimes")
-            .join(effect.runtime_folder())
+            .join(custom.unwrap_or_else(|| effect.runtime_folder()))
     }
 
     pub(in crate::player::player_view) fn open_enhancement_runtime(
@@ -880,6 +1060,17 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let directory = self.enhancement_runtime(effect);
+        let Some(registry) = self.plugins.registry.clone() else {
+            return;
+        };
+        let Some(current) = self.plugins.video_effect_panel(effect) else {
+            return;
+        };
+        if !self.is_plugin_enabled(&registry, &current.plugin)
+            || registry.approval_key(&current.plugin) != Some(&current.approval)
+        {
+            return;
+        }
         let Some(panel) = self.plugins.effect_mut(effect) else {
             return;
         };
@@ -915,9 +1106,29 @@ impl PlayerView {
             return;
         }
         let source = source.to_owned();
+        let approval = panel.approval.clone();
+        let module = registry
+            .native_module(&panel.plugin, &approval)
+            .or_else(|| {
+                // Legacy API 2 panel-only plugins invoke the shipped provider.
+                if registry.plugin(&panel.plugin)?.runtime
+                    == Some(openplayer_plugin_sdk::Runtime::Native)
+                {
+                    return None;
+                }
+                let id = match effect {
+                    VideoEffect::NeuralRendering => "dev.openplayer.dlssnr",
+                    VideoEffect::FrameGeneration => "dev.openplayer.xefg",
+                };
+                registry
+                    .is_bundled(id)
+                    .then(|| registry.native_module(id, id))
+                    .flatten()
+            });
+        let Some(module) = module else { return };
         let verify = cx
             .background_executor()
-            .spawn(async move { choice.verify(&directory) });
+            .spawn(async move { choice.verify(&directory, &module) });
         panel.checking = Some(cx.spawn(async move |view, cx| {
             let result = verify.await;
             let _ = view.update(cx, |view, cx| {
@@ -928,8 +1139,14 @@ impl PlayerView {
                 let Some(panel) = view.plugins.effect_mut(effect) else {
                     return;
                 };
+                if panel.approval != approval {
+                    return;
+                }
                 panel.checking = None;
-                if same_media && supports_enhancement(&mpv, view.ui.fps) {
+                let supported=supports_enhancement(&mpv,view.ui.fps);
+                #[cfg(test)]
+                eprintln!("CADENCE {effect:?} provider verified={} same_media={same_media} supported={supported}",result.is_ok());
+                if same_media && supported {
                     match result {
                         Ok(config) => {
                             panel.requested = Some(config);
@@ -1019,11 +1236,29 @@ impl PlayerView {
             .plugins
             .neural_rendering
             .as_ref()
+            .is_some_and(|p| p.options.count > 0)
+        {
+            neural_rendering.strength = 100;
+        }
+        if self
+            .plugins
+            .neural_rendering
+            .as_ref()
             .is_some_and(|panel| panel.compare_original)
         {
             neural_rendering.strength = 0;
         }
         let playback = EnhancementPlayback {
+            options: [
+                self.plugins
+                    .neural_rendering
+                    .as_ref()
+                    .map_or_default(|p| p.options),
+                self.plugins
+                    .frame_generation
+                    .as_ref()
+                    .map_or_default(|p| p.options),
+            ],
             generation: self.ui.timeline_generation,
             advancing: self.ui.advancing && window.visibility().is_visible(),
             source_fps: (fps * self.ui.speed) as f32,
@@ -1119,6 +1354,8 @@ impl PlayerView {
             return Ok(false);
         }
 
+        #[cfg(test)]
+        eprintln!("CADENCE initializing GPU session");
         let initialize = renderer.prepare_enhancement(window)?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let config = config.clone();
@@ -1200,13 +1437,49 @@ fn supports_enhancement(mpv: &Mpv, fps: Option<f64>) -> bool {
         && enhancement_format_supported(mpv) == Some(true)
 }
 
-fn enhancement_format_supported(mpv: &Mpv) -> Option<bool> {
+pub(in crate::player::player_view) fn enhancement_format_supported(mpv: &Mpv) -> Option<bool> {
     if !mpv.get_property::<bool>("seekable").ok()? {
         return Some(false);
     }
     let gamma = mpv.get_property::<String>("video-out-params/gamma").ok()?;
-    Some(matches!(
-        gamma.as_str(),
+    let source = mpv.get_property::<String>("video-params/gamma").ok();
+    let format = mpv
+        .get_property::<String>("video-params/pixelformat")
+        .ok()?;
+    let format = mpv
+        .get_property::<String>("video-params/hw-pixelformat")
+        .ok()
+        .filter(|hw| !hw.is_empty() && hw != "unknown")
+        .unwrap_or(format);
+    let depth = mpv.get_property::<i64>("video-params/plane-depth").ok();
+    Some(supported_sdr(&gamma, source.as_deref(), &format, depth))
+}
+
+// The shared texture is RGBA8. Check the source before libmpv's output conversion.
+fn supported_sdr(gamma: &str, source: Option<&str>, format: &str, depth: Option<i64>) -> bool {
+    matches!(
+        gamma,
         "srgb" | "bt.1886" | "bt.709" | "gamma2.2" | "gamma2.4"
-    ))
+    ) && !matches!(
+        source,
+        Some("pq" | "hlg" | "st2084" | "smpte2084" | "arib-std-b67")
+    ) && depth.is_none_or(|bits| bits <= 8)
+        && ![
+            "p9", "p10", "p12", "p14", "p16", "010", "012", "016", "rgb48", "rgba64", "rgb30",
+            "rgb10", "y210", "y212", "y216", "f16", "f32",
+        ]
+        .iter()
+        .any(|pattern| format.contains(pattern))
+}
+
+#[test]
+fn enhanced_output_rejects_hdr_and_high_bit_depth_sources() {
+    assert!(supported_sdr("bt.1886", None, "yuv420p", None));
+    assert!(supported_sdr("srgb", None, "nv12", Some(8)));
+    for format in ["yuv420p10le", "p010", "gbrp12le", "p016le"] {
+        assert!(!supported_sdr("bt.1886", None, format, None));
+    }
+    assert!(!supported_sdr("srgb", Some("pq"), "d3d11", Some(8)));
+    assert!(!supported_sdr("hlg", None, "nv12", None));
+    assert!(!supported_sdr("srgb", None, "d3d11", Some(10)));
 }

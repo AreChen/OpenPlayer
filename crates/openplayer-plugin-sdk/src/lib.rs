@@ -10,9 +10,16 @@ pub use manifest::*;
 pub use media::*;
 
 #[cfg(feature = "manifest")]
+mod controls;
+#[cfg(feature = "manifest")]
+pub use controls::*;
+#[cfg(feature = "manifest")]
 mod view;
 #[cfg(feature = "manifest")]
 pub use view::*;
+
+#[cfg(feature = "manifest")]
+pub mod native;
 
 pub const API_VERSION: u32 = 2;
 

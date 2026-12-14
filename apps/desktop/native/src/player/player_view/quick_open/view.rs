@@ -296,3 +296,15 @@ impl PlayerView {
             )
     }
 }
+
+#[cfg(all(test, windows))]
+impl PlayerView {
+    pub(in crate::player::player_view) fn probe_entry_context(&mut self, cx: &mut Context<Self>) {
+        self.show_quick_entry_context(
+            "C:/测试/clip.mp4".into(),
+            super::EntryKind::Video,
+            gpui::point(px(40.), px(50.)),
+            cx,
+        );
+    }
+}

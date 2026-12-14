@@ -49,6 +49,7 @@
       "toggleFullscreen": "Fullscreen",
       "toggleAlwaysOnTop": "Keep Window on Top",
       "openSettings": "Settings",
+      "performanceMonitor": "Performance Monitor",
       "fitWindowToVideo": "Fit Window to Video"
     }
   },
@@ -75,6 +76,8 @@
   "plugins": {
     "enabled": "Enabled",
     "disabled": "Disabled",
+    "nativeTrust": "Native code runs with your full account permissions outside the Wasm sandbox. Only enable code from a source you trust.",
+    "nativeEnable": "Trust and enable DLL",
     "enable": "Enable",
     "disable": "Disable",
     "rescan": "Rescan plugins",
@@ -88,6 +91,7 @@
     "updated": "Update installed. Review permissions before enabling it.",
     "invalidInput": "Finish editing and keep each field under 4096 bytes",
     "nativeView": "Display native panels",
+    "browserSelection": "Read the path of the item you choose in the media browser",
     "playbackRead": "Read playback state and position",
     "network": "Read text from a supplied URL",
     "storage": "Save plugin preferences",
@@ -143,7 +147,7 @@
     "computeGpuNone": "No supported NVIDIA compute GPU is available.",
     "computeGpuMissing": "The saved compute GPU is unavailable.",
     "computeGpuRefresh": "Refresh GPU list",
-    "enhancementNeedsVideo": "Open a seekable local SDR video with a known frame rate.",
+    "enhancementNeedsVideo": "Open a seekable local 8-bit SDR video with a known frame rate.",
     "enhancementWindows": "This video effect requires Windows x64.",
     "working": "Working…",
     "needsMedia": "Open media to use this action.",

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{
     ActionOrigin, PlayerView,
-    playback_controls::{action_supported, control_icon},
+    playback_controls::{action_supported, plugin_icon},
 };
 use crate::player::{
     locale,
@@ -104,7 +104,9 @@ impl PlayerView {
                         plugin
                             .actions_for(&contribution.actions)
                             .filter(|action| action_supported(&action.command))
-                            .map(move |action| (plugin, control_icon(contribution.icon), action))
+                            .map(move |action| {
+                                (plugin, plugin_icon(plugin, contribution.icon), action)
+                            })
                     })
             })
             .map(|(plugin, glyph, action)| {

@@ -141,3 +141,144 @@ pub(in crate::player::player_view) async fn probe_views(
     eprintln!("CADENCE end plugins");
     Ok(())
 }
+
+pub(in crate::player::player_view) async fn probe_extensions(
+    window: Handle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    const ID: &str = "example.inspector";
+    const KEY: &str = "plugin:example.inspector:inspect";
+    let fixture = PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("inspector-fixture");
+    let folder = window.update(cx, |v, _, _| v.controller.plugin_directory().join("ins"))?;
+    std::fs::create_dir_all(&folder)?;
+    for name in ["example.inspector.opplugin.json", "example.inspector.wasm"] {
+        std::fs::copy(fixture.join(name), folder.join(name))?;
+    }
+    window.update(cx, |v, _, cx| {
+        v.send("reloadPlugins", serde_json::Value::Null, cx)
+    })?;
+    wait(window, cx, "rescan subfolder", |v| {
+        !v.plugins.busy
+            && v.plugins
+                .registry
+                .as_ref()
+                .is_some_and(|r| r.plugin(ID).is_some())
+    })
+    .await?;
+    let main = window.update(cx, |v, w, cx| -> Result<_> {
+        ensure!(
+            v.titlebar_actions(cx).is_empty(),
+            "unapproved action visible"
+        );
+        v.send("togglePlugin", serde_json::json!(ID), cx);
+        ensure!(v.titlebar_actions(cx).len() == 1, "missing titlebar action");
+        ensure!(
+            v.plugin_shortcuts().iter().any(|s| s.id == KEY),
+            "missing shortcut"
+        );
+        ensure!(
+            v.plugin_menu_rows(None, cx).len() >= 3,
+            "missing context menu"
+        );
+        for folder in [true, false] {
+            ensure!(
+                v.plugin_menu_rows(Some((std::path::Path::new("C:/sample"), folder)), cx)
+                    .len()
+                    == 2,
+                "missing selection action"
+            );
+        }
+        v.send(
+            "assignShortcut",
+            serde_json::json!([KEY, "Ctrl+Shift+I"]),
+            cx,
+        );
+        w.focus(&v.focus, cx);
+        Ok(gpui::Window::window_handle(w))
+    })??;
+    wait(window, cx, "shortcut", |v| {
+        v.ui.shortcut_bindings
+            .get(KEY)
+            .is_some_and(|s| s == "Ctrl+Shift+I")
+    })
+    .await?;
+    main.update(cx, |_, w, cx| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-shift-i").unwrap(), cx)
+    })?;
+    wait(window, cx, "window", ready).await?;
+    let child = cx
+        .update(|cx| {
+            cx.windows()
+                .into_iter()
+                .find(|h| h.window_id() != main.window_id())
+        })
+        .context("missing independent window")?;
+    click(window, cx, "refresh").await?;
+    child.update(cx, |_, w, _| w.remove_window())?;
+    wait(window, cx, "child closed", |v| {
+        v.plugins.view.is_none() && v.ui.advancing
+    })
+    .await?;
+    window.update(cx, |v, _, cx| {
+        v.show_quick_open(
+            crate::player::player_view::quick_open::QuickOpenMode::Open,
+            cx,
+        )
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(500))
+        .await;
+    window.update(cx, |v, _, cx| v.probe_entry_context(cx))?;
+    cx.background_executor()
+        .timer(Duration::from_millis(400))
+        .await;
+    // Four built-in actions, then the plugin separator and the inspector.
+    main.update(cx, |_, w, cx| {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+        let position = point(px(120.), px(211.));
+        let button = MouseButton::Left;
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    })?;
+    wait(window, cx, "browser", ready).await?;
+    window.update(cx, |v, _, cx| -> Result<()> {
+        let session = v.plugins.view.as_ref().unwrap();
+        ensure!(
+            session.state.ends_with("测试/clip.mp4"),
+            "missing browser selection"
+        );
+        v.send("togglePlugin", serde_json::json!(ID), cx);
+        ensure!(
+            v.plugins.view.is_none() && v.titlebar_actions(cx).is_empty(),
+            "disable did not clear placements"
+        );
+        ensure!(
+            !v.plugin_shortcuts().iter().any(|s| s.id == KEY),
+            "disabled shortcut exposed"
+        );
+        Ok(())
+    })??;
+    cx.background_executor()
+        .timer(Duration::from_millis(400))
+        .await;
+    ensure!(cx.update(|cx| cx.windows().len()) == 1, "orphaned child");
+    eprintln!("CADENCE end extensions");
+    Ok(())
+}

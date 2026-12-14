@@ -43,6 +43,7 @@ fn human_text(text: &str, limit: usize) -> bool {
 pub enum Permission {
     NativeView,
     PlaybackRead,
+    BrowserSelection,
     Network,
     Storage,
     Export,
@@ -212,6 +213,16 @@ pub struct Action {
 #[serde(rename_all = "camelCase")]
 pub enum Runtime {
     Wasm,
+    Native,
+}
+
+impl Runtime {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Wasm => "wasm",
+            Self::Native => "dll",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -245,6 +256,11 @@ pub struct PlaybackControl {
 #[serde(rename_all = "camelCase")]
 pub enum PanelSlot {
     Tracks,
+    Titlebar,
+    PlayerMenu,
+    BrowserMedia,
+    BrowserFolder,
+    Shortcuts,
 }
 
 /// An ordered group of actions surfaced in an existing player panel.
@@ -310,6 +326,11 @@ pub struct PluginManifest {
     pub repository: Option<PluginRepository>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_settings: Vec<crate::VideoSetting>,
+    /// A monochrome stroke path in a 24 by 24 grid. No markup or external assets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_path: Option<String>,
     pub permissions: Vec<Permission>,
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,6 +392,32 @@ impl PluginManifest {
                 "expected a GitHub owner, repository and .opplugin.json release asset".into(),
             );
         }
+        if self.runtime == Some(Runtime::Native)
+            && !(self.actions.len() == 1
+                && self.permissions.len() == 1
+                && matches!(
+                    self.actions[0].command,
+                    HostAction::OpenPanel {
+                        panel: NativePanel::FrameGeneration | NativePanel::NeuralRendering
+                    }
+                ))
+        {
+            return Err(
+                "native DLL packages must declare exactly one video effect panel and permission"
+                    .into(),
+            );
+        }
+        let mut names = HashSet::new();
+        if !self.video_settings.is_empty()
+            && (self.runtime != Some(Runtime::Native)
+                || self.video_settings.len() > crate::native::MAX_SETTINGS
+                || self
+                    .video_settings
+                    .iter()
+                    .any(|s| !s.valid() || !names.insert(&s.id)))
+        {
+            return Err("invalid native video settings".into());
+        }
         let permissions: HashSet<_> = self.permissions.iter().collect();
         if permissions.len() != self.permissions.len() {
             return Err("duplicate permission".into());
@@ -388,7 +435,7 @@ impl PluginManifest {
             }
             action.command.validate()?;
             if let HostAction::OpenView { view } = &action.command {
-                if self.runtime.is_none() {
+                if self.runtime != Some(Runtime::Wasm) {
                     return Err("views require a Wasm guest".into());
                 }
                 view.validate(&self.permissions)?;
@@ -397,12 +444,24 @@ impl PluginManifest {
         if let Some(control) = &self.playback_control {
             validate_action_references("playback control", &control.actions, &ids)?;
         }
+        if self
+            .icon_path
+            .as_deref()
+            .is_some_and(|s| !valid_icon_path(s))
+        {
+            return Err("invalid 24x24 plugin icon path".into());
+        }
         let mut slots = HashSet::new();
         for contribution in &self.panel_contributions {
             if !slots.insert(contribution.slot) {
                 return Err("duplicate panel contribution slot".into());
             }
             validate_action_references("panel contribution", &contribution.actions, &ids)?;
+            if matches!(contribution.slot,PanelSlot::BrowserMedia | PanelSlot::BrowserFolder)
+                && (!self.permissions.contains(&Permission::BrowserSelection)
+                    || !self.actions_for(&contribution.actions).all(|a|matches!(&a.command,HostAction::OpenView{view} if semver::Version::parse(&view.minimum_host_version).is_ok_and(|v|v.minor>=2)))) {
+                return Err("browser contributions require browserSelection and a 2.2 view".into());
+            }
         }
         Ok(())
     }
@@ -417,6 +476,35 @@ impl PluginManifest {
         self.validate()?;
         serde_json::to_string_pretty(self).map_err(|err| err.to_string())
     }
+}
+
+/// A small absolute-command subset keeps the asset parser independent of arbitrary SVG.
+pub fn valid_icon_path(path: &str) -> bool {
+    if path.len() > 1024 || !path.starts_with('M') {
+        return false;
+    }
+    let mut tokens = path.split_ascii_whitespace();
+    let mut draws = false;
+    while let Some(op) = tokens.next() {
+        let count = match op {
+            "M" | "L" => 2,
+            "H" | "V" => 1,
+            "Q" => 4,
+            "C" => 6,
+            "Z" => 0,
+            _ => return false,
+        };
+        draws |= op != "M" && op != "Z";
+        for _ in 0..count {
+            let Some(n) = tokens.next() else { return false };
+            if !n.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                || !n.parse::<f32>().is_ok_and(|v| (0.0..=24.0).contains(&v))
+            {
+                return false;
+            }
+        }
+    }
+    draws
 }
 
 fn validate_action_references(
