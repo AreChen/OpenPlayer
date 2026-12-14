@@ -23,15 +23,15 @@
 
 想开发自己的工具，可以从 [Rust SDK 2.1](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
 
-## 下载 OpenPlayer 2.1.0
+## 下载 OpenPlayer 2.1.1
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_x64.dmg) |
-| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.0/OpenPlayer_2.1.0_amd64.AppImage) |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.1.1/OpenPlayer_2.1.1_amd64.AppImage) |
 
-在**设置 → 关于**中可以检查当前主版本的稳定更新、下载匹配的安装包并校验 SHA-256。发布页也提供了每个安装包的校验文件。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.1.0)
+在**设置 → 关于**中选择**更新并重启**，即可下载下一个 2.x 稳定版。播放器会显示下载进度和速度，校验 SHA-256 后再安装。Linux 可能需要系统授权。若 macOS 无法替换应用，会打开磁盘映像供手动安装。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.1.1)
 
 ## 从源码运行
 
