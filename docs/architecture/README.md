@@ -6,9 +6,9 @@ The desktop binary has one GPUI Fast window. Playback controls, settings, the pl
 
 | Platform | Video presentation | Installed update |
 | --- | --- | --- |
-| Windows | D3D11 swap chain composed with the GPUI window | The verified NSIS installer closes the matching installation and replaces it. |
-| macOS | libmpv software render buffer uploaded into the GPUI scene | Finder opens the verified DMG. Quit the player and drag the new app to Applications. |
-| Linux | The same frame upload in a GPUI X11 or Wayland window | The Debian package uses apt with PolicyKit. The AppImage is replaced atomically. The About panel can restart the upgraded player. |
+| Windows | D3D11 swap chain composed with the GPUI window | The verified NSIS installer closes the matching installation, updates silently and relaunches it on success. |
+| macOS | libmpv software render buffer uploaded into the GPUI scene | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
+| Linux | The same frame upload in a GPUI X11 or Wayland window | The Debian package uses apt with PolicyKit. The AppImage is replaced atomically. The player restarts after installation. |
 
 The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. The Linux and macOS packages ship the unified native interface starting with 2.0.1. [Updater](../../crates/openplayer-updater/src/lib.rs) · [2.0.1 release notes](../releases/v2.0.1.md)
 
@@ -49,6 +49,10 @@ For a verification-only build, leave the dispatch options clear. For a separatel
 
 ## User data
 
-The media browser stores disposable files under `<OS cache directory>/<profile>/browser-v1`. Eight slots of up to 4 MiB hold sorted child names and types for folders with at least 256 entries. A changed directory timestamp invalidates the listing. Size and modification date sorts query the filesystem each time a folder opens. A separate 256-slot cache holds static thumbnails keyed by path, file size and modification time. Together these caches hold up to 68 MiB of payload. Hover animations stay in memory. Private sessions bypass both disk caches. The directory can be deleted while the app is closed.
+The media browser stores disposable files under `<OS cache directory>/<profile>/browser-v1`. Eight slots of up to 4 MiB hold sorted child names and types for folders with at least 256 entries. A changed directory timestamp invalidates the listing. Size and modification date sorts query the filesystem each time a folder opens.
+
+Static covers use a full path hash, source size and modification time. The browser stores 256 × 144 JPEGs at quality 85 with a format marker and SHA-256 checksum. It converts valid BGRA covers from both earlier cache layouts on demand. All cover files share a 64 MiB budget across 32 subdirectories and the old slots. When the total exceeds the budget, the browser removes the oldest writes first until about 60 MiB remain. This counts file lengths, including headers. Filesystem allocation and directory listings are separate.
+
+A dedicated lookup thread serves hits while up to three independent libmpv decoders process visible misses. GPUI receives opaque BGRA pixels. Hover previews are never written to disk. Private sessions bypass both disk caches and reuse up to 48 covers (6.75 MiB of pixels) in memory until a privacy change or window close. The cache directory can be deleted while the app is closed.
 
 Windows uses the roaming application data directory and Linux uses XDG_DATA_HOME (normally ~/.local/share). Both store data under dev.openplayer.app/storage. macOS retains ~/Library/Application Support/dev.openplayer.desktop/storage. History and playback settings live in playback-history.redb. The native settings database holds theme, language, keybindings and browser preferences. [Playback storage](../../crates/openplayer-storage/src/playback_store/) · [Preferences](../../apps/desktop/native/src/player/controller/preferences.rs)

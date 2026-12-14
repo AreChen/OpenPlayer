@@ -19,27 +19,34 @@ pub(in crate::player) fn check() -> Result<Option<Update>> {
     updater::check(Target::WindowsNsis)
 }
 
-pub(in crate::player) fn download(update: &Update) -> Result<DownloadedUpdate> {
+pub(in crate::player) fn download(
+    update: &Update,
+    progress: impl FnMut(u64),
+) -> Result<DownloadedUpdate> {
     let data = std::env::var_os("LOCALAPPDATA").context("Windows local app data is unavailable")?;
-    updater::download(
+    updater::download_with_progress(
         update,
         &PathBuf::from(data).join("OpenPlayer").join("updates"),
+        progress,
     )
 }
 
-fn launch(installer: &DownloadedUpdate, silent: bool) -> Result<Child> {
+fn launch(installer: &DownloadedUpdate, smoke: Option<&UpdateSmoke>) -> Result<Child> {
     installed_executable()?;
     let path = installer.path();
     installer.verify(path)?;
     let mut command = Command::new(path);
     command.current_dir(path.parent().context("missing installer directory")?);
-    // The NSIS update mode reads the registered install directory and confirms the upgrade
-    // before it closes the player. This installation is per user, so no elevation is needed.
-    command.arg("/UPDATE");
-    if silent {
-        command.arg("/S");
-    }
+    command.args(setup_arguments(smoke.map(|s| s.action)));
     command.spawn().context("could not start OpenPlayer Setup")
+}
+
+fn setup_arguments(smoke: Option<SmokeAction>) -> &'static [&'static str] {
+    match smoke {
+        None => &["/UPDATE", "/S", "/RELAUNCH"],
+        Some(SmokeAction::InstallSilent) => &["/UPDATE", "/S"],
+        Some(_) => &["/UPDATE"],
+    }
 }
 
 fn installed_executable() -> Result<()> {
@@ -89,10 +96,7 @@ pub(in crate::player) fn install(
     _: &str,
     smoke: Option<&UpdateSmoke>,
 ) -> Result<InstallResult> {
-    let mut process = launch(
-        installer,
-        smoke.is_some_and(|s| s.action == SmokeAction::InstallSilent),
-    )?;
+    let mut process = launch(installer, smoke)?;
     if let Some(s) = smoke {
         s.record(&format!("installer:{}", process.id()));
     }
@@ -103,8 +107,23 @@ pub(in crate::player) fn install(
         s.record(&format!("installer-exit:{}", status.code().unwrap_or(-1)));
     }
     ensure!(
-        status.success() || status.code() == Some(1),
+        status.success() || (smoke.is_some() && status.code() == Some(1)),
         "OpenPlayer Setup exited with {status}"
     );
     Ok(InstallResult::Ready)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_user_initiated_updates_relaunch() {
+        assert_eq!(setup_arguments(None), ["/UPDATE", "/S", "/RELAUNCH"]);
+        assert_eq!(setup_arguments(Some(SmokeAction::Install)), ["/UPDATE"]);
+        assert_eq!(
+            setup_arguments(Some(SmokeAction::InstallSilent)),
+            ["/UPDATE", "/S"]
+        );
+    }
 }

@@ -6,6 +6,9 @@ use crate::{
 use anyhow::{Context, Result};
 use std::sync::OnceLock;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 fn package() -> Result<&'static InstalledPackage> {
     static PACKAGE: OnceLock<Option<InstalledPackage>> = OnceLock::new();
     PACKAGE
@@ -18,11 +21,14 @@ pub(in crate::player) fn check() -> Result<Option<Update>> {
     updater::check(package()?.target())
 }
 
-pub(in crate::player) fn download(update: &Update) -> Result<DownloadedUpdate> {
+pub(in crate::player) fn download(
+    update: &Update,
+    progress: impl FnMut(u64),
+) -> Result<DownloadedUpdate> {
     let directory = dirs::cache_dir()
         .context("cannot locate user cache")?
         .join("OpenPlayer/updates");
-    updater::download(update, &directory)
+    updater::download_with_progress(update, &directory, progress)
 }
 
 pub(in crate::player) fn install(
@@ -31,6 +37,13 @@ pub(in crate::player) fn install(
     smoke: Option<&UpdateSmoke>,
 ) -> Result<InstallResult> {
     let installed = package()?;
+    #[cfg(target_os = "macos")]
+    if smoke.is_none() {
+        file.verify(file.path())?;
+        if let Some(bundle) = macos::replace_bundle(file.path(), version)? {
+            return Ok(InstallResult::Installed(bundle));
+        }
+    }
     #[cfg(target_os = "linux")]
     let restart_path = match installed {
         InstalledPackage::AppImage { path, .. } => path.clone(),

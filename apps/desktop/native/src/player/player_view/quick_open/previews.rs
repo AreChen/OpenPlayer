@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::cache::Slot;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use libmpv2::Mpv;
@@ -21,13 +22,13 @@ use tokio::sync::oneshot;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 
-const WIDTH: usize = 256;
-const HEIGHT: usize = 144;
+pub(super) const WIDTH: usize = 256;
+pub(super) const HEIGHT: usize = 144;
 const STRIDE: usize = WIDTH * 4;
-const BYTES: usize = STRIDE * HEIGHT;
-const MAX_PENDING: usize = 24;
+pub(super) const BYTES: usize = STRIDE * HEIGHT;
+pub(super) const MAX_PENDING: usize = 32;
+const PRIVATE_COVERS: usize = 48;
 const HOVER_FRAME_COUNT: usize = 5;
-const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const FRAME_TIMEOUT: Duration = Duration::from_millis(1200);
 const POLL: Duration = Duration::from_millis(12);
 pub(super) const HOVER_INTERVAL: Duration = Duration::from_millis(180);
@@ -35,20 +36,49 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(72);
 
 pub(super) type PreviewFrames = Vec<Arc<RenderImage>>;
 
+type Cover = ([u8; 32], Arc<RenderImage>);
+
+// Retain only hashes and pixels, never paths or decoder state. Owned by one
+// player window and discarded on a privacy change or when that window closes.
+#[derive(Default, Clone)]
+pub(in crate::player::player_view) struct PrivateCovers(Arc<Mutex<VecDeque<Cover>>>);
+
+impl PrivateCovers {
+    fn get(&self, key: [u8; 32]) -> Option<Arc<RenderImage>> {
+        let mut entries = self.0.lock().ok()?;
+        let index = entries.iter().position(|(id, _)| *id == key)?;
+        let item = entries.remove(index)?;
+        let image = item.1.clone();
+        entries.push_back(item);
+        Some(image)
+    }
+
+    fn put(&self, key: [u8; 32], image: Arc<RenderImage>) {
+        if let Ok(mut entries) = self.0.lock() {
+            entries.retain(|(id, _)| *id != key);
+            if entries.len() >= PRIVATE_COVERS {
+                entries.pop_front();
+            }
+            entries.push_back((key, image));
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PreviewWorker(Arc<PreviewSession>);
 
 impl PreviewWorker {
-    pub(super) fn new() -> Self {
-        static WORKER: OnceLock<Option<Arc<Queue>>> = OnceLock::new();
+    pub(super) fn new(private: PrivateCovers) -> Self {
+        static POOL: OnceLock<Option<Pool>> = OnceLock::new();
         Self(Arc::new(PreviewSession {
-            queue: WORKER.get_or_init(start_worker).clone(),
+            pool: POOL.get_or_init(start_worker).as_ref(),
             closed: Arc::default(),
+            private,
         }))
     }
 
     pub(super) fn close(&self) {
-        self.0.close();
+        self.0.closed.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn request(
@@ -57,59 +87,33 @@ impl PreviewWorker {
         animated: bool,
         cache: Option<PathBuf>,
     ) -> Option<oneshot::Receiver<PreviewFrames>> {
-        if !supports_preview(&path) {
+        if !supports_preview(&path) || self.0.closed.load(Ordering::Relaxed) {
             return None;
         }
-        let queue = self.0.queue.as_ref()?;
-        let mut pending = queue.pending.lock().ok()?;
-        if self.0.closed.load(Ordering::Relaxed) {
-            return None;
-        }
-        pending.retain(|request| !request.is_cancelled());
+        let pool = self.0.pool?;
         let (reply, receiver) = oneshot::channel();
         let request = Request {
             path,
             animated,
             cache,
+            private: self.0.private.clone(),
+            slot: None,
             reply,
             session_closed: self.0.closed.clone(),
         };
-        if animated {
-            if pending.len() == MAX_PENDING {
-                pending.pop_back();
-            }
-            pending.push_front(request);
-        } else {
-            if pending.len() == MAX_PENDING {
-                return None;
-            }
-            pending.push_back(request);
-        }
-        queue.ready.notify_one();
-        Some(receiver)
+        pool.lookup.push(request).then_some(receiver)
     }
 }
 
 struct PreviewSession {
-    queue: Option<Arc<Queue>>,
+    pool: Option<&'static Pool>,
     closed: Arc<AtomicBool>,
-}
-
-impl PreviewSession {
-    fn close(&self) {
-        if !self.closed.swap(true, Ordering::Relaxed)
-            && let Some(queue) = &self.queue
-            && let Ok(mut pending) = queue.pending.lock()
-        {
-            pending.retain(|request| !request.is_cancelled());
-            queue.ready.notify_one();
-        }
-    }
+    private: PrivateCovers,
 }
 
 impl Drop for PreviewSession {
     fn drop(&mut self) {
-        self.close();
+        self.closed.store(true, Ordering::Relaxed);
     }
 }
 
@@ -213,6 +217,8 @@ struct Request {
     path: PathBuf,
     animated: bool,
     cache: Option<PathBuf>,
+    private: PrivateCovers,
+    slot: Option<Slot>,
     reply: oneshot::Sender<PreviewFrames>,
     session_closed: Arc<AtomicBool>,
 }
@@ -230,91 +236,115 @@ struct Queue {
 }
 
 impl Queue {
-    fn take(&self, decoder_session: Option<&AtomicBool>) -> Option<Request> {
-        let mut pending = self.pending.lock().ok()?;
-        loop {
-            if decoder_session.is_some_and(|session| session.load(Ordering::Relaxed)) {
-                return None;
-            }
-            if let Some(request) = pending.pop_front() {
-                return Some(request);
-            }
-            if decoder_session.is_some() {
-                let (next, deadline) = self.ready.wait_timeout(pending, IDLE_TIMEOUT).ok()?;
-                pending = next;
-                if deadline.timed_out() && pending.is_empty() {
-                    return None;
-                }
-            } else {
-                pending = self.ready.wait(pending).ok()?;
-            }
+    fn push(&self, request: Request) -> bool {
+        let Ok(mut pending) = self.pending.lock() else {
+            return false;
+        };
+        pending.retain(|job| !job.is_cancelled());
+        if request.animated {
+            pending.retain(|job| {
+                !job.animated || !Arc::ptr_eq(&job.session_closed, &request.session_closed)
+            });
+            pending.push_front(request);
+        } else if pending.len() < MAX_PENDING + 1 {
+            pending.push_back(request);
+        } else {
+            return false;
         }
+        self.ready.notify_one();
+        true
+    }
+
+    fn take(&self) -> Option<Request> {
+        let pending = self.pending.lock().ok()?;
+        self.ready
+            .wait_while(pending, |q| q.is_empty())
+            .ok()?
+            .pop_front()
     }
 }
 
-fn start_worker() -> Option<Arc<Queue>> {
-    let queue = Arc::new(Queue::default());
-    let worker = Arc::clone(&queue);
+struct Pool {
+    lookup: Arc<Queue>,
+}
+
+fn start_worker() -> Option<Pool> {
+    let lookup = Arc::new(Queue::default());
+    let decode = Arc::new(Queue::default());
+    // Limit independent software decoders, each of which uses two codec threads.
+    let threads = thread::available_parallelism().map_or(2, |n| n.get().div_ceil(4).clamp(1, 3));
+    for n in 0..threads {
+        let queue = decode.clone();
+        if thread::Builder::new()
+            .name(format!("OpenPlayer preview {n}"))
+            .spawn(move || {
+                while let Some(request) = queue.take() {
+                    if !request.is_cancelled() {
+                        let frames = request.decode();
+                        let _ = request.reply.send(frames);
+                    }
+                }
+            })
+            .is_err()
+            && n == 0
+        {
+            return None;
+        }
+    }
+    // Cache hits must not wait behind a seek into a slow video.
+    let queue = lookup.clone();
     thread::Builder::new()
-        .name("OpenPlayer thumbnails".into())
+        .name("OpenPlayer cover cache".into())
         .spawn(move || {
-            let mut decoder: Option<(Decoder, Arc<AtomicBool>)> = None;
-            loop {
-                let session = decoder.as_ref().map(|(_, session)| session.as_ref());
-                let Some(request) = worker.take(session) else {
-                    decoder = None;
-                    continue;
-                };
+            while let Some(mut request) = queue.take() {
                 if request.is_cancelled() {
                     continue;
                 }
-                #[cfg(windows)]
-                let can_decode = disk_letter(&request.path).is_some_and(is_local_disk);
-                #[cfg(unix)]
-                let can_decode = request.path.is_file();
-                let frames = if can_decode {
-                    with_cover_cache(&request, || {
-                        if decoder.is_none() {
-                            decoder = Decoder::new()
-                                .map(|decoder| (decoder, request.session_closed.clone()));
-                        }
-                        if let Some((decoder, session)) = decoder.as_mut() {
-                            session.clone_from(&request.session_closed);
-                            decoder.preview(&request)
-                        } else {
-                            Vec::new()
-                        }
-                    })
-                } else {
-                    Vec::new()
-                };
-                let _ = request.reply.send(frames);
+                if !local_directory(&request.path) || !request.path.is_file() {
+                    let _ = request.reply.send(Vec::new());
+                } else if let Some(image) = request.lookup() {
+                    let _ = request.reply.send(vec![image]);
+                } else if !request.is_cancelled() {
+                    decode.push(request);
+                }
             }
         })
         .ok()?;
-    Some(queue)
+    Some(Pool { lookup })
 }
 
-fn with_cover_cache(request: &Request, decode: impl FnOnce() -> PreviewFrames) -> PreviewFrames {
-    use super::cache::Slot;
-    let Some(root) = request.cache.as_deref().filter(|_| !request.animated) else {
-        return decode();
-    };
-    let Some(slot) = Slot::cover(root, &request.path, BYTES) else {
-        return decode();
-    };
-    if let Some(bytes) = slot.read().filter(|bytes| bytes.len() == BYTES)
-        && let Some(buffer) = RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, bytes)
-    {
-        return vec![Arc::new(RenderImage::new([Frame::new(buffer)]))];
+impl Request {
+    fn lookup(&mut self) -> Option<Arc<RenderImage>> {
+        self.slot = None;
+        if self.animated {
+            return None;
+        }
+        let root = self.cache.as_deref().unwrap_or_else(|| Path::new(""));
+        self.slot = Slot::cover(root, &self.path);
+        let slot = self.slot.as_ref()?;
+        if self.cache.is_none() {
+            return self.private.get(slot.key());
+        }
+        let bytes = slot.read_cover()?;
+        let buffer = RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, bytes)?;
+        Some(Arc::new(RenderImage::new([Frame::new(buffer)])))
     }
-    let frames = decode();
-    if !request.is_cancelled()
-        && let Some(data) = frames.first().and_then(|image| image.as_bytes(0))
-    {
-        let _ = slot.write(data);
+
+    fn decode(&self) -> PreviewFrames {
+        // Never share an mpv render context between different videos.
+        let frames = Decoder::new().map_or_else(Vec::new, |mut decoder| decoder.preview(self));
+        if !self.is_cancelled()
+            && let Some(slot) = &self.slot
+            && let Some(image) = frames.first()
+        {
+            if self.cache.is_none() {
+                self.private.put(slot.key(), image.clone());
+            } else if let Some(data) = image.as_bytes(0) {
+                let _ = slot.write_cover(data);
+            }
+        }
+        frames
     }
-    frames
 }
 
 // Field order releases the software render context before its owning mpv core.
@@ -414,9 +444,7 @@ impl Decoder {
         if !load {
             return Vec::new();
         }
-        let frames = self.collect(count, request);
-        self.command(2, &[c"stop"]);
-        frames
+        self.collect(count, request)
     }
 
     fn collect(&mut self, count: usize, request: &Request) -> PreviewFrames {
@@ -598,6 +626,124 @@ mod tests {
 
     use super::*;
 
+    fn assert_similar(original: &[u8], decoded: &[u8]) {
+        assert_eq!(decoded.len(), BYTES);
+        assert!(decoded.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        let error = original
+            .iter()
+            .zip(decoded)
+            .map(|(a, b)| a.abs_diff(*b) as usize)
+            .sum::<usize>();
+        assert!(
+            error < WIDTH * HEIGHT * 3 * 10,
+            "excessive JPEG color error"
+        );
+    }
+
+    #[test]
+    #[ignore = "compare a local set of videos with OPENPLAYER_COVER_SAMPLES"]
+    fn measure_cover_loading() {
+        let root = std::env::var_os("OPENPLAYER_COVER_SAMPLES").unwrap();
+        let mut files: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| supports_preview(path) && path.is_file())
+            .collect();
+        files.sort_by_cached_key(|path| std::cmp::Reverse(path.metadata().unwrap().len()));
+        files.truncate(10);
+        assert!(!files.is_empty());
+        let disk = tempfile::tempdir().unwrap();
+        let private = PrivateCovers::default();
+        let mut baseline = Vec::new();
+        for mode in ["serial", "parallel", "session", "disk_cold", "disk_warm"] {
+            let worker = PreviewWorker::new(if matches!(mode, "parallel" | "session") {
+                private.clone()
+            } else {
+                PrivateCovers::default()
+            });
+            let cache = mode.starts_with("disk").then(|| disk.path().to_owned());
+            let start = Instant::now();
+            let mut pending = Vec::new();
+            let mut frames = Vec::new();
+            for path in &files {
+                let rx = worker.request(path.clone(), false, cache.clone()).unwrap();
+                if mode == "serial" {
+                    frames.push(rx.blocking_recv().unwrap());
+                } else {
+                    pending.push(rx);
+                }
+            }
+            frames.extend(pending.into_iter().map(|rx| rx.blocking_recv().unwrap()));
+            eprintln!("{mode} {} covers in {:?}", frames.len(), start.elapsed());
+            worker.close();
+            if baseline.is_empty() {
+                baseline = frames;
+            } else {
+                for (i, (original, current)) in baseline.iter().zip(&frames).enumerate() {
+                    assert!(
+                        !original.is_empty() && !current.is_empty(),
+                        "missing image {i}"
+                    );
+                    let original = original[0].as_bytes(0).unwrap();
+                    let current = current[0].as_bytes(0).unwrap();
+                    if mode == "disk_warm" {
+                        let slot = Slot::cover(disk.path(), &files[i]).unwrap();
+                        assert!(
+                            slot.read_cover().as_deref() == Some(current),
+                            "cache miss {i}"
+                        );
+                        assert_similar(original, current);
+                    } else {
+                        assert!(original == current, "different image {i}");
+                    }
+                }
+            }
+            if mode == "disk_cold" {
+                let bytes: u64 = files
+                    .iter()
+                    .map(|path| Slot::cover(disk.path(), path).unwrap().disk_bytes())
+                    .sum();
+                eprintln!(
+                    "JPEG {bytes} bytes, BGRA {} bytes",
+                    files.len() * (BYTES + 32)
+                );
+            }
+            if mode == "session" {
+                assert_eq!(private.0.lock().unwrap().len(), files.len());
+            }
+        }
+    }
+
+    #[test]
+    fn sequential_covers_and_hover_frames_belong_to_the_requested_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let worker = PreviewWorker::new(PrivateCovers::default());
+        for i in 0..10 {
+            // Use self-contained Y4M contents under a browser-supported extension.
+            let path = temp.path().join(format!("sample {i}.mp4"));
+            let bright = i % 2 == 0;
+            let mut video = b"YUV4MPEG2 W64 H48 F24:1 Ip A1:1 C420jpeg\n".to_vec();
+            for _ in 0..32 {
+                video.extend_from_slice(b"FRAME\n");
+                video.extend(std::iter::repeat_n(if bright { 220 } else { 58 }, 64 * 48));
+                video.extend(std::iter::repeat_n(128, 64 * 48 / 2));
+            }
+            fs::write(&path, video).unwrap();
+            let frames = worker
+                .request(path, i == 4, Some(temp.path().to_owned()))
+                .unwrap()
+                .blocking_recv()
+                .unwrap();
+            assert!(!frames.is_empty(), "no preview for {i}");
+            for frame in frames {
+                let pixel = frame.as_bytes(0).unwrap()[STRIDE * HEIGHT / 2 + WIDTH * 2];
+                assert_eq!(pixel > 128, bright, "wrong frame for {i}: {pixel}");
+            }
+        }
+        worker.close();
+    }
+
     #[test]
     fn renders_thumbnail_from_odd_sized_chroma_subsampled_video() {
         const SOURCE_WIDTH: usize = 97;
@@ -625,19 +771,29 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let mut request = Request {
             path,
+            private: PrivateCovers::default(),
+            slot: None,
             animated: false,
             cache: Some(cache.path().to_owned()),
             reply,
             session_closed: Arc::default(),
         };
-        let frames = with_cover_cache(&request, || Decoder::new().unwrap().preview(&request));
-        let cached = with_cover_cache(&request, || panic!("cache hit must not create a decoder"));
-        assert_eq!(cached[0].as_bytes(0), frames[0].as_bytes(0));
+        assert!(request.lookup().is_none());
+        let frames = request.decode();
+        assert_similar(
+            frames[0].as_bytes(0).unwrap(),
+            request.lookup().unwrap().as_bytes(0).unwrap(),
+        );
         request.animated = true;
-        assert!(with_cover_cache(&request, Vec::new).is_empty());
+        assert!(request.lookup().is_none());
         request.animated = false;
         request.cache = None;
-        assert!(with_cover_cache(&request, Vec::new).is_empty());
+        assert!(request.lookup().is_none());
+        let private_frames = request.decode();
+        let cached = request.lookup().unwrap();
+        assert!(Arc::ptr_eq(&cached, &private_frames[0]));
+        request.private = PrivateCovers::default();
+        assert!(request.lookup().is_none());
         let _ = fs::remove_file(request.path);
         let bytes = frames.first().unwrap().as_bytes(0).unwrap();
         assert_eq!(bytes.len(), BYTES);

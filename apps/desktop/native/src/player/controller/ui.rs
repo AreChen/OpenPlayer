@@ -781,12 +781,84 @@ impl Controller {
 }
 
 fn open_parent_directory(media: &Path) -> Result<()> {
-    if media.is_absolute()
-        && let Some(path) = media.parent().and_then(Path::to_str)
-    {
-        shell_open(path)?;
+    if media.is_absolute() && media.parent().is_some() {
+        let path = media.to_owned();
+        std::thread::Builder::new()
+            .name("OpenPlayer reveal".into())
+            .spawn(move || {
+                if !reveal_item(&path)
+                    && let Some(parent) = path.parent().and_then(Path::to_str)
+                    && let Err(error) = shell_open(parent)
+                {
+                    eprintln!("Could not open containing folder: {error}");
+                }
+            })?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn reveal_item(media: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
+    };
+    let name: Vec<_> = media.as_os_str().encode_wide().chain(once(0)).collect();
+    let mut item = ptr::null_mut();
+    // A zero child count selects the absolute item itself in its parent.
+    // Keep the Shell call and PIDL lifetime inside this worker's COM apartment.
+    unsafe {
+        if CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return false;
+        }
+        let parsed = SHParseDisplayName(
+            name.as_ptr(),
+            ptr::null_mut(),
+            &mut item,
+            0,
+            ptr::null_mut(),
+        );
+        let selected = parsed >= 0
+            && !item.is_null()
+            && SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0) >= 0;
+        CoTaskMemFree(item.cast());
+        CoUninitialize();
+        selected
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_item(media: &Path) -> bool {
+    std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(media)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "linux")]
+fn reveal_item(media: &Path) -> bool {
+    let Ok(uri) = url::Url::from_file_path(media) else {
+        return false;
+    };
+    std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "4",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+        ])
+        .arg(format!("[\"{uri}\"]"))
+        .arg("''")
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 fn valid_accent(text: &str) -> Option<String> {

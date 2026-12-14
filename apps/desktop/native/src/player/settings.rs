@@ -646,7 +646,11 @@ impl PlayerView {
                 .label("settings.about.updateDownloadFailed")
                 .replace("{message}", error)
                 .into(),
-            UpdateStatus::Downloading => ui.label("settings.about.downloadingUpdate"),
+            UpdateStatus::Downloading(progress) => ui.label(if progress.fraction() >= 1. {
+                "settings.about.verifyingUpdate"
+            } else {
+                "settings.about.downloadingUpdate"
+            }),
             UpdateStatus::Ready(version, _, None) => ui
                 .label(if cfg!(unix) {
                     "settings.about.updateReadyNative"
@@ -659,11 +663,11 @@ impl PlayerView {
                 .label("settings.about.updateInstallFailed")
                 .replace("{message}", error)
                 .into(),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             UpdateStatus::Installed(_) => ui.label("settings.about.updateInstalled"),
             #[cfg(target_os = "macos")]
             UpdateStatus::Opened(_) => ui.label("settings.about.updateInstallerOpened"),
-            UpdateStatus::Installing => ui.label(if cfg!(unix) {
+            UpdateStatus::Installing => ui.label(if cfg!(target_os = "macos") {
                 "settings.about.installingNativeUpdate"
             } else {
                 "settings.about.installingUpdate"
@@ -676,6 +680,34 @@ impl PlayerView {
         card(self.palette)
             .child(heading(ui.label("settings.about.update"), self.palette))
             .child(div().text_color(self.palette.muted).child(message))
+            .when_some(
+                match status {
+                    UpdateStatus::Downloading(progress) => Some(progress),
+                    _ => None,
+                },
+                |card, progress| {
+                    card.child(
+                        div()
+                            .w_full()
+                            .h(px(5.))
+                            .rounded_full()
+                            .bg(self.palette.line)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(self.palette.accent)
+                                    .w(gpui::relative(progress.fraction())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(self.palette.text)
+                            .child(progress.details()),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex()

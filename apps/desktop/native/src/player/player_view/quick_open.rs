@@ -34,6 +34,7 @@ use listing::{Entry, EntryKind, Filter, Listing, file_kind};
 use locations::{QuickLocation, home_directory, system_locations};
 use motion::ListingMotion;
 use preview_state::QuickPreviews;
+pub(super) use previews::PrivateCovers;
 use search::QuickSearch;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -684,6 +685,12 @@ impl PlayerView {
             PlaybackCommand::Append(paths)
         };
         self.playback(command, cx);
+    }
+
+    pub(super) fn reset_quick_previews(&mut self, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.quick_open {
+            picker.previews.release(cx);
+        }
     }
 
     pub(super) fn close_quick_open(&mut self, cx: &mut Context<Self>) {

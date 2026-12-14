@@ -118,6 +118,7 @@ pub(super) struct PlayerView {
     last_stage_click: Option<(Instant, Point<Pixels>)>,
     pub(super) picker_open: bool,
     quick_open: Option<QuickOpen>,
+    private_covers: quick_open::PrivateCovers,
     media_properties: Option<MediaProperties>,
     media_properties_task: Option<Task<()>>,
     restore_quick_focus: bool,
@@ -225,6 +226,7 @@ impl PlayerView {
             last_stage_click: None,
             picker_open: false,
             quick_open: None,
+            private_covers: Default::default(),
             media_properties: None,
             media_properties_task: None,
             restore_quick_focus: false,
@@ -337,6 +339,10 @@ impl PlayerView {
         let aspect_changed = self.ui.video_aspect_ratio != state.video_aspect_ratio;
         self.playback_clock.update(&state);
         let view_events = self.guest_events(&state);
+        if self.ui.incognito != state.incognito {
+            self.private_covers = Default::default();
+            self.reset_quick_previews(cx);
+        }
         self.ui = state;
         self.deliver_guest_events(view_events, cx);
         self.reconcile_track_plugin(cx);

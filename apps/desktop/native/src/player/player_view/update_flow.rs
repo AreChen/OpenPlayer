@@ -1,9 +1,16 @@
-use std::{mem, time::Duration};
+use std::{
+    mem,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use gpui::Context;
 
 use super::PlayerView;
-use crate::player::updates::{self, SmokeAction, UpdateStatus};
+use crate::player::updates::{self, DownloadProgress, SmokeAction, UpdateStatus};
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
@@ -106,10 +113,36 @@ impl PlayerView {
             return;
         };
         let update = update.clone();
-        self.update_status = UpdateStatus::Downloading;
+        let mut progress = DownloadProgress::new(update.size_bytes());
+        progress.sample(0, Instant::now());
+        self.update_status = UpdateStatus::Downloading(progress);
         cx.notify();
+        // Sample once per UI tick instead of queuing a redraw per network read.
+        let received = Arc::new(AtomicU64::new(0));
+        let counter = Arc::downgrade(&received);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                executor.timer(Duration::from_millis(200)).await;
+                let Some(bytes) = counter.upgrade() else {
+                    break;
+                };
+                if view
+                    .update(cx, |view, cx| {
+                        if let UpdateStatus::Downloading(progress) = &mut view.update_status {
+                            progress.sample(bytes.load(Ordering::Relaxed), Instant::now());
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let download = cx.background_executor().spawn(async move {
-            let result = updates::download(&update);
+            let result = updates::download(&update, |n| received.store(n, Ordering::Relaxed));
             (update, result)
         });
         cx.spawn(async move |view, cx| {
@@ -130,7 +163,7 @@ impl PlayerView {
                         UpdateStatus::Available(update, Some(format!("{error:#}")))
                     }
                 };
-                if smoke.is_some_and(|smoke| {
+                if smoke.is_none_or(|smoke| {
                     matches!(
                         smoke.action,
                         SmokeAction::Install | SmokeAction::InstallSilent
@@ -169,9 +202,13 @@ impl PlayerView {
                     }
                     #[cfg(target_os = "macos")]
                     Ok(updates::InstallResult::Opened) => UpdateStatus::Opened(installer),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(unix)]
                     Ok(updates::InstallResult::Installed(path)) => {
                         let _ = installer.remove();
+                        if view.update_smoke.is_none() {
+                            cx.set_restart_path(path.clone());
+                            cx.restart();
+                        }
                         UpdateStatus::Installed(path)
                     }
                     Err(error) => {

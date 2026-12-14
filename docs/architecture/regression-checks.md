@@ -9,6 +9,10 @@ Run the Rust tests and Clippy on each target. Use a disposable OS account or pro
 
 ## Performance comparisons
 
+Before timing a warm folder, check a mix of portrait and landscape clips against individual previews. Repeat after hovering, resorting and relaunching. Check that **Show in folder** selects the requested filename, including spaces and non-ASCII characters.
+
+For an installed update, throttle the download and check the byte counter, percentage and speed. Interrupt a transfer and corrupt a package separately. Neither failure should launch setup. Retry a valid update, check that exactly one updated player opens and verify the retained settings. Run the interactive installer separately to check the normal finish page.
+
 Start with Windows. Use the [reference figures](roadmap.md#performance-references) to guide investigation. A measurement alone never blocks a build, merge or release. Report freezes, failure to release resources and lost playback as separate functional issues.
 
 1. Record the build or commit, OS, CPU, GPU and driver, display refresh, viewport in physical pixels, power mode, media, cache state, active decoder and plugin settings. Use the same machine, media and settings for the released build and the candidate. Keep separate reports for different machines. For context, repeat comparable scenarios in mpv, PotPlayer on Windows and VLC where available.

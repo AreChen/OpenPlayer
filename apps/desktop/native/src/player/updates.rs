@@ -4,6 +4,7 @@ use std::{
     fs::OpenOptions,
     io::{self, Write},
     path::PathBuf,
+    time::Instant,
 };
 
 #[cfg(windows)]
@@ -20,7 +21,7 @@ pub(super) enum InstallResult {
     Ready,
     #[cfg(target_os = "macos")]
     Opened,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     Installed(PathBuf),
 }
 
@@ -31,19 +32,67 @@ pub(super) enum UpdateStatus {
     Checking,
     Current,
     Available(Update, Option<String>),
-    Downloading,
+    Downloading(DownloadProgress),
     Ready(String, DownloadedUpdate, Option<String>),
     Installing,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     Installed(PathBuf),
     #[cfg(target_os = "macos")]
     Opened(DownloadedUpdate),
     Failed(String),
 }
 
+pub(super) struct DownloadProgress {
+    total: u64,
+    received: u64,
+    samples: std::collections::VecDeque<(Instant, u64)>,
+    speed: f64,
+}
+
+impl DownloadProgress {
+    pub(super) fn new(total: u64) -> Self {
+        Self {
+            total,
+            received: 0,
+            samples: Default::default(),
+            speed: 0.0,
+        }
+    }
+
+    pub(super) fn sample(&mut self, bytes: u64, now: Instant) {
+        self.received = bytes.min(self.total);
+        self.samples.push_back((now, self.received));
+        while self.samples.len() > 6 {
+            self.samples.pop_front();
+        }
+        let (start, previous) = self.samples[0];
+        self.speed = self.received.saturating_sub(previous) as f64
+            / now.duration_since(start).as_secs_f64().max(0.001);
+    }
+
+    pub(super) fn fraction(&self) -> f32 {
+        self.received as f32 / self.total.max(1) as f32
+    }
+
+    pub(super) fn details(&self) -> String {
+        const MIB: f64 = 1_048_576.;
+        let speed = if self.speed >= MIB {
+            format!("{:.1} MiB/s", self.speed / MIB)
+        } else {
+            format!("{:.0} KiB/s", self.speed / 1024.)
+        };
+        format!(
+            "{}%  ·  {:.1} / {:.1} MiB  ·  {speed}",
+            self.received * 100 / self.total.max(1),
+            self.received as f64 / MIB,
+            self.total as f64 / MIB
+        )
+    }
+}
+
 impl UpdateStatus {
     pub(super) fn restart_path(&self) -> Option<&std::path::Path> {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if let Self::Installed(path) = self {
             return Some(path);
         }
@@ -106,5 +155,30 @@ impl UpdateSmoke {
         if let Err(error) = result {
             eprintln!("OpenPlayer update smoke status: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn download_speed_tracks_recent_bytes_and_drops_to_zero_on_stall() {
+        let start = Instant::now();
+        let mut progress = DownloadProgress::new(2 << 20);
+        for tick in 0..=5 {
+            progress.sample(
+                (1 << 20) * tick / 5,
+                start + std::time::Duration::from_millis(200 * tick),
+            );
+        }
+        assert_eq!(progress.fraction(), 0.5);
+        assert_eq!(progress.details(), "50%  ·  1.0 / 2.0 MiB  ·  1.0 MiB/s");
+        for tick in 6..=10 {
+            progress.sample(
+                1 << 20,
+                start + std::time::Duration::from_millis(200 * tick),
+            );
+        }
+        assert_eq!(progress.speed, 0.0);
     }
 }

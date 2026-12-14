@@ -1,5 +1,6 @@
-//! Disposable, profile-local cache. Fixed hash slots bound disk use without a
-//! startup scan. A collision evicts an entry but cannot return another path.
+//! Disposable, profile-local cache. Directory listings use fixed slots;
+//! covers use a full path digest and share a separate byte budget.
+mod covers;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -13,11 +14,13 @@ use crate::player::browser_options::SortBy;
 
 const DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
 const MIN_ENTRIES: usize = 256;
+const COVER_SHARDS: u8 = 32;
 
 pub(super) struct Slot {
     file: PathBuf,
     key: [u8; 32],
     limit: usize,
+    previous: Option<PathBuf>,
 }
 
 impl Slot {
@@ -50,27 +53,50 @@ impl Slot {
             file: root.join(format!("{kind}-{slot}")),
             key,
             limit,
+            previous: None,
         })
     }
 
-    pub(super) fn cover(root: &Path, path: &Path, bytes: usize) -> Option<Self> {
+    pub(super) fn cover(root: &Path, path: &Path) -> Option<Self> {
         let metadata = fs::metadata(path).ok()?;
         if !metadata.is_file() {
             return None;
         }
-        Self::new(
+        let mut slot = Self::new(
             root,
             "cover",
             path,
             metadata.modified().ok()?,
             metadata.len(),
-            bytes,
+            previews::BYTES,
             256,
-        )
+        )?;
+        // Old v2 covers remain readable until replaced. Never accept a cover
+        // from the shared decoder, even if its path and timestamp still match.
+        let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+        slot.previous = Some(slot.file);
+        slot.file = root
+            .join("covers")
+            .join((digest[0] % COVER_SHARDS).to_string())
+            .join(hex::encode(digest));
+        slot.key = Sha256::new()
+            .chain_update(b"cover-v2")
+            .chain_update(slot.key)
+            .finalize()
+            .into();
+        Some(slot)
     }
 
-    pub(super) fn read(&self) -> Option<Vec<u8>> {
-        let mut file = fs::File::open(&self.file).ok()?;
+    pub(super) fn key(&self) -> [u8; 32] {
+        self.key
+    }
+
+    fn read(&self) -> Option<Vec<u8>> {
+        self.read_from(&self.file)
+    }
+
+    fn read_from(&self, path: &Path) -> Option<Vec<u8>> {
+        let mut file = fs::File::open(path).ok()?;
         let mut expected = [0u8; 32];
         file.read_exact(&mut expected).ok()?;
         let mut data = Vec::new();
@@ -91,9 +117,9 @@ impl Slot {
             .into()
     }
 
-    pub(super) fn write(&self, data: &[u8]) -> std::io::Result<()> {
+    fn write(&self, data: &[u8]) -> std::io::Result<()> {
         if data.len() > self.limit {
-            return Ok(());
+            return Err(std::io::ErrorKind::InvalidData.into());
         }
         let root = self.file.parent().unwrap();
         fs::create_dir_all(root)?;
@@ -245,11 +271,39 @@ mod tests {
     }
 
     #[test]
+    fn covers_survive_legacy_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut slots = std::collections::HashMap::new();
+        let mut collision = false;
+        for n in 0..=256 {
+            let path = dir.path().join(format!("{n}.mp4"));
+            fs::write(&path, []).unwrap();
+            let slot = Slot::cover(dir.path(), &path).unwrap();
+            if let Some(other) = slots.insert(slot.previous.clone().unwrap(), path.clone()) {
+                let first = Slot::cover(dir.path(), &other).unwrap();
+                first.write(b"one").unwrap();
+                slot.write(b"two").unwrap();
+                assert_eq!(
+                    Slot::cover(dir.path(), &other).unwrap().read().unwrap(),
+                    b"one"
+                );
+                assert_eq!(
+                    Slot::cover(dir.path(), &path).unwrap().read().unwrap(),
+                    b"two"
+                );
+                collision = true;
+                break;
+            }
+        }
+        assert!(collision);
+    }
+
+    #[test]
     fn cover_key_changes_on_replacement_and_bad_data_is_a_miss() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("video.mp4");
         fs::write(&path, [0; 4]).unwrap();
-        let slot = || Slot::cover(temp.path(), &path, 8).unwrap();
+        let slot = || Slot::cover(temp.path(), &path).unwrap();
         slot().write(b"cover").unwrap();
         assert_eq!(slot().read().as_deref(), Some(&b"cover"[..]));
         fs::write(&path, [1; 8]).unwrap();

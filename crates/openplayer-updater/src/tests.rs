@@ -118,7 +118,10 @@ fn verifies_download_and_rechecks_the_staged_file() {
     let (source, server) = serve_package(INSTALLER, INSTALLER.len());
     let directory = tempfile::tempdir().unwrap();
     let update = available(source);
-    let download = download(&update, directory.path()).unwrap();
+    let mut progress = Vec::new();
+    let download = download_with_progress(&update, directory.path(), |n| progress.push(n)).unwrap();
+    assert_eq!(progress.last(), Some(&update.size_bytes()));
+    assert!(progress.windows(2).all(|pair| pair[0] < pair[1]));
     server.join().unwrap();
 
     assert_eq!(download.path().file_name().unwrap(), INSTALLER_NAME);
@@ -129,6 +132,22 @@ fn verifies_download_and_rechecks_the_staged_file() {
     assert!(download.verify(download.path()).is_err());
     download.remove().unwrap();
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn streaming_progress_does_not_bypass_verification() {
+    let data = vec![7; 100_000];
+    let mut received = Vec::new();
+    let result = verify_body(
+        &mut data.as_slice(),
+        &mut io::sink(),
+        data.len() as u64,
+        [0; 32],
+        |n| received.push(n),
+    );
+    assert!(result.is_err());
+    assert!(received.len() > 1);
+    assert_eq!(received.last(), Some(&100_000));
 }
 
 #[test]

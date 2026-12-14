@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -9,7 +9,7 @@ use gpui::{App, Context, RenderImage, Task};
 
 use super::{
     DirectoryEntries, PlayerView,
-    previews::{HOVER_INTERVAL, PreviewFrames, PreviewWorker},
+    previews::{HOVER_INTERVAL, MAX_PENDING, PreviewFrames, PreviewWorker},
 };
 
 const MAX_COVERS: usize = 64;
@@ -20,7 +20,7 @@ pub(super) struct QuickPreviews {
     worker: Option<PreviewWorker>,
     covers: VecDeque<(PathBuf, Option<Arc<RenderImage>>)>,
     visible: Vec<PathBuf>,
-    cover_job: Option<(PathBuf, Task<()>)>,
+    cover_jobs: HashMap<PathBuf, Task<()>>,
     hover: Option<Hover>,
 }
 
@@ -34,8 +34,23 @@ struct Hover {
 impl QuickPreviews {
     pub(super) fn clear_visible(&mut self, cx: &mut App) {
         self.visible.clear();
-        self.cover_job = None;
+        self.cover_jobs.clear();
         self.clear_hover(cx);
+    }
+
+    fn trim(&mut self, cx: &mut App) {
+        while self.covers.len() > MAX_COVERS {
+            let Some(index) = self
+                .covers
+                .iter()
+                .position(|(path, _)| !self.visible.contains(path))
+            else {
+                break;
+            };
+            if let Some((_, Some(image))) = self.covers.remove(index) {
+                release_images(vec![image], cx);
+            }
+        }
     }
 
     fn clear_hover(&mut self, cx: &mut App) {
@@ -101,75 +116,64 @@ impl PlayerView {
         {
             previews.clear_hover(cx);
         }
-        if let Some((path, _)) = &previews.cover_job
-            && !paths.contains(path)
-        {
-            previews.cover_job = None;
+        previews.cover_jobs.retain(|path, _| paths.contains(path));
+        if previews.visible == paths {
+            return;
         }
         previews.visible = paths;
-        self.request_next_cover(cx);
+        previews.trim(cx);
+        self.request_covers(cx);
     }
 
-    fn request_next_cover(&mut self, cx: &mut Context<Self>) {
+    fn request_covers(&mut self, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
         let previews = &mut picker.previews;
-        if previews.cover_job.is_some() {
-            return;
-        }
-        let Some(path) = previews
-            .visible
-            .iter()
-            .find(|path| !previews.covers.iter().any(|(cached, _)| cached == *path))
-            .cloned()
-        else {
-            return;
-        };
-        let worker = previews.worker.get_or_insert_with(PreviewWorker::new);
-        let reply = worker.request(
-            path.clone(),
-            false,
-            self.controller.browser_cache_directory(),
-        );
-        let request_path = path.clone();
-        let task = cx.spawn(async move |view, cx| {
-            let image = match reply {
-                Some(reply) => reply
+        let cache = self.controller.browser_cache_directory();
+        for path in &previews.visible {
+            if previews.cover_jobs.len() >= MAX_PENDING {
+                break;
+            }
+            if previews.cover_jobs.contains_key(path)
+                || previews.covers.iter().any(|(cached, _)| cached == path)
+            {
+                continue;
+            }
+            let worker = previews
+                .worker
+                .get_or_insert_with(|| PreviewWorker::new(self.private_covers.clone()));
+            let Some(reply) = worker.request(path.clone(), false, cache.clone()) else {
+                break;
+            };
+            let request_path = path.clone();
+            let task = cx.spawn(async move |view, cx| {
+                let image = reply
                     .await
                     .ok()
-                    .and_then(|frames| frames.into_iter().next()),
-                None => None,
-            };
-            let _ = view.update(cx, |view, cx| {
-                let Some(picker) = &mut view.quick_open else {
-                    return;
-                };
-                let previews = &mut picker.previews;
-                if previews
-                    .cover_job
-                    .as_ref()
-                    .is_none_or(|(path, _)| *path != request_path)
-                {
-                    return;
-                }
-                if let Some((_, task)) = previews.cover_job.take() {
+                    .and_then(|frames| frames.into_iter().next());
+                let _ = view.update(cx, |view, cx| {
+                    let Some(picker) = &mut view.quick_open else {
+                        return;
+                    };
+                    let previews = &mut picker.previews;
+                    let Some(task) = previews.cover_jobs.remove(&request_path) else {
+                        return;
+                    };
                     task.detach();
-                }
-                if previews.covers.len() == MAX_COVERS
-                    && let Some((_, Some(old))) = previews.covers.pop_front()
-                {
-                    release_images(vec![old], cx);
-                }
-                let loaded = image.is_some();
-                previews.covers.push_back((request_path, image));
-                if loaded {
-                    cx.notify();
-                }
-                view.request_next_cover(cx);
+                    let loaded = image.is_some();
+                    previews.covers.push_back((request_path, image));
+                    previews.trim(cx);
+                    if loaded {
+                        cx.notify();
+                    }
+                    if previews.visible.len() > MAX_PENDING {
+                        view.request_covers(cx);
+                    }
+                });
             });
-        });
-        previews.cover_job = Some((path, task));
+            previews.cover_jobs.insert(path.clone(), task);
+        }
     }
 
     pub(super) fn quick_preview_hover(
@@ -206,7 +210,7 @@ impl PlayerView {
         previews.clear_hover(cx);
         let worker = previews
             .worker
-            .get_or_insert_with(PreviewWorker::new)
+            .get_or_insert_with(|| PreviewWorker::new(self.private_covers.clone()))
             .clone();
         let path = path.to_path_buf();
         let request_path = path.clone();

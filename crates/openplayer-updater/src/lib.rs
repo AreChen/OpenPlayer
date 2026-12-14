@@ -60,6 +60,12 @@ pub struct Update {
     source: Source,
 }
 
+impl Update {
+    pub fn size_bytes(&self) -> u64 {
+        self.size
+    }
+}
+
 #[derive(Debug)]
 pub struct DownloadedUpdate {
     path: PathBuf,
@@ -79,7 +85,7 @@ impl DownloadedUpdate {
             metadata.is_file() && metadata.len() == self.size,
             "update package size does not match the release"
         );
-        verify_body(&mut file, &mut io::sink(), self.size, self.sha256)
+        verify_body(&mut file, &mut io::sink(), self.size, self.sha256, |_| {})
     }
 
     pub fn remove(self) -> Result<()> {
@@ -226,6 +232,15 @@ fn stable_version(text: &str) -> Option<Version> {
 }
 
 pub fn download(update: &Update, staging_directory: &Path) -> Result<DownloadedUpdate> {
+    download_with_progress(update, staging_directory, |_| {})
+}
+
+/// Reports cumulative bytes written. Only a successful return means the package is verified.
+pub fn download_with_progress(
+    update: &Update,
+    staging_directory: &Path,
+    progress: impl FnMut(u64),
+) -> Result<DownloadedUpdate> {
     let client = update.source.client()?;
     let asset = format!("{DOWNLOAD_PATH}/{}/{}", update.tag, update.name);
     let checksum_url = update
@@ -265,7 +280,7 @@ pub fn download(update: &Update, staging_directory: &Path) -> Result<DownloadedU
             .is_none_or(|size| size == update.size),
         "update package size does not match the release"
     );
-    verify_body(&mut response, &mut file, update.size, sha256)?;
+    verify_body(&mut response, &mut file, update.size, sha256, progress)?;
     file.sync_all().context("sync staged update package")?;
     drop(file);
 
@@ -297,6 +312,7 @@ fn verify_body(
     output: &mut impl Write,
     size: u64,
     sha256: [u8; 32],
+    mut progress: impl FnMut(u64),
 ) -> Result<()> {
     let mut bounded = input.take(size + 1);
     let mut hasher = Sha256::new();
@@ -313,6 +329,7 @@ fn verify_body(
         output
             .write_all(&buffer[..count])
             .context("write staged update package")?;
+        progress(total);
     }
     ensure!(total == size, "update package download is incomplete");
     ensure!(

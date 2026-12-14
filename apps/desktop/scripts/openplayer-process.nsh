@@ -70,9 +70,13 @@ next_window:
   StrCpy $4 $3
   # Read the next window before asking this one to close.
   System::Call 'user32::FindWindowExW(p R0, p r4, p 0, p 0)p.r3'
-  # The player must manage its own platform and video windows during shutdown.
+  # A hidden GPUI main window can still own the installed executable.
+  # Keep ignoring hidden legacy helper, platform and video windows.
   System::Call 'user32::IsWindowVisible(p r4)i.r8'
-  StrCmp $8 0 next_window
+  StrCmp $8 0 0 check_owner
+  System::Call 'user32::GetClassNameW(p r4, w .r7, i ${NSIS_MAX_STRLEN})i.r8'
+  StrCmp $7 "GpuiFast::Window" 0 next_window
+check_owner:
   System::Call 'user32::GetWindow(p r4, i 4)p.r8' # GW_OWNER
   StrCmp $8 0 0 next_window
   System::Call 'user32::GetWindowThreadProcessId(p r4, *i .r5)i.r8'

@@ -99,6 +99,20 @@ Function .onInit
 update_target_found:
 FunctionEnd
 
+# Relaunch only after a successful, explicitly requested in-app update.
+Function .onInstSuccess
+  ${If} $IsUpdate == 1
+  ${AndIf} ${Silent}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/RELAUNCH" $1
+    ${IfNot} ${Errors}
+      SetOutPath "$INSTDIR"
+      Exec '"$INSTDIR\openplayer-desktop.exe"'
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 Function un.onInit
   !insertmacro BeginOpenPlayerSetup
 FunctionEnd
