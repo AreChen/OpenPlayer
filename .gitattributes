@@ -2,3 +2,5 @@
 *.desktop text eol=lf
 *.opplugin.json text eol=lf
 *.wasm binary
+# These embedded speech licenses must match the byte digests in runtime.sha256.
+apps/desktop/native/src/player/player_view/plugins/models/*-license.txt text eol=lf
