@@ -174,7 +174,10 @@ impl PlayerView {
         }
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
-                view.focus.focus(window, cx);
+                // Keep the active editor when returning from another app to paste.
+                if !view.focus.contains_focused(window, cx) {
+                    view.focus.focus(window, cx);
+                }
                 #[cfg(windows)]
                 if view.ui.settings.as_deref() == Some("playback") {
                     view.refresh_default_app_status(cx);

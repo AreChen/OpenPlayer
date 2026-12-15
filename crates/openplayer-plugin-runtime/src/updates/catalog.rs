@@ -379,6 +379,47 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[ignore = "requires a previous AI Subtitles package and the live release index"]
+    fn github_subtitle_upgrade() -> Result<()> {
+        let id = "dev.openplayer.ai.subtitles";
+        let previous = PathBuf::from(
+            std::env::var_os("OPENPLAYER_PREVIOUS_SUBTITLES").context("previous package")?,
+        );
+        let root = tempfile::tempdir()?;
+        let installed = root.path().join(format!("package-{id}"));
+        std::fs::create_dir(&installed)?;
+        for name in ["plugin.opplugin.json", "plugin.exe"] {
+            std::fs::copy(previous.join(name), installed.join(name))?;
+        }
+        let registry = PluginRegistry::load(root.path(), &[]);
+        let old = registry.plugin(id).context("previous service")?;
+        let item = index::fetch(&github_release_client()?, "AreChen/openplayer-plugins")?
+            .into_iter()
+            .find(|e| e.manifest.id == id)
+            .context("market listing")?;
+        let update = registry
+            .catalog_update(&item)
+            .context("compatible update")?;
+        registry.install_update(id, &update, root.path())?;
+        let new = PluginRegistry::load(root.path(), &[]);
+        assert_eq!(
+            new.plugin(id).context("new service")?.version,
+            item.manifest.version
+        );
+        assert_ne!(registry.approval_key(id), new.approval_key(id));
+        assert!(new.catalog_update(&item).is_none());
+        new.rollback(root.path(), id)?;
+        let restored = PluginRegistry::load(root.path(), &[]);
+        assert_eq!(restored.approval_key(id), registry.approval_key(id));
+        eprintln!(
+            "AI Subtitles {} -> {} -> {}",
+            old.version, item.manifest.version, old.version
+        );
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "live official GitHub catalog"]
     fn github_catalog() -> Result<()> {
         let items = index::fetch(&github_release_client()?, "AreChen/openplayer-plugins")?;

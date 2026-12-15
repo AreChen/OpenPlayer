@@ -62,6 +62,14 @@ impl AddressInput {
         &self.text
     }
 
+    #[cfg(all(test, windows))]
+    pub(in crate::player::player_view) fn layout_is_current(&self) -> bool {
+        self.geometry
+            .borrow()
+            .as_ref()
+            .is_some_and(|g| g.line.text.as_ref() == self.display_text())
+    }
+
     pub(in crate::player::player_view) fn unmarked_text(&self) -> Option<&str> {
         self.marked.is_none().then_some(&self.text)
     }
@@ -160,6 +168,9 @@ impl AddressInput {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_focused(window) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         if self.marked.is_some() {
@@ -261,7 +272,10 @@ impl EntityInputHandler for AddressInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(self.replacement(range), text, window, cx);
+        // Native text events can outlive the last painted input handler.
+        if self.is_focused(window) {
+            self.replace(self.replacement(range), text, window, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -272,6 +286,9 @@ impl EntityInputHandler for AddressInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_focused(window) || (self.secret && !text.is_ascii()) {
+            return;
+        }
         let range = self.replacement(range);
         let start = range.start;
         self.replace(range, text, window, cx);

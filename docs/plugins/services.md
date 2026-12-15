@@ -30,7 +30,7 @@ A worker has at most one outstanding request. The player stops waiting after 60 
 | audioRead | Mono signed 16-bit little-endian PCM at 16 kHz encoded as hexadecimal. |
 | subtitleRead | Input cues with startMs, endMs and text. |
 | subtitleWrite | Return up to 128 cues with text and optional translation. Times are absolute milliseconds. |
-| network | Receive an optional session credential for translation. |
+| network | Receive an optional credential for translation requests. |
 | export | Let the user export processed cues through the host outside private playback. |
 
 ## Optional Windows subtitle packages
@@ -42,6 +42,8 @@ Build and distribute the [official worker and its installers](https://github.com
 
 Restart or rescan plugins and enable AI Subtitles. Installed services are disabled by default. OpenPlayer checks the approved digest again on launch. Additional models belong in `storage/speech/ggml-*.bin`, CPU runtime files in `storage/speech/cpu` and CUDA runtime files in `storage/speech/cuda`. The original test build's speech directory remains readable.
 
-The setup form starts with empty fields. Enter a base URL or a full URL ending in `/responses` and a model ID. A key is optional. Applying changes hides the details. The key is masked and never saved. Editing the URL requires a fresh key if the service needs one. Private sessions do not save the form. Local recognition with translation off sends no connection options to the worker.
+The setup form starts with empty fields. Enter a base URL or a full URL ending in `/responses` and a model ID. A key is optional. **Save on device** saves the URL and model in player preferences. Since 2.3.1 the host keeps saved keys in Windows Credential Manager, scoped by player profile, plugin ID, repository and endpoint. A changed URL requires a new key. Changing the model alone retains the key. Updating a plugin still requires approval of the new executable.
+
+Private playback offers **Apply this session**. Only an explicit **Save on device** persists the connection, without copying private playback settings. **Edit → Forget key** keeps the address and model. **Reset service** clears both and deletes the Windows credential after confirmation. Local recognition with translation off sends no connection options to the worker.
 
 The official worker calls `POST <base>/responses` with model, input, stream false and store false. Choose HTTPS or an HTTP loopback service. Changing the endpoint clears the session key. The host reads local audio in short sections and stages temporary PCM during extraction. Translation only sends text and translation instructions. External UTF-8 SRT files can be read ahead. Embedded text is obtained from mpv as playback advances. Export covers processed cues, not an offline pass over the entire film.

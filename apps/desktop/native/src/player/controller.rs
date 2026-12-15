@@ -295,6 +295,50 @@ impl Controller {
         self.plugin_data.get(key).cloned()
     }
 
+    // Explicit connection changes are independent of playback preferences.
+    // In private mode, merge only these fields into the last saved settings.
+    #[cfg(windows)]
+    pub(super) fn save_service_connection(
+        &mut self,
+        id: &str,
+        base: &str,
+        model: &str,
+        has_key: bool,
+    ) -> Result<()> {
+        let key = format!("service:{id}");
+        anyhow::ensure!(
+            self.plugin_data.len() < 128 || self.plugin_data.contains_key(&key),
+            "Preference limit"
+        );
+        let mut saved: serde_json::Map<String, serde_json::Value> = self
+            .plugin_data
+            .get(&key)
+            .and_then(|data| serde_json::from_str(data).ok())
+            .unwrap_or_default();
+        saved.remove("endpoint");
+        saved.remove("model");
+        saved.insert("customBase".into(), base.into());
+        saved.insert("customModel".into(), model.into());
+        saved.insert("savedKey".into(), has_key.into());
+        let data = serde_json::to_string(&saved)?;
+        anyhow::ensure!(data.len() <= 16384, "Preference size");
+        let mut next = self.plugin_data.clone();
+        next.insert(key, data);
+        self.preferences.set(
+            preferences::PLUGIN_DATA,
+            Some(serde_json::to_string(&next)?),
+        );
+        if let Err(err) = self.preferences.flush() {
+            self.preferences.set(
+                preferences::PLUGIN_DATA,
+                Some(serde_json::to_string(&self.plugin_data)?),
+            );
+            return Err(err);
+        }
+        self.plugin_data = next;
+        Ok(())
+    }
+
     pub(super) fn save_plugin_preference(&mut self, key: &str, data: String) {
         if self.private_session()
             || data.len() > 16384

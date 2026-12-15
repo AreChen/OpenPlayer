@@ -1,22 +1,105 @@
-use super::Options;
+use super::{Options, PlayerView, Studio};
+use crate::player::controller::Controller;
 use crate::player::player_view::quick_open::address::AddressInput;
-use gpui::{App, AppContext, Entity};
+use gpui::{App, AppContext, Context, Entity, Subscription};
 use reqwest::Url;
+
+impl Studio {
+    pub(super) fn change_connection(
+        &mut self,
+        action: &str,
+        controller: &mut Controller,
+        cx: &mut Context<PlayerView>,
+    ) -> Result<(), &'static str> {
+        let mut config = self.config.clone();
+        let mut secret = self.secret.clone();
+        match action {
+            "reset" => {
+                config.endpoint.clear();
+                config.model.clear();
+                secret = None;
+            }
+            "clear" => secret = None,
+            _ => {
+                let Some(editor) = &mut self.editor else {
+                    return Ok(());
+                };
+                if !editor.apply(&mut config, &mut secret, cx) {
+                    return Ok(());
+                }
+            }
+        }
+        let temporary = action == "apply" && controller.private_session();
+        config.saved_key = !temporary && secret.is_some();
+        if !temporary {
+            #[cfg(windows)]
+            {
+                let vault = self.vault.as_ref().ok_or("keyError")?;
+                let previous: Options = controller
+                    .plugin_preference(&format!("service:{}", self.id))
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default();
+                let old_key = previous
+                    .saved_key
+                    .then(|| vault.read(&previous.endpoint).ok().flatten())
+                    .flatten();
+                if secret.is_some() || previous.saved_key || matches!(action, "reset" | "clear") {
+                    vault
+                        .save(&config.endpoint, secret.as_deref())
+                        .map_err(|err| {
+                            if err.kind() == std::io::ErrorKind::InvalidInput {
+                                "keySize"
+                            } else {
+                                "keyError"
+                            }
+                        })?;
+                }
+                if controller
+                    .save_service_connection(
+                        &self.id,
+                        &config.endpoint,
+                        &config.model,
+                        config.saved_key,
+                    )
+                    .is_err()
+                {
+                    let _ = vault.save(&previous.endpoint, old_key.as_deref());
+                    return Err("keyError");
+                }
+            }
+            #[cfg(not(windows))]
+            return Err("keyError");
+        }
+        self.config = config;
+        self.secret = secret;
+        self.temporary = temporary;
+        self.editor = (action == "reset").then(|| Editor::new(&self.config, cx));
+        Ok(())
+    }
+}
 
 pub(super) struct Editor {
     pub base: Entity<AddressInput>,
     pub model: Entity<AddressInput>,
     pub key: Entity<AddressInput>,
     pub error: Option<&'static str>,
+    _changes: [Subscription; 3],
 }
 
 impl Editor {
-    pub fn new(config: &Options, cx: &mut App) -> Self {
+    pub fn new(config: &Options, cx: &mut Context<PlayerView>) -> Self {
+        let base = cx.new(|cx| AddressInput::new(config.endpoint.clone(), cx));
+        let model = cx.new(|cx| AddressInput::new(config.model.clone(), cx));
+        let key = cx.new(AddressInput::password);
+        // The parent paints these fields inline. Wake it even when video is idle
+        // so Windows receives the current input handler on each focus change.
+        let changes = [&base, &model, &key].map(|field| cx.observe(field, |_, _, cx| cx.notify()));
         Self {
-            base: cx.new(|cx| AddressInput::new(config.endpoint.clone(), cx)),
-            model: cx.new(|cx| AddressInput::new(config.model.clone(), cx)),
-            key: cx.new(AddressInput::password),
+            base,
+            model,
+            key,
             error: None,
+            _changes: changes,
         }
     }
     pub fn apply(&mut self, cfg: &mut Options, secret: &mut Option<String>, cx: &App) -> bool {

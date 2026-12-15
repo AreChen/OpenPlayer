@@ -23,6 +23,8 @@ use std::{
 };
 
 mod connection;
+#[cfg(windows)]
+mod vault;
 use crate::player::player_view::quick_open::address::input_field;
 use crate::player::theme::icon;
 use connection::Editor;
@@ -41,6 +43,8 @@ struct Options {
     endpoint: String,
     #[serde(rename = "customModel")]
     model: String,
+    #[serde(rename = "savedKey")]
+    saved_key: bool,
     bilingual: bool,
 }
 impl Default for Options {
@@ -53,6 +57,7 @@ impl Default for Options {
             weights: TINY.into(),
             endpoint: String::new(),
             model: String::new(),
+            saved_key: false,
             bilingual: true,
         }
     }
@@ -88,6 +93,10 @@ pub(super) struct Studio {
     pub(super) id: String,
     config: Options,
     secret: Option<String>,
+    #[cfg(windows)]
+    vault: Option<vault::Vault>,
+    temporary: bool,
+    confirm_reset: bool,
     editor: Option<Editor>,
     live: Option<Live>,
     cues: BTreeMap<u64, Cue>,
@@ -113,12 +122,18 @@ impl Studio {
         }
     }
     pub(super) fn close_panel(&mut self) {
+        self.confirm_reset = false;
         self.editor = None;
         self.open = false;
     }
     pub(super) fn revoke(&mut self) {
         self.stop(true);
         self.secret = None;
+        self.temporary = false;
+        #[cfg(windows)]
+        {
+            self.vault = None;
+        }
         self.close_panel();
         self.id.clear();
     }
@@ -249,24 +264,38 @@ impl PlayerView {
             self.plugins.service_job = None;
             if state.incognito != self.ui.incognito {
                 self.plugins.model_transfer = None;
-                studio.secret = None;
-                studio.editor = None;
-                if !state.incognito {
-                    studio.id.clear();
-                    studio.open = false;
-                }
+                studio.revoke();
             }
         }
     }
     pub(super) fn open_service(&mut self, id: &str, cx: &mut Context<Self>) {
         let stored = self.controller.plugin_preference(&format!("service:{id}"));
         let studio = &mut self.plugins.studio;
-        if studio.id != id {
+        if studio.id != id || (studio.temporary && !self.controller.private_session()) {
             studio.revoke();
             studio.id = id.into();
             studio.config = stored
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
+            #[cfg(windows)]
+            {
+                let source = self
+                    .plugins
+                    .registry
+                    .as_ref()
+                    .and_then(|r| r.plugin(id))
+                    .and_then(|m| m.repository.as_ref())
+                    .map(|repo| format!("{}/{}", repo.owner, repo.name))
+                    .unwrap_or_default();
+                let vault = vault::Vault::new(&self.controller.plugin_directory(), id, &source);
+                if studio.config.saved_key {
+                    studio.secret = vault.read(&studio.config.endpoint).ok().flatten();
+                    if studio.secret.is_none() {
+                        studio.notice = self.ui.label("studio.keyMissing").to_string();
+                    }
+                }
+                studio.vault = Some(vault);
+            }
         }
         self.refresh_models();
         #[cfg(windows)]
@@ -311,18 +340,19 @@ impl PlayerView {
             return;
         }
         s.notice.clear();
+        let confirmed = std::mem::take(&mut s.confirm_reset);
         match key {
             "close" => s.close_panel(),
             "edit" if s.live.is_none() => s.editor = Some(Editor::new(&s.config, cx)),
             "cancel" => s.editor = None,
-            "apply" if s.live.is_none() => {
-                if let Some(editor) = &mut s.editor
-                    && editor.apply(&mut s.config, &mut s.secret, cx)
-                {
-                    s.editor = None;
+            "apply" | "save" | "reset" | "clear" if s.live.is_none() => {
+                if key == "reset" && !confirmed {
+                    s.confirm_reset = true;
+                } else if let Err(reason) = s.change_connection(key, &mut self.controller, cx) {
+                    s.notice = self.ui.label(&format!("studio.{reason}")).to_string();
                 }
             }
-            "clear" if s.live.is_none() => s.secret = None,
+            "cancelReset" => {}
             "stop" => {
                 s.stop(false);
                 s.notice = String::new();
@@ -359,7 +389,7 @@ impl PlayerView {
                 }
             }
             "offline" => {
-                cx.open_url("https://github.com/AreChen/openplayer-plugins/releases/tag/v2.3.0")
+                cx.open_url("https://github.com/AreChen/openplayer-plugins/releases/tag/v2.3.1")
             }
             "refresh" => self.refresh_models(),
             "dual" => {
@@ -396,8 +426,9 @@ impl PlayerView {
         }
         if matches!(
             key,
-            "apply" | "mode" | "source" | "target" | "weights" | "device" | "dual"
-        ) && let Ok(val) = serde_json::to_string(&s.config)
+            "mode" | "source" | "target" | "weights" | "device" | "dual"
+        ) && !s.temporary
+            && let Ok(val) = serde_json::to_string(&s.config)
         {
             self.controller
                 .save_plugin_preference(&format!("service:{id}"), val)
@@ -451,6 +482,11 @@ impl PlayerView {
             );
         }
         if cfg.target != "off" {
+            ensure!(
+                !cfg.saved_key || s.secret.is_some(),
+                "{}",
+                self.ui.label("studio.keyMissing")
+            );
             ensure!(
                 perms.contains(&Permission::Network),
                 "Requires network permission"
@@ -1104,7 +1140,13 @@ impl PlayerView {
         page = page.child(translation);
         if translating {
             let mut panel = section(tr("service"));
-            if let Some(editor) = &s.editor {
+            if s.confirm_reset {
+                panel = panel.child(note(tr("resetWarning"))).child(
+                    row()
+                        .child(button("cancelReset", "", tr("cancelEdit"), false, true))
+                        .child(button("reset", "", tr("confirmReset"), true, true)),
+                );
+            } else if let Some(editor) = &s.editor {
                 let field = |name: &str,
                              placeholder: &str,
                              input: &gpui::Entity<
@@ -1164,20 +1206,22 @@ impl PlayerView {
                     })
                     .child(
                         row()
+                            .when(self.controller.private_session(), |d| {
+                                d.child(button("apply", "", tr("apply"), true, true))
+                            })
                             .child(button(
-                                "apply",
+                                "save",
                                 "",
-                                tr(if self.controller.private_session() {
-                                    "apply"
-                                } else {
-                                    "save"
-                                }),
-                                true,
+                                tr("save"),
+                                !self.controller.private_session(),
                                 true,
                             ))
                             .child(button("cancel", "", tr("cancelEdit"), false, true))
-                            .when(s.secret.is_some(), |d| {
+                            .when(s.config.saved_key && !s.temporary, |d| {
                                 d.child(button("clear", "", tr("clear"), false, true))
+                            })
+                            .when(configured, |d| {
+                                d.child(button("reset", "", tr("reset"), false, true))
                             }),
                     );
             } else {
@@ -1186,6 +1230,10 @@ impl PlayerView {
                         .child(div().flex_1().min_w_0().text_size(px(13.)).child(tr(
                             if !configured {
                                 "required"
+                            } else if s.temporary {
+                                "temporary"
+                            } else if cfg.saved_key && s.secret.is_none() {
+                                "keyMissing"
                             } else if s.secret.is_some() {
                                 "keySet"
                             } else {
@@ -1200,6 +1248,9 @@ impl PlayerView {
                                 !configured,
                                 true,
                             ))
+                        })
+                        .when(!running && configured, |d| {
+                            d.child(button("reset", "", tr("reset"), false, true))
                         }),
                 );
             }
@@ -1313,6 +1364,10 @@ pub(in crate::player::player_view) async fn probe_studio(
     }
     window.update(cx, |v, _, cx| {
         v.send("togglePlugin", json!(id), cx);
+        if std::env::var_os("OPENPLAYER_TEST_IDLE").is_some() {
+            v.playback(Cmd::Stop, cx);
+        }
+        v.send("incognito", json!(true), cx);
         v.send("runPluginAction", json!([id, "open"]), cx)
     })?;
     delay(cx).await;
@@ -1334,6 +1389,112 @@ pub(in crate::player::player_view) async fn probe_studio(
         Ok(())
     })??;
     delay(cx).await;
+    window.update(cx, |v, _, cx| {
+        v.plugin_settings_scroll.scroll_to_bottom();
+        cx.notify();
+    })?;
+    delay(cx).await;
+    let (hwnd, fields) = window.update(cx, |v, w, _| -> Result<_> {
+        ensure!(v.controller.private_session(), "Expected private mode");
+        let e = v.plugins.studio.editor.as_ref().unwrap();
+        Ok((
+            crate::player::hwnd(w)?,
+            [e.base.clone(), e.model.clone(), e.key.clone()],
+        ))
+    })??;
+    // Exercise the native handler installed during paint, including switching back.
+    for (n, value) in [
+        (0, "local"),
+        (1, "test-model"),
+        (2, "test-only"),
+        (0, "replaced"),
+    ] {
+        let field = &fields[n];
+        window.update(cx, |_, w, cx| field.update(cx, |i, cx| i.focus(w, cx)))?;
+        delay(cx).await;
+        if n == 2 {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                PostMessageW, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE,
+            };
+            // Simulate leaving to copy a token and returning, without taking foreground focus.
+            for state in [WA_INACTIVE, WA_ACTIVE] {
+                let posted =
+                    unsafe { PostMessageW(hwnd as *mut _, WM_ACTIVATE, state as usize, 0) };
+                ensure!(posted != 0, "WM_ACTIVATE failed");
+                delay(cx).await;
+            }
+        }
+        for ch in value.encode_utf16() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CHAR};
+            // This HWND belongs to the isolated probe, and WM_CHAR contains no pointers.
+            let posted = unsafe { PostMessageW(hwnd as *mut _, WM_CHAR, ch as usize, 1) };
+            ensure!(posted != 0, "WM_CHAR failed");
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+        }
+        delay(cx).await;
+        window.update(cx, |_, w, cx| -> Result<()> {
+            let i = field.read(cx);
+            ensure!(i.is_focused(w), "Field {n} lost focus");
+            ensure!(
+                i.text() == value,
+                "Field {n} missed input, length {}",
+                i.text().len()
+            );
+            ensure!(i.layout_is_current(), "Field {n} stopped repainting");
+            Ok(())
+        })??;
+    }
+    window.update(cx, |v, w, cx| -> Result<()> {
+        use gpui::{ClipboardItem, EntityInputHandler};
+        let [base, model, key] = &fields;
+        ensure!(
+            v.focus.contains_focused(w, cx),
+            "Studio editor lost window focus"
+        );
+        model.update(cx, |i, cx| i.focus(w, cx));
+        // A paste or composition callback queued for the old field must be ignored.
+        base.update(cx, |i, cx| {
+            i.paste(ClipboardItem::new_string("stale".into()), w, cx);
+            i.replace_and_mark_text_in_range(None, "stale", None, w, cx);
+        });
+        ensure!(
+            base.read(cx).text() == "replaced",
+            "Stale callback edited the URL"
+        );
+        model.update(cx, |i, cx| {
+            i.replace_and_mark_text_in_range(None, "mo", Some(2..2), w, cx);
+            i.replace_text_in_range(None, "模型", w, cx);
+        });
+        ensure!(
+            model.read(cx).unmarked_text() == Some("模型"),
+            "Composition failed"
+        );
+        key.update(cx, |i, cx| {
+            i.focus(w, cx);
+            i.paste(ClipboardItem::new_string("test-paste".into()), w, cx);
+        });
+        ensure!(key.read(cx).text() == "test-paste", "Key paste failed");
+        Ok(())
+    })??;
+    delay(cx).await;
+    window.update(cx, |_, _, cx| -> Result<()> {
+        ensure!(
+            fields
+                .iter()
+                .all(|field| field.read(cx).layout_is_current()),
+            "Input layout did not refresh"
+        );
+        eprintln!("CADENCE studio fields=true composition=true paste=true");
+        Ok(())
+    })??;
+    if std::env::var_os("OPENPLAYER_TEST_IDLE").is_some() {
+        eprintln!("CADENCE end studio idle");
+        return Ok(());
+    }
+    window.update(cx, |v, _, cx| v.send("studio", json!(["edit", ""]), cx))?;
+    delay(cx).await;
     window.update(cx, |v, window, cx| -> Result<()> {
         use gpui::EntityInputHandler;
         let e = v.plugins.studio.editor.as_ref().unwrap();
@@ -1343,6 +1504,7 @@ pub(in crate::player::player_view) async fn probe_studio(
             (&e.key, "test-only"),
         ] {
             field.update(cx, |input, cx| {
+                input.focus(window, cx);
                 input.replace_text_in_range(None, value, window, cx)
             });
         }
@@ -1355,6 +1517,25 @@ pub(in crate::player::player_view) async fn probe_studio(
             !serde_json::to_string(&v.plugins.studio.config)?.contains("test-only"),
             "Secret persisted"
         );
+        let pref = format!("service:{id}");
+        ensure!(
+            v.controller.plugin_preference(&pref).is_none(),
+            "Private draft was persisted"
+        );
+        v.send("studio", json!(["edit", ""]), cx);
+        v.send("studio", json!(["save", ""]), cx);
+        v.plugins.studio.revoke();
+        v.open_service(id, cx);
+        let restored = &v.plugins.studio;
+        ensure!(
+            restored.config.endpoint == "https://example.invalid/v1"
+                && restored.config.model == "example"
+                && restored.secret.as_deref() == Some("test-only")
+                && v.controller
+                    .plugin_preference(&pref)
+                    .is_some_and(|s| !s.contains("test-only")),
+            "Saved connection did not survive reopening"
+        );
         Ok(())
     })??;
     delay(cx).await;
@@ -1363,6 +1544,7 @@ pub(in crate::player::player_view) async fn probe_studio(
         v.send("studio", json!(["edit", ""]), cx);
         let e = v.plugins.studio.editor.as_ref().unwrap();
         e.base.update(cx, |input, cx| {
+            input.focus(window, cx);
             input.replace_text_in_range(None, "https://other.invalid/v1", window, cx)
         });
         v.send("studio", json!(["apply", ""]), cx);
@@ -1371,6 +1553,41 @@ pub(in crate::player::player_view) async fn probe_studio(
             "Key retained on service change"
         );
         eprintln!("CADENCE studio custom_service=true cleared_key=true");
+        v.plugins.studio.revoke();
+        v.open_service(id, cx);
+        ensure!(
+            v.plugins.studio.secret.is_some(),
+            "Private edit replaced saved connection"
+        );
+        v.send("studio", json!(["edit", ""]), cx);
+        v.send("studio", json!(["clear", ""]), cx);
+        v.plugins.studio.revoke();
+        v.open_service(id, cx);
+        ensure!(
+            v.plugins.studio.secret.is_none() && v.plugins.studio.config.model == "example",
+            "Clear key failed"
+        );
+        v.send("studio", json!(["reset", ""]), cx);
+        ensure!(
+            !v.plugins.studio.config.endpoint.is_empty(),
+            "Reset without confirmation"
+        );
+        v.send("studio", json!(["reset", ""]), cx);
+        v.plugins.studio.revoke();
+        v.open_service(id, cx);
+        let cleared = &v.plugins.studio;
+        ensure!(
+            cleared.config.endpoint.is_empty()
+                && cleared.config.model.is_empty()
+                && cleared
+                    .vault
+                    .as_ref()
+                    .unwrap()
+                    .read("https://example.invalid/v1")?
+                    .is_none(),
+            "Reset failed"
+        );
+        eprintln!("CADENCE studio saved=true temporary=true forgot_key=true reset=true");
         v.send("studio", json!(["mode", "speech"]), cx);
         v.send("studio", json!(["source", "en"]), cx);
         v.send("studio", json!(["target", "off"]), cx);
