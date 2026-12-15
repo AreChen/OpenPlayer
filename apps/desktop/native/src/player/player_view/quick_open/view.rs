@@ -219,6 +219,11 @@ impl PlayerView {
         };
         let folder_mode = picker.mode == QuickOpenMode::AppendFolder;
         let loading = picker.navigation.is_some();
+        let scanning = picker
+            .search
+            .as_ref()
+            .and_then(QuickSearch::progress)
+            .filter(|_| folder_readable);
         let count_label = match &picker.search {
             Some(search) if search.truncated => "media.quickOpen.searchTruncated",
             _ if picker.showing_search_results() => "media.quickOpen.searchResults",
@@ -271,7 +276,19 @@ impl PlayerView {
                     .when(loading && folder_readable, |el| {
                         el.child(self.ui.label("media.quickOpen.loading"))
                     })
-                    .when(!loading && folder_readable, |el| {
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when_some(scanning, |el, (checked, _)| {
+                        el.child(icon("search", palette.accent, 14.)).child(
+                            div().truncate().child(
+                                self.ui
+                                    .label("media.quickOpen.searchProgress")
+                                    .replace("{checked}", &checked.to_string())
+                                    .replace("{matches}", &count.to_string()),
+                            ),
+                        )
+                    })
+                    .when(!loading && folder_readable && scanning.is_none(), |el| {
                         el.child(
                             self.ui
                                 .label(count_label)

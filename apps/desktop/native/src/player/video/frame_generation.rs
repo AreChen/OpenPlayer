@@ -207,6 +207,23 @@ pub(super) struct Warmup {
 
 impl VideoRenderer {
     #[cfg(test)]
+    pub(in crate::player) fn subtitle_pixels(&self) -> Result<(usize, usize)> {
+        let session = self
+            .enhancement
+            .as_ref()
+            .context("Missing active session")?;
+        let layer = self.subtitles.as_ref().context("No subtitle surface")?;
+        Ok((
+            super::captions::count_bright(
+                &self.device,
+                &self.immediate,
+                session.surface.input_texture(),
+            )?,
+            layer.ink.context("No subtitle frame")?,
+        ))
+    }
+
+    #[cfg(test)]
     pub(in crate::player) fn bench_effect_counts(&self) -> Option<(bool, bool, u64, u64)> {
         let e = self.enhancement.as_ref()?;
         Some((

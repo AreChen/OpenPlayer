@@ -475,6 +475,14 @@ impl PlayerView {
             })
             .children(self.plugin_repository_controls(plugin, cx))
             .child(self.package_controls(plugin, cx))
+            .when(
+                enabled
+                    && plugin
+                        .settings
+                        .iter()
+                        .any(|s| s.binding == openplayer_plugin_sdk::Binding::Preference),
+                |d| d.child(self.plugin_form(plugin, false, cx)),
+            )
             .child(
                 div()
                     .flex()

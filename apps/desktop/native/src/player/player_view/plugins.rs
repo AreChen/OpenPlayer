@@ -7,11 +7,11 @@ mod studio;
 #[cfg(all(test, windows))]
 pub(super) use studio::probe_studio;
 mod extensions;
+mod forms;
 #[cfg(windows)]
 pub(super) mod frame_generation;
 mod playback_controls;
 mod settings;
-mod subtitle_style;
 mod tracks;
 mod updates;
 mod views;
@@ -64,7 +64,7 @@ pub(super) struct PluginPanel {
     playback_popup_entrance: Entrance<PlaybackControlPopup>,
     active_track_plugin: Option<String>,
     track_notice: Option<String>,
-    subtitle_editor: Option<subtitle_style::StyleEditor>,
+    form: forms::Editor,
     capture_notice: Option<(String, bool)>,
     screenshot_pending: bool,
     #[cfg(windows)]
@@ -392,9 +392,6 @@ impl PlayerView {
     }
 
     fn refresh_plugin_subtitle_editor(&mut self, cx: &mut Context<Self>) {
-        if self.plugins.subtitle_editor.is_some() {
-            self.close_subtitle_style_editor(cx);
-            self.open_subtitle_style_editor(cx);
-        }
+        self.close_form(cx);
     }
 }

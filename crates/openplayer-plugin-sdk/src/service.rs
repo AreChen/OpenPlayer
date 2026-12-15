@@ -5,6 +5,14 @@ use std::io::{self, BufRead, Read, Write};
 pub const MAX_REQUEST: usize = 2 * 1024 * 1024;
 pub const MAX_RESPONSE: usize = 128 * 1024;
 pub const PROTOCOL: u32 = 1;
+pub const PRESENTATION: &str = "presentationV1";
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Presentation {
+    pub text: String,
+    pub translation: String,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -14,6 +22,8 @@ pub struct Cue {
     pub text: String,
     #[serde(default)]
     pub translation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -53,6 +63,16 @@ pub struct Reply {
     pub error: Option<String>,
 }
 
+/// Optional cue snapshots precede the usual final reply only when requested.
+/// Every snapshot replaces the cue at its start time.
+pub const STREAM_CUES: &str = "streamCues";
+pub const MAX_PROGRESS: usize = 512;
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Frame {
+    Progress { id: u64, progress: Cue },
+    Complete(Reply),
+}
 pub fn receive<T: serde::de::DeserializeOwned>(
     reader: &mut impl BufRead,
     limit: usize,
@@ -81,6 +101,14 @@ pub fn send(writer: &mut impl Write, value: &impl Serialize, limit: usize) -> io
 
 /// The host owns cancellation and closes the worker when stopping a session.
 pub fn serve(mut handler: impl FnMut(Request) -> Result<Reply, String>) -> io::Result<()> {
+    serve_streaming(|r, _| handler(r))
+}
+
+/// The emitter is synchronous, bounded and a no-op on older hosts.
+/// Return a normal final reply for compatibility and completion.
+pub fn serve_streaming(
+    mut handler: impl FnMut(Request, &mut dyn FnMut(Cue) -> io::Result<()>) -> Result<Reply, String>,
+) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     while let Some(req) = receive::<Request>(&mut input, MAX_REQUEST)? {
@@ -88,7 +116,16 @@ pub fn serve(mut handler: impl FnMut(Request) -> Result<Reply, String>) -> io::R
             return Err(io::Error::other("unsupported service protocol"));
         }
         let id = req.id;
-        let mut response = handler(req).unwrap_or_else(|e| Reply {
+        let streaming = req.options.get(STREAM_CUES).is_some_and(|v| v == "1");
+        let mut remaining = MAX_PROGRESS;
+        let mut emit = |progress: Cue| {
+            if !streaming || remaining == 0 {
+                return Ok(());
+            }
+            remaining -= 1;
+            send(&mut output, &Frame::Progress { id, progress }, MAX_RESPONSE)
+        };
+        let mut response = handler(req, &mut emit).unwrap_or_else(|e| Reply {
             error: Some(e),
             ..Reply::default()
         });
@@ -101,6 +138,28 @@ pub fn serve(mut handler: impl FnMut(Request) -> Result<Reply, String>) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frames_keep_legacy_replies_unambiguous() {
+        let raw = serde_json::to_vec(&Reply {
+            id: 7,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Frame>(&raw),
+            Ok(Frame::Complete(Reply { id: 7, .. }))
+        ));
+        let raw = serde_json::to_vec(&Frame::Progress {
+            id: 7,
+            progress: Cue::default(),
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Frame>(&raw),
+            Ok(Frame::Progress { id: 7, .. })
+        ));
+        assert!(serde_json::from_slice::<Reply>(&raw).is_err());
+    }
     #[test]
     fn reject_incomplete_or_oversized_frames() {
         for bytes in [b"{}".as_slice(), b"{} \n"] {

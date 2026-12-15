@@ -9,6 +9,8 @@ use gpui::{
 
 use crate::player::theme::Palette;
 
+pub(in crate::player::player_view) const TEXT_INPUT: &str = "OpenPlayerTextInput";
+
 pub(in crate::player::player_view) struct AddressInput {
     text: String,
     anchor: usize,
@@ -460,6 +462,7 @@ pub(in crate::player::player_view) fn input_field(
         .px_2()
         .overflow_hidden()
         .cursor(CursorStyle::IBeam)
+        .key_context(TEXT_INPUT)
         .track_focus(&input.read(cx).focus)
         .on_key_down(move |event, window, cx| {
             key_input.update(cx, |input, cx| input.key_down(event, window, cx));
@@ -537,4 +540,50 @@ fn byte_range(text: &str, range: Range<usize>) -> Range<usize> {
     };
     let start = byte_offset(range.start);
     start..byte_offset(range.end).max(start)
+}
+
+// Exercise accelerator handling and TranslateMessage. WM_CHAR alone bypasses both.
+#[cfg(all(windows, test))]
+pub(in crate::player::player_view) async fn type_query(
+    window: gpui::WindowHandle<super::PlayerView>,
+    cx: &mut gpui::AsyncApp,
+    field: Entity<AddressInput>,
+    query: &str,
+) -> anyhow::Result<()> {
+    use std::time::Duration;
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW},
+        WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP},
+    };
+    let hwnd = window.update(cx, |_, w, cx| {
+        field.update(cx, |i, cx| i.focus(w, cx));
+        crate::player::hwnd(w)
+    })??;
+    cx.background_executor()
+        .timer(Duration::from_millis(110))
+        .await;
+    for ch in query.bytes() {
+        let vk = ch.to_ascii_uppercase();
+        // SAFETY: the target is the probe's own window. No pointer payloads.
+        unsafe {
+            let scan = MapVirtualKeyW(vk.into(), MAPVK_VK_TO_VSC);
+            let data = (1 | (scan << 16)) as isize;
+            anyhow::ensure!(PostMessageW(hwnd as *mut _, WM_KEYDOWN, vk.into(), data) != 0);
+            anyhow::ensure!(
+                PostMessageW(hwnd as *mut _, WM_KEYUP, vk.into(), data | 0xc0000000) != 0
+            );
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(25))
+            .await;
+    }
+    cx.background_executor()
+        .timer(Duration::from_millis(110))
+        .await;
+    let typed = window.update(cx, |_, _, cx| field.read(cx).text().to_owned())?;
+    anyhow::ensure!(
+        typed.eq_ignore_ascii_case(query),
+        "Keystrokes lost: expected {query:?}, got {typed:?}"
+    );
+    Ok(())
 }

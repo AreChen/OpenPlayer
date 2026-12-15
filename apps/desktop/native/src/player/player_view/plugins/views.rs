@@ -39,7 +39,6 @@ pub(in crate::player::player_view) struct Session {
     title: String,
     spec: View,
     state: String,
-    private: bool,
     components: Vec<Component>,
     controls: controls::Form,
     inputs: BTreeMap<String, Entity<AddressInput>>,
@@ -91,7 +90,6 @@ impl PlayerView {
             title,
             spec,
             state: String::new(),
-            private: self.controller.private_session(),
             components: vec![],
             controls: Default::default(),
             inputs: BTreeMap::new(),
@@ -151,7 +149,6 @@ impl PlayerView {
         let Some(view) = &mut self.plugins.view else {
             return;
         };
-        view.private |= self.controller.private_session();
         for event in events {
             if !view.pending.contains(&event) {
                 view.pending.push_back(event);
@@ -193,6 +190,9 @@ impl PlayerView {
             return;
         }
         fields.extend(view.controls.values.clone());
+        if let Some(manifest) = registry.plugin(&view.plugin) {
+            fields.extend(super::forms::preferences(&self.controller, manifest));
+        }
         if matches!(event, ViewEvent::Click { .. }) {
             view.notice = None;
         }
@@ -280,9 +280,7 @@ impl PlayerView {
                 let _ = view.update(cx, |this, cx| this.refresh_compute_adapters(cx));
             });
         }
-        if let Some(data) = response.save
-            && !view.private
-        {
+        if let Some(data) = response.save {
             self.controller.save_plugin_preference(&view.approval, data);
         }
         let Some(command) = response.command else {

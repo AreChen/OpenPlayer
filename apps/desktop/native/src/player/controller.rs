@@ -296,8 +296,7 @@ impl Controller {
     }
 
     // Explicit connection changes are independent of playback preferences.
-    // In private mode, merge only these fields into the last saved settings.
-    #[cfg(windows)]
+    // Merge only these fields into the last saved settings.
     pub(super) fn save_service_connection(
         &mut self,
         id: &str,
@@ -340,8 +339,8 @@ impl Controller {
     }
 
     pub(super) fn save_plugin_preference(&mut self, key: &str, data: String) {
-        if self.private_session()
-            || data.len() > 16384
+        // Preference writes come from explicit settings changes, not playback history.
+        if data.len() > 16384
             || (self.plugin_data.len() >= 128 && !self.plugin_data.contains_key(key))
         {
             return;

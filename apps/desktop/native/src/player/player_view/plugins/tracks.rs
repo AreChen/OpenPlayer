@@ -32,7 +32,7 @@ impl PlayerView {
         self.send("openTracks", Value::Null, cx);
         self.plugins.track_notice = None;
         self.plugins.active_track_plugin = Some(id.to_owned());
-        self.open_subtitle_style_editor(cx);
+        self.close_form(cx);
         self.activity(cx);
         cx.notify();
     }
@@ -43,7 +43,7 @@ impl PlayerView {
     ) -> bool {
         self.plugins.track_notice = None;
         if self.plugins.active_track_plugin.take().is_some() {
-            self.close_subtitle_style_editor(cx);
+            self.close_form(cx);
             true
         } else {
             false
@@ -81,6 +81,7 @@ impl PlayerView {
         } else {
             self.controller.reset_subtitle_style()
         };
+        self.sync_text_track();
         self.plugins.track_notice = result.err().map(|error| format!("{error:#}"));
         self.activity(cx);
         self.schedule_samples(cx);
@@ -146,7 +147,11 @@ impl PlayerView {
                             .rounded(px(10.))
                             .border_1()
                             .border_color(palette.line)
-                            .child(self.subtitle_style_fields(cx)),
+                            .children(
+                                active
+                                    .and_then(|id| registry.plugin(id))
+                                    .map(|m| self.plugin_form(m, true, cx)),
+                            ),
                     )
                 })
                 .when_some(self.plugins.track_notice.as_ref(), |el, error| {

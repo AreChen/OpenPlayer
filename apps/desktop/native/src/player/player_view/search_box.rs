@@ -112,3 +112,38 @@ impl PlayerView {
         true
     }
 }
+
+#[cfg(all(test, windows))]
+pub(super) async fn probe_search_boxes(
+    window: gpui::WindowHandle<PlayerView>,
+    cx: &mut gpui::AsyncApp,
+) -> anyhow::Result<()> {
+    use super::quick_open::address::type_query;
+    for (market, key, target) in [
+        (true, "inspector", "Inspector"),
+        (false, "whms", "无痕模式"),
+    ] {
+        let field = window.update(cx, |v, _, _| {
+            if market {
+                v.market_search.input.clone()
+            } else {
+                v.settings_search.input.clone()
+            }
+        })?;
+        type_query(window, cx, field, key).await?;
+        let matched = window.update(cx, |v, w, cx| {
+            let search = if market {
+                &v.market_search
+            } else {
+                &v.settings_search
+            };
+            let ok = !search.query.is_empty() && search.query.matches(target);
+            v.clear_search_focus(w, cx);
+            v.focus.focus(w, cx);
+            ok
+        })?;
+        anyhow::ensure!(matched, "Search did not match {target}");
+    }
+    eprintln!("CADENCE keyboard market=inspector settings=whms");
+    Ok(())
+}

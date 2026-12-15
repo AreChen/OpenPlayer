@@ -10,6 +10,10 @@ pub use manifest::*;
 pub use media::*;
 
 #[cfg(feature = "manifest")]
+mod settings;
+#[cfg(feature = "manifest")]
+pub use settings::*;
+#[cfg(feature = "manifest")]
 mod controls;
 #[cfg(feature = "manifest")]
 pub use controls::*;

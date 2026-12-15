@@ -1,17 +1,20 @@
 use super::PlayerView;
+use super::models::{Asset, model_label};
 use super::speech;
+use crate::player::player_view::quick_open::address::AddressInput;
 use crate::player::widgets::{command, item_id, text_button};
 use anyhow::{Context as _, Result, ensure};
+use gpui::{AppContext, Entity, Subscription};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 use openplayer_plugin_runtime::service::Worker;
 use openplayer_plugin_sdk::{
     Permission, Runtime,
-    service::{Cue, MediaInfo, PROTOCOL, Request},
+    service::{Cue, MediaInfo, PROTOCOL, Request, STREAM_CUES},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::Write,
     path::{Path, PathBuf},
     sync::{
@@ -22,18 +25,21 @@ use std::{
     time::Duration,
 };
 
+mod caption;
 mod connection;
 #[cfg(windows)]
 mod vault;
 use crate::player::player_view::quick_open::address::input_field;
 use crate::player::theme::icon;
 use connection::Editor;
-const TINY: &str = "ggml-tiny-q5_1.bin";
+pub(super) const TINY: &str = "ggml-tiny-q5_1.bin";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Options {
     speech: bool,
+    #[serde(rename = "sourceChosen")]
+    source_chosen: bool,
     target: String,
     language: String,
     device: String,
@@ -46,11 +52,14 @@ struct Options {
     #[serde(rename = "savedKey")]
     saved_key: bool,
     bilingual: bool,
+    #[serde(alias = "spacePunctuation")]
+    alternate: bool,
 }
 impl Default for Options {
     fn default() -> Self {
         Self {
             speech: false,
+            source_chosen: false,
             target: "Simplified Chinese".into(),
             language: "auto".into(),
             device: "cpu".into(),
@@ -59,11 +68,24 @@ impl Default for Options {
             model: String::new(),
             saved_key: false,
             bilingual: true,
+            alternate: false,
         }
     }
 }
 
+pub(super) fn speech_service(m: &openplayer_plugin_sdk::PluginManifest) -> bool {
+    m.runtime == Some(Runtime::Service)
+        && m.permissions.contains(&Permission::AudioRead)
+        && m.permissions.contains(&Permission::SubtitleWrite)
+}
+
 struct Live {
+    caption: caption::Caption,
+    processed: BTreeMap<u64, u64>,
+    generation: u64,
+    translator: Option<Worker>,
+    translations: VecDeque<Cue>,
+    translating: Option<u64>,
     worker: Option<Worker>,
     pending: Option<Receiver<Result<String>>>,
     cancelled: Arc<AtomicBool>,
@@ -71,6 +93,7 @@ struct Live {
     last: u64,
     request: u64,
     track: (i64, i64),
+    authored_ass: bool,
     media: MediaInfo,
     srt: Vec<Cue>,
     next: usize,
@@ -88,6 +111,34 @@ impl Drop for Live {
         }
     }
 }
+const TARGETS: [(&str, &str); 5] = [
+    ("Simplified Chinese", "简体中文"),
+    ("Traditional Chinese", "繁體中文"),
+    ("English", "English"),
+    ("Japanese", "日本語"),
+    ("Korean", "한국어"),
+];
+const LANGUAGES: &str = "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue";
+fn valid_language(code: &str) -> bool {
+    LANGUAGES.split_whitespace().any(|lang| lang == code)
+}
+fn valid_target(name: &str) -> bool {
+    !name.is_empty()
+        && !name.eq_ignore_ascii_case("off")
+        && name.chars().count() <= 64
+        && name.chars().any(char::is_alphabetic)
+        && name.chars().all(|c| {
+            c.is_alphanumeric()
+                || unicode_normalization::char::is_combining_mark(c)
+                || " -_()（）'’·".contains(c)
+        })
+}
+struct LanguageInput {
+    source: bool,
+    field: Entity<AddressInput>,
+    invalid: bool,
+    _changes: Subscription,
+}
 #[derive(Default)]
 pub(super) struct Studio {
     pub(super) id: String,
@@ -98,7 +149,11 @@ pub(super) struct Studio {
     temporary: bool,
     confirm_reset: bool,
     editor: Option<Editor>,
+    language_input: Option<LanguageInput>,
+    detected: Option<String>,
+    show_models: bool,
     live: Option<Live>,
+    styled_track: caption::Track,
     cues: BTreeMap<u64, Cue>,
     active: Option<u64>,
     pub(super) notice: String,
@@ -106,15 +161,35 @@ pub(super) struct Studio {
     serial: u64,
     pub(super) open: bool,
     models: Vec<String>,
+    pub(super) download_failed: bool,
     cpu: bool,
+    needs_msvc: bool,
     cuda: bool,
     private: bool,
 }
 impl Studio {
+    fn runtime(&self) -> Asset {
+        if self.config.device == "cpu" {
+            Asset::Cpu
+        } else {
+            Asset::Cuda
+        }
+    }
+    fn runtime_ready(&self) -> bool {
+        if self.runtime() == Asset::Cpu {
+            self.cpu
+        } else {
+            self.cuda
+        }
+    }
+    fn local_ready(&self) -> bool {
+        self.runtime_ready() && self.models.contains(&self.config.weights)
+    }
     pub(super) fn stop(&mut self, clear: bool) {
         self.serial = self.serial.wrapping_add(1);
         self.job = None;
         self.live = None;
+        self.detected = None;
         self.active = None;
         if clear || self.private {
             self.cues.clear();
@@ -124,6 +199,7 @@ impl Studio {
     pub(super) fn close_panel(&mut self) {
         self.confirm_reset = false;
         self.editor = None;
+        self.language_input = None;
         self.open = false;
     }
     pub(super) fn revoke(&mut self) {
@@ -136,6 +212,14 @@ impl Studio {
         }
         self.close_panel();
         self.id.clear();
+    }
+}
+fn runtime_dir(custom: &Path, backend: &str) -> PathBuf {
+    let managed = custom.join(format!("{backend}-b5907"));
+    if managed.join("whisper-cli.exe").is_file() {
+        managed
+    } else {
+        custom.join(backend)
     }
 }
 fn paths(storage: &Path) -> (PathBuf, PathBuf) {
@@ -154,7 +238,14 @@ fn time_srt(ms: u64) -> String {
         ms % 1000
     )
 }
-fn export(cues: &BTreeMap<u64, Cue>, dual: bool) -> Result<PathBuf> {
+fn display(c: &Cue, alternate: bool) -> (&str, &str) {
+    if alternate && let Some(p) = &c.presentation {
+        return (&p.text, &p.translation);
+    }
+    (&c.text, &c.translation)
+}
+
+fn export(cues: &BTreeMap<u64, Cue>, dual: bool, clean: bool) -> Result<PathBuf> {
     ensure!(!cues.is_empty(), "No captions");
     let root = crate::player::capture::capture_directory(None)?;
     let t = std::time::SystemTime::now()
@@ -162,25 +253,36 @@ fn export(cues: &BTreeMap<u64, Cue>, dual: bool) -> Result<PathBuf> {
         .as_millis();
     let path = root.join(format!("OpenPlayer-{t}.srt"));
     let mut out = tempfile::NamedTempFile::new_in(&root)?;
-    write_srt(&mut out, cues, dual)?;
+    write_srt(&mut out, cues, dual, clean)?;
     out.persist_noclobber(&path)?;
     Ok(path)
 }
 
-fn write_srt(mut out: impl Write, cues: &BTreeMap<u64, Cue>, dual: bool) -> Result<()> {
-    for (i, c) in cues.values().enumerate() {
+fn write_srt(
+    mut out: impl Write,
+    cues: &BTreeMap<u64, Cue>,
+    dual: bool,
+    clean: bool,
+) -> Result<()> {
+    let mut index = 0;
+    for c in cues.values() {
+        let (text, translation) = display(c, clean);
+        if text.is_empty() && translation.is_empty() {
+            continue;
+        }
+        index += 1;
         writeln!(
             out,
             "{}\n{} --> {}",
-            i + 1,
+            index,
             time_srt(c.start_ms),
             time_srt(c.end_ms)
         )?;
-        if c.translation.is_empty() || dual {
-            writeln!(out, "{}", c.text)?;
+        if !text.is_empty() && (translation.is_empty() || dual) {
+            writeln!(out, "{text}")?;
         }
-        if !c.translation.is_empty() {
-            writeln!(out, "{}", c.translation)?;
+        if !translation.is_empty() {
+            writeln!(out, "{translation}")?;
         }
         writeln!(out)?;
     }
@@ -247,6 +349,99 @@ fn selected(mpv: &libmpv2::Mpv) -> (i64, i64) {
     )
 }
 impl PlayerView {
+    pub(in crate::player::player_view) fn subtitle_output(&self) -> Option<Arc<libmpv2::Mpv>> {
+        #[cfg(windows)]
+        if let Some(renderer) = &self.renderer {
+            return renderer.subtitle_target().cloned();
+        }
+        None
+    }
+
+    #[cfg(windows)]
+    pub(in crate::player::player_view) fn prepare_effect_subtitles(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some((mpv, _)) = self.controller.plugin_media() else {
+            return Ok(());
+        };
+        let sid = mpv.get_property::<i64>("sid").unwrap_or(0);
+        let live = self.plugins.studio.live.is_some();
+        if !live && sid <= 0 {
+            return self.restore_effect_subtitles(window);
+        }
+        let attaching = self.subtitle_output().is_none();
+        if attaching {
+            let mut updates = self
+                .renderer
+                .as_mut()
+                .context("No video renderer")?
+                .attach_subtitles(window)?;
+            cx.spawn(async move |view, cx| {
+                while updates.recv().await.is_some() {
+                    if view.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            if let Some(l) = &mut self.plugins.studio.live {
+                l.caption.clear();
+            }
+        }
+        if let Some(l) = &mut self.plugins.studio.live {
+            if sid > 0 && l.hidden.is_none() && mpv.get_property::<bool>("sub-visibility")? {
+                mpv.set_property("sub-visibility", false)?;
+                l.hidden = Some(Arc::downgrade(&mpv));
+            }
+        } else if attaching || mpv.get_property::<bool>("sub-visibility")? {
+            // Ordinary cue changes arrive through on_video_update. Avoid layout and
+            // polling sub-text on extra GPUI paints between source frames.
+            self.sync_text_track();
+            ensure!(
+                !mpv.get_property::<bool>("sub-visibility")?,
+                "The selected subtitle track cannot be separated from the video"
+            );
+        }
+        self.renderer.as_mut().unwrap().draw_subtitles(window)
+    }
+
+    #[cfg(windows)]
+    pub(in crate::player::player_view) fn restore_effect_subtitles(
+        &mut self,
+        window: &gpui::Window,
+    ) -> Result<()> {
+        if self.subtitle_output().is_some() {
+            self.renderer.as_mut().unwrap().remove_subtitles(window)?;
+            if let Some(l) = &mut self.plugins.studio.live {
+                l.caption.clear();
+            }
+            self.sync_text_track();
+        }
+        Ok(())
+    }
+
+    pub(in crate::player::player_view) fn sync_text_track(&mut self) {
+        let output = self.subtitle_output();
+        let s = &mut self.plugins.studio;
+        let style = self.controller.subtitle_style();
+        if s.live.is_none()
+            && (style.needs_overlay() || output.is_some())
+            && !self.ui.audio_only
+            && let Some((mpv, _)) = self.controller.plugin_media()
+        {
+            s.styled_track.sync(
+                &mpv,
+                output.as_ref(),
+                style,
+                if self.chrome_visible { 134. } else { 34. },
+            );
+        } else {
+            s.styled_track.clear();
+        }
+    }
+
     pub(in crate::player::player_view) fn sync_studio_state(
         &mut self,
         state: &crate::player::ui_state::UiState,
@@ -261,6 +456,7 @@ impl PlayerView {
             || state.media.as_ref().map(|m| &m.name) != self.ui.media.as_ref().map(|m| &m.name)
         {
             studio.stop(true);
+            studio.styled_track.clear();
             self.plugins.service_job = None;
             if state.incognito != self.ui.incognito {
                 self.plugins.model_transfer = None;
@@ -269,14 +465,48 @@ impl PlayerView {
         }
     }
     pub(super) fn open_service(&mut self, id: &str, cx: &mut Context<Self>) {
-        let stored = self.controller.plugin_preference(&format!("service:{id}"));
+        self.prepare_studio(id, false, cx);
+        self.send("openPlugins", Value::Null, cx);
+        let s = &mut self.plugins.studio;
+        s.open = true;
+        if s.live.is_none() && s.config.target != "off" && s.config.endpoint.is_empty() {
+            s.editor = Some(Editor::new(&s.config, cx));
+        }
+        cx.notify();
+    }
+    pub(super) fn prepare_studio(&mut self, id: &str, quick: bool, cx: &mut Context<Self>) {
         let studio = &mut self.plugins.studio;
-        if studio.id != id || (studio.temporary && !self.controller.private_session()) {
+        if studio.id != id {
+            let stored = self.controller.plugin_preference(&format!("service:{id}"));
+            self.plugins.model_transfer = None;
             studio.revoke();
             studio.id = id.into();
+            let mut defaults = Options::default();
+            let manifest = self.plugins.registry.as_ref().and_then(|r| r.plugin(id));
+            let mut alternate = false;
+            if let Some(m) = manifest {
+                for setting in &m.settings {
+                    use openplayer_plugin_sdk::Binding;
+                    match setting.binding {
+                        Binding::Presentation => {
+                            alternate = true;
+                            defaults.alternate = setting.default == "true";
+                        }
+                        Binding::Suggestions => match setting.id.as_str() {
+                            "source" => defaults.language.clone_from(&setting.default),
+                            "target" => defaults.target.clone_from(&setting.default),
+                            "mode" => defaults.speech = setting.default == "speech",
+                            "dual" => defaults.bilingual = setting.default == "both",
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
             studio.config = stored
                 .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default();
+                .unwrap_or(defaults);
+            studio.config.alternate &= alternate;
             #[cfg(windows)]
             {
                 let source = self
@@ -300,20 +530,44 @@ impl PlayerView {
         self.refresh_models();
         #[cfg(windows)]
         self.refresh_compute_adapters(cx);
-        self.send("openPlugins", Value::Null, cx);
         let s = &mut self.plugins.studio;
-        s.open = true;
-        if s.live.is_none() && s.config.target != "off" && s.config.endpoint.is_empty() {
-            s.editor = Some(Editor::new(&s.config, cx));
+        if (quick || s.local_ready())
+            && !s.config.source_chosen
+            && s.live.is_none()
+            && !s.config.speech
+            && self
+                .controller
+                .plugin_media()
+                .is_some_and(|(m, _)| selected(&m).1 <= 0)
+        {
+            s.config.speech = true;
+            if s.config.endpoint.is_empty() {
+                s.config.target = "off".into();
+            }
         }
         cx.notify();
+    }
+    pub(super) fn select_downloaded_model(&mut self, name: &str, cx: &mut Context<Self>) {
+        let s = &self.plugins.studio;
+        if s.live.is_none() && s.config.speech && s.models.iter().any(|m| m == name) {
+            self.studio_command(&json!(["weights", name]), cx);
+        }
     }
     pub(super) fn refresh_models(&mut self) {
         let (builtin, custom) = paths(&self.controller.plugin_directory());
         let s = &mut self.plugins.studio;
-        s.cpu = custom.join("cpu/whisper-cli.exe").is_file()
+        s.download_failed = false;
+        #[cfg(windows)]
+        {
+            s.needs_msvc = super::models::needs_msvc(&custom);
+        }
+        s.cpu = runtime_dir(&custom, "cpu")
+            .join("whisper-cli.exe")
+            .is_file()
             || builtin.join("whisper-cli.exe").is_file();
-        s.cuda = custom.join("cuda/whisper-cli.exe").is_file();
+        s.cuda = runtime_dir(&custom, "cuda")
+            .join("whisper-cli.exe")
+            .is_file();
         s.models = [builtin, custom]
             .iter()
             .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
@@ -326,6 +580,12 @@ impl PlayerView {
             .collect();
         s.models.sort();
         s.models.dedup();
+        if s.live.is_none()
+            && !s.models.contains(&s.config.weights)
+            && let Some(first) = s.models.first()
+        {
+            s.config.weights = first.clone();
+        }
     }
     pub(in crate::player::player_view) fn studio_command(
         &mut self,
@@ -333,13 +593,55 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let Some(key) = value[0].as_str() else { return };
-        let val = value[1].as_str().unwrap_or_default();
+        let mut val = value[1].as_str().unwrap_or_default();
         let s = &mut self.plugins.studio;
         let id = s.id.clone();
         if id.is_empty() {
             return;
         }
+        let custom;
+        let key = if key == "applyLanguage" {
+            let Some(input) = s.language_input.as_mut() else {
+                return;
+            };
+            let text = input.field.read(cx).text().trim();
+            custom = if input.source {
+                text.to_ascii_lowercase()
+            } else {
+                text.to_owned()
+            };
+            if !(if input.source {
+                valid_language(&custom)
+            } else {
+                valid_target(&custom)
+            }) {
+                input.invalid = true;
+                cx.notify();
+                return;
+            }
+            val = &custom;
+            if input.source { "source" } else { "target" }
+        } else {
+            key
+        };
+        if matches!(key, "source" | "target" | "mode" | "cancelLanguage") {
+            s.language_input = None;
+        }
+        if s.live.is_some()
+            && match key {
+                "mode" => s.config.speech == (val == "speech"),
+                "target" => s.config.target == val,
+                "source" => s.config.language == val,
+                "weights" => s.config.weights == val,
+                "device" => s.config.device == val,
+                _ => false,
+            }
+        {
+            return;
+        }
         s.notice.clear();
+        let restart =
+            s.live.is_some() && matches!(key, "mode" | "source" | "target" | "weights" | "device");
         let confirmed = std::mem::take(&mut s.confirm_reset);
         match key {
             "close" => s.close_panel(),
@@ -357,10 +659,10 @@ impl PlayerView {
                 s.stop(false);
                 s.notice = String::new();
             }
-            "start" => {
+            "start" | "quickStart" => {
                 if let Err(e) = self.start_studio(cx) {
                     self.plugins.studio.notice = e.to_string();
-                } else {
+                } else if key == "start" {
                     self.send("closeSettings", Value::Null, cx);
                 }
             }
@@ -374,24 +676,54 @@ impl PlayerView {
                         .and_then(|r| r.plugin(&id))
                         .is_some_and(|m| m.permissions.contains(&Permission::Export))
                 {
-                    match export(&s.cues, s.config.bilingual) {
+                    match export(&s.cues, s.config.bilingual, s.config.alternate) {
                         Ok(path) => cx.reveal_path(&path),
                         Err(e) => s.notice = e.to_string(),
                     }
                 }
             }
-            "download" => self.request_model(val, cx),
+            "customLanguage" if s.live.is_none() => {
+                let source = val == "source";
+                let initial = if source && s.config.language != "auto" {
+                    s.config.language.clone()
+                } else if !source
+                    && s.config.target != "off"
+                    && !TARGETS.iter().any(|t| t.0 == s.config.target)
+                {
+                    s.config.target.clone()
+                } else {
+                    String::new()
+                };
+                let field = cx.new(|cx| AddressInput::new(initial, cx));
+                let changes = cx.observe(&field, |_, _, cx| cx.notify());
+                s.language_input = Some(LanguageInput {
+                    source,
+                    field,
+                    invalid: false,
+                    _changes: changes,
+                });
+            }
+            "cancelLanguage" => {}
+            "showModels" => s.show_models = !s.show_models,
+            #[cfg(windows)]
+            "runtime"
+                if s.live.is_none() && s.config.speech && !s.runtime_ready() && !s.needs_msvc =>
+            {
+                let kind = s.runtime();
+                self.request_runtime(kind, cx);
+            }
+            #[cfg(windows)]
+            "msvc" if s.needs_msvc => cx.open_url("https://aka.ms/vc14/vc_redist.x64.exe"),
+            "download" if s.live.is_none() && s.config.speech => self.request_model(val, cx),
             "cancelModel" => self.plugins.model_transfer = None,
             "folder" => {
                 let (_, custom) = paths(&self.controller.plugin_directory());
-                if std::fs::create_dir_all(custom.join("cuda")).is_ok() {
+                if std::fs::create_dir_all(&custom).is_ok() {
                     cx.reveal_path(&custom);
                 }
             }
-            "offline" => {
-                cx.open_url("https://github.com/AreChen/openplayer-plugins/releases/tag/v2.3.1")
-            }
             "refresh" => self.refresh_models(),
+            "presentation" => s.config.alternate = val == "true",
             "dual" => {
                 s.config.bilingual = val == "both";
             }
@@ -400,6 +732,7 @@ impl PlayerView {
                 let cfg = &mut s.config;
                 match key {
                     "mode" => {
+                        cfg.source_chosen = true;
                         cfg.speech = val == "speech";
                         if !cfg.speech && cfg.target == "off" {
                             cfg.target = "Simplified Chinese".into()
@@ -426,12 +759,27 @@ impl PlayerView {
         }
         if matches!(
             key,
-            "mode" | "source" | "target" | "weights" | "device" | "dual"
-        ) && !s.temporary
-            && let Ok(val) = serde_json::to_string(&s.config)
-        {
-            self.controller
-                .save_plugin_preference(&format!("service:{id}"), val)
+            "mode" | "source" | "target" | "weights" | "device" | "dual" | "presentation"
+        ) {
+            let pref = format!("service:{id}");
+            let mut saved = s.config.clone();
+            if s.temporary {
+                // "Use once" is scoped to the connection, not language or model choices.
+                let old: Options = self
+                    .controller
+                    .plugin_preference(&pref)
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default();
+                saved.endpoint = old.endpoint;
+                saved.model = old.model;
+                saved.saved_key = old.saved_key;
+            }
+            if let Ok(val) = serde_json::to_string(&saved) {
+                self.controller.save_plugin_preference(&pref, val);
+            }
+        }
+        if restart && let Err(e) = self.start_studio(cx) {
+            self.plugins.studio.notice = e.to_string();
         }
         cx.notify()
     }
@@ -468,12 +816,7 @@ impl PlayerView {
                 "{}",
                 self.ui.label("studio.localOnly")
             );
-            ensure!(
-                s.models.contains(&cfg.weights)
-                    && (if cfg.device == "cpu" { s.cpu } else { s.cuda }),
-                "{}",
-                self.ui.label("studio.missingModel")
-            );
+            ensure!(s.local_ready(), "{}", self.ui.label("studio.missingModel"));
         } else {
             ensure!(
                 perms.contains(&Permission::SubtitleRead) && track.1 > 0,
@@ -512,17 +855,28 @@ impl PlayerView {
             audio_track: track.0,
             subtitle_track: track.1,
         };
+        // Keep speech inference independent from potentially slow Responses requests.
+        let separate =
+            cfg.speech && cfg.target != "off" && perms.contains(&Permission::SubtitleRead);
         let open = cx.background_executor().spawn(async move {
             let worker = registry.start_service(&id, &approval)?;
+            let translator = separate.then(|| registry.start_service(&id, &approval));
             let cues = external
                 .and_then(|f| read_srt(&f, delay))
                 .unwrap_or_default();
-            Ok::<_, anyhow::Error>((worker, cues))
+            Ok::<_, anyhow::Error>((worker, translator, cues))
         });
         s.open = false;
         s.notice.clear();
         s.private = private;
+        s.styled_track.clear();
         s.live = Some(Live {
+            caption: Default::default(),
+            processed: Default::default(),
+            generation: self.ui.timeline_generation,
+            translator: None,
+            translations: VecDeque::new(),
+            translating: None,
             worker: None,
             pending: None,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -530,6 +884,12 @@ impl PlayerView {
             last: pos,
             request: 0,
             track,
+            authored_ass: !cfg.speech
+                && matches!(
+                    mpv.get_property::<String>("current-tracks/sub/codec")
+                        .as_deref(),
+                    Ok("ass" | "ssa")
+                ),
             media,
             srt: vec![],
             next: 0,
@@ -549,9 +909,17 @@ impl PlayerView {
                         return false;
                     }
                     match init {
-                        Ok((w, cues)) => {
+                        Ok((w, translator, cues)) => {
+                            let translator = translator.and_then(|r| match r {
+                                Ok(worker) => Some(worker),
+                                Err(_) => {
+                                    s.notice = v.ui.label("studio.translationFailed").to_string();
+                                    None
+                                }
+                            });
                             if let Some(l) = s.live.as_mut() {
                                 l.worker = Some(w);
+                                l.translator = translator;
                                 l.next = cues.partition_point(|c| c.end_ms <= pos);
                                 l.srt = cues;
                             }
@@ -572,7 +940,7 @@ impl PlayerView {
             }
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(80))
+                    .timer(Duration::from_millis(40))
                     .await;
                 let again = owner
                     .update(cx, |v, cx| {
@@ -610,34 +978,74 @@ impl PlayerView {
             cx.notify();
             return Ok(());
         };
-        let pos = (self.ui.position * 1000.) as u64;
-        let current = selected(&mpv);
-        if self.controller.playback_ended() {
+        if src != live.source || self.controller.private_session() != live.private {
+            self.plugins.studio.stop(true);
+            cx.notify();
+            return Ok(());
+        }
+        let eof = self.controller.playback_ended();
+        if eof && self.ui.loop_mode == "off" {
             self.plugins.studio.stop(false);
             cx.notify();
             return Ok(());
         }
-        if src != live.source
-            || self.controller.private_session() != live.private
-            || live.track != current
+        if eof || mpv.get_property::<bool>("seeking").unwrap_or(false) {
+            let s = &mut self.plugins.studio;
+            s.live.as_mut().unwrap().caption.clear();
+            if s.active.take().is_some() {
+                cx.notify();
+            }
+            return Ok(());
+        }
+        // Sample the media clock rather than the last UI snapshot (160 ms).
+        let position = mpv
+            .get_property::<f64>("time-pos")
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(self.ui.position);
+        let pos = (position * 1000.) as u64;
+        let current = selected(&mpv);
+        let speech = self.plugins.studio.config.speech;
+        if (speech && live.track.0 != current.0)
+            || (!speech && (live.track.1 != current.1 || live.delay != self.ui.subtitle_delay))
         {
             self.plugins.studio.stop(true);
-            cx.notify();
-            return Ok(());
-        }
-        if live.delay != self.ui.subtitle_delay {
-            self.plugins.studio.stop(true);
-            return self.start_studio(cx);
-        }
-        // A pause also changes the presentation clock. Only restart on a real jump.
-        if live.last > pos + 500 || pos > live.last + 2000 {
-            self.plugins.studio.stop(false);
             return self.start_studio(cx);
         }
         let root = self.controller.plugin_directory();
+        let output = self.subtitle_output();
         let s = &mut self.plugins.studio;
         let cfg = &s.config;
         let l = s.live.as_mut().unwrap();
+        if l.last > pos + 500 || pos > l.last + 2000 || l.generation != self.ui.timeline_generation
+        {
+            // Seeking (including repeat-one) stays in the same privacy and media
+            // session. Keep the model hot and reuse completed intervals.
+            l.cancelled.store(true, Ordering::Relaxed);
+            l.cancelled = Arc::new(AtomicBool::new(false));
+            l.pending = None;
+            l.generation = self.ui.timeline_generation;
+            l.cursor = if pos < 500 { 0 } else { pos };
+            l.next = l.srt.partition_point(|c| c.end_ms <= pos);
+            l.observed = None;
+            // Rebuild the queue from cached originals after a seek. A previous
+            // pass may have skipped a translation whose display time expired.
+            l.translations.clear();
+            if l.translator.is_some() {
+                l.translations.extend(
+                    s.cues
+                        .range(pos.saturating_sub(120_000)..=pos + 16000)
+                        .map(|(_, c)| c)
+                        .filter(|c| {
+                            c.end_ms > pos
+                                && c.translation.is_empty()
+                                && Some(c.start_ms) != l.translating
+                        })
+                        .take(128)
+                        .cloned(),
+                );
+            }
+        }
         l.last = pos;
         let w = l.worker.as_mut().unwrap();
         if let Some(reply) = w.poll()? {
@@ -645,26 +1053,137 @@ impl PlayerView {
                 anyhow::bail!("{}", error.chars().take(180).collect::<String>())
             }
             for cue in reply.cues {
+                // Segment callbacks and the final reply can contain the same cue.
+                // Do not re-translate or erase an in-flight translation.
+                if cfg.speech
+                    && cue.translation.is_empty()
+                    && s.cues
+                        .get(&cue.start_ms)
+                        .is_some_and(|old| old.text == cue.text && old.end_ms == cue.end_ms)
+                    && (l.translating == Some(cue.start_ms)
+                        || l.translations.iter().any(|c| c.start_ms == cue.start_ms)
+                        || !s.cues[&cue.start_ms].translation.is_empty())
+                {
+                    continue;
+                }
+                if l.translator.is_some() && cue.end_ms > pos && !cue.text.trim().is_empty() {
+                    if l.translations.len() >= 128 {
+                        l.translations.pop_front();
+                    }
+                    l.translations.push_back(cue.clone());
+                }
                 s.cues.insert(cue.start_ms, cue);
                 if s.cues.len() > 20000 {
                     s.cues.pop_first();
                 }
             }
             if let Some(message) = reply.message {
-                s.notice = message.chars().take(180).collect();
+                if let Some(lang) = message
+                    .strip_prefix("language:")
+                    .filter(|v| v.len() <= 100 && v.split(',').all(valid_language))
+                {
+                    s.detected = Some(lang.replace(',', " / "));
+                } else {
+                    s.notice = message.chars().take(180).collect();
+                }
             }
-            if self.ui.settings.is_some() {
-                cx.notify();
+            cx.notify();
+        }
+        if let Some(translator) = &mut l.translator {
+            let update = (|| -> Result<bool> {
+                let mut changed = false;
+                if let Some(reply) = translator.poll()? {
+                    ensure!(reply.error.is_none(), "Translation failed");
+                    for translated in reply.cues {
+                        ensure!(
+                            l.translating == Some(translated.start_ms),
+                            "Mismatched translation"
+                        );
+                        if let Some(c) = s.cues.get_mut(&translated.start_ms)
+                            && c.text == translated.text
+                        {
+                            c.translation = translated.translation;
+                            c.presentation = translated.presentation;
+                            changed = true;
+                        }
+                    }
+                }
+                while l.translations.front().is_some_and(|c| c.end_ms <= pos) {
+                    l.translations.pop_front();
+                }
+                if !translator.busy()
+                    && let Some(cue) = l.translations.pop_front()
+                {
+                    l.request += 1;
+                    l.translating = Some(cue.start_ms);
+                    let provider = self
+                        .plugins
+                        .registry
+                        .as_ref()
+                        .and_then(|r| r.plugin(&s.id))
+                        .context("Missing service")?;
+                    translator.submit(Request {
+                        protocol: PROTOCOL,
+                        id: l.request,
+                        action: provider.actions[0].id.clone(),
+                        position_ms: cue.start_ms,
+                        media: None,
+                        pcm: None,
+                        cues: vec![cue],
+                        options: super::forms::preferences(&self.controller, provider)
+                            .into_iter()
+                            .chain([
+                                (STREAM_CUES.into(), "1".into()),
+                                (
+                                    openplayer_plugin_sdk::service::PRESENTATION.into(),
+                                    "1".into(),
+                                ),
+                                ("target".into(), cfg.target.clone()),
+                                ("model".into(), cfg.model.clone()),
+                                ("endpoint".into(), cfg.endpoint.clone()),
+                            ])
+                            .collect(),
+                        credential: s.secret.clone(),
+                    })?;
+                }
+                Ok(changed)
+            })();
+            match update {
+                Ok(true) => cx.notify(),
+                Err(_) => {
+                    if let Some(start) = l.translating.take()
+                        && let Some(c) = s.cues.get_mut(&start)
+                    {
+                        c.translation.clear();
+                        if let Some(v) = &mut c.presentation {
+                            v.translation.clear();
+                        }
+                    }
+                    l.translator = None;
+                    l.translations.clear();
+                    s.notice = self.ui.label("studio.translationFailed").to_string();
+                    cx.notify();
+                }
+                Ok(false) => {}
             }
         }
-        let active = s
-            .cues
-            .range(..=pos)
-            .next_back()
-            .filter(|(_, c)| c.end_ms > pos)
-            .map(|(t, _)| *t);
-        // Preserve the player's own visibility outside translated intervals, including worker exits.
-        if (cfg.speech || !cfg.bilingual) && active.is_some() {
+        let delay = if cfg.speech {
+            self.ui.subtitle_delay
+        } else {
+            0.
+        };
+        let active = caption::current(&s.cues, position, delay);
+        // Do not leak the old embedded track into speech gaps.
+        let style = self.controller.subtitle_style();
+        // Keep the original above the translation in one block even when
+        // spacing passes through zero. Preserve native authored ASS effects
+        // when the user hasn't requested a host-rendered style.
+        let combine = output.is_some()
+            || !l.authored_ass
+            || style.ass_override
+            || cfg.alternate
+            || style.needs_overlay();
+        if output.is_some() || cfg.speech || ((!cfg.bilingual || combine) && active.is_some()) {
             if l.hidden.is_none()
                 && mpv.get_property::<bool>("sub-visibility").unwrap_or(false)
                 && mpv.set_property("sub-visibility", false).is_ok()
@@ -673,6 +1192,47 @@ impl PlayerView {
             }
         } else if l.hidden.take().is_some() {
             let _ = mpv.set_property("sub-visibility", true);
+        }
+        if let Some(cue) = active
+            .and_then(|key| s.cues.get(&key))
+            .filter(|_| !self.ui.audio_only)
+        {
+            let (text, translation) = display(cue, cfg.alternate);
+            let original =
+                if (combine && cfg.bilingual) || (!cfg.bilingual && translation.is_empty()) {
+                    text
+                } else {
+                    ""
+                };
+            let margin = if self.chrome_visible {
+                134.
+            } else if !combine && cfg.bilingual {
+                102.
+            } else {
+                34.
+            };
+            l.caption.show(
+                output.as_ref().unwrap_or(&mpv),
+                self.controller.subtitle_style(),
+                margin,
+                original,
+                translation,
+            );
+        } else if let Some(output) = &output
+            && !cfg.speech
+            && !self.ui.audio_only
+        {
+            // A text-track translation can still be in flight. Keep the original visible.
+            let text = mpv.get_property::<String>("sub-text").unwrap_or_default();
+            l.caption.show(
+                output,
+                style,
+                if self.chrome_visible { 134. } else { 34. },
+                &text,
+                "",
+            );
+        } else {
+            l.caption.clear();
         }
         if s.active != active {
             s.active = active;
@@ -685,6 +1245,13 @@ impl PlayerView {
         let mut start = pos;
         let mut cues = vec![];
         if cfg.speech {
+            // Auto detection is per segment. Re-detect more often for mixed-language audio.
+            let span = if cfg.language == "auto" { 6000 } else { 10000 };
+            while let Some((_, &end)) = l.processed.range(..=l.cursor).next_back()
+                && end > l.cursor
+            {
+                l.cursor = end;
+            }
             start = l.cursor;
             if start > pos + 10_000 || start + 100 >= l.media.duration_ms {
                 return Ok(());
@@ -692,7 +1259,7 @@ impl PlayerView {
             if l.pending.is_none() {
                 let source = l.source.clone();
                 let cancel = l.cancelled.clone();
-                let end = (start + 10000).min(l.media.duration_ms);
+                let end = (start + span).min(l.media.duration_ms);
                 let (tx, rx) = mpsc::channel();
                 l.pending = Some(rx);
                 std::thread::spawn(move || {
@@ -702,8 +1269,17 @@ impl PlayerView {
             }
             match l.pending.as_ref().unwrap().try_recv() {
                 Ok(data) => {
-                    pcm = Some(data?);
-                    l.cursor = start + 10000;
+                    let data = data?;
+                    l.cursor = (start + span).min(l.media.duration_ms);
+                    if l.processed.len() >= 20000 {
+                        l.processed.pop_first();
+                    }
+                    l.processed.insert(start, l.cursor);
+                    if data.len() < 6400 {
+                        l.pending = None;
+                        return Ok(());
+                    }
+                    pcm = Some(data);
                     l.pending = None;
                 }
                 Err(TryRecvError::Empty) => return Ok(()),
@@ -739,10 +1315,16 @@ impl PlayerView {
                 pos
             };
             let end = mpv.get_property::<f64>("sub-end").unwrap_or(0.);
-            let end_ms = (((end + self.ui.subtitle_delay) * 1000.) as u64)
-                .max(pos + 300)
-                .min(start_ms + 120000);
-            if end_ms <= start_ms || s.cues.get(&start_ms).is_some_and(|c| c.text == text) {
+            let end_ms = if end > begin && end > 0. {
+                ((end + self.ui.subtitle_delay) * 1000.) as u64
+            } else {
+                pos + 2000
+            };
+            let end_ms = end_ms.min(start_ms + 120000);
+            if end_ms <= pos
+                || end_ms <= start_ms
+                || s.cues.get(&start_ms).is_some_and(|c| c.text == text)
+            {
                 return Ok(());
             }
             cues.push(Cue {
@@ -750,23 +1332,47 @@ impl PlayerView {
                 end_ms,
                 text,
                 translation: String::new(),
+                ..Default::default()
             });
         }
         let (builtin, custom) = paths(&root);
-        let mut options = BTreeMap::from([("target".into(), cfg.target.clone())]);
-        if cfg.target != "off" {
+        let plugin = self
+            .plugins
+            .registry
+            .as_ref()
+            .unwrap()
+            .plugin(&s.id)
+            .context("Missing service")?;
+        let translate = cfg.target != "off"
+            && !(cfg.speech && plugin.permissions.contains(&Permission::SubtitleRead));
+        let mut options = BTreeMap::from([(
+            "target".into(),
+            if translate {
+                cfg.target.clone()
+            } else {
+                "off".into()
+            },
+        )]);
+        options.insert(STREAM_CUES.into(), "1".into());
+        options.insert(
+            openplayer_plugin_sdk::service::PRESENTATION.into(),
+            "1".into(),
+        );
+        options.extend(super::forms::preferences(&self.controller, plugin));
+        if translate {
             options.insert("endpoint".into(), cfg.endpoint.clone());
             options.insert("model".into(), cfg.model.clone());
         }
         if cfg.speech {
             let runtime = if cfg.device == "cpu" {
-                if custom.join("cpu/whisper-cli.exe").is_file() {
-                    custom.join("cpu")
+                let cpu = runtime_dir(&custom, "cpu");
+                if cpu.join("whisper-cli.exe").is_file() {
+                    cpu
                 } else {
                     builtin.clone()
                 }
             } else {
-                custom.join("cuda")
+                runtime_dir(&custom, "cuda")
             };
             let weights = if custom.join(&cfg.weights).is_file() {
                 custom.join(&cfg.weights)
@@ -799,13 +1405,6 @@ impl PlayerView {
             options.insert("device".into(), device);
             options.insert("language".into(), cfg.language.clone());
         }
-        let plugin = self
-            .plugins
-            .registry
-            .as_ref()
-            .unwrap()
-            .plugin(&s.id)
-            .context("Missing service")?;
         l.request += 1;
         w.submit(Request {
             protocol: PROTOCOL,
@@ -819,20 +1418,32 @@ impl PlayerView {
             pcm,
             cues,
             options,
-            credential: if cfg.target == "off" {
-                None
-            } else {
-                s.secret.clone()
-            },
+            credential: if !translate { None } else { s.secret.clone() },
         })?;
         Ok(())
     }
 
     pub(in crate::player::player_view) fn service_caption(&self, chrome: bool) -> Option<Div> {
         let s = &self.plugins.studio;
+        if s.live.as_ref()?.caption.visible() {
+            return None;
+        }
         let c = s.cues.get(&s.active?)?;
-        let translated = !c.translation.is_empty();
-        let show_text = s.config.speech && (s.config.bilingual || !translated);
+        let (text, translation) = display(c, s.config.alternate);
+        let translated = !translation.is_empty();
+        let show_text =
+            (s.config.speech || s.live.as_ref()?.hidden.is_some() || self.ui.audio_only)
+                && (s.config.bilingual || !translated)
+                && !text.is_empty();
+        if !show_text && !translated {
+            return None;
+        }
+        // Audio-only playback and backends without an ASS overlay.
+        let style = self.controller.subtitle_style();
+        let size = (style.font_size * style.scale * 0.65) as f32;
+        let color = gpui::rgb(
+            u32::from_str_radix(style.text_color.trim_start_matches('#'), 16).unwrap_or(0xffffff),
+        );
         let lifted = if !s.config.speech && s.config.bilingual {
             116.
         } else if chrome {
@@ -851,37 +1462,205 @@ impl PlayerView {
                 .child(
                     div()
                         .max_w_full()
-                        .rounded(px(8.))
-                        .bg(gpui::rgba(0x07090cca))
-                        .px_3()
-                        .py_1()
+                        .gap(px((style.line_spacing.max(0.) * style.scale * 0.65) as f32))
+                        .when(style.background, |d| {
+                            let bg =
+                                u32::from_str_radix(&style.background_color[1..], 16).unwrap_or(0);
+                            d.rounded(px((style.background_radius * style.scale * 0.65) as f32))
+                                .bg(gpui::rgba(
+                                    (bg << 8) | ((style.background_opacity * 2.55).round() as u32),
+                                ))
+                                .p(px((style.background_padding * style.scale * 0.65) as f32))
+                        })
                         .flex()
                         .flex_col()
                         .items_center()
                         .when(show_text, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(if translated { 16. } else { 21. }))
-                                    .text_color(gpui::rgb(0xeeeeef))
-                                    .child(c.text.clone()),
+                                    .font_family(style.font.clone())
+                                    .text_size(px(size))
+                                    .text_color(color)
+                                    .child(text.to_owned()),
                             )
                         })
                         .when(translated, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(21.))
+                                    .font_family(style.font.clone())
+                                    .text_size(px(size))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(gpui::rgb(0xffffff))
-                                    .child(c.translation.clone()),
+                                    .when(show_text && style.line_spacing < 0., |d| {
+                                        d.mt(px(((style.line_spacing * style.scale * 0.65) as f32)
+                                            .max(1. - size)))
+                                    })
+                                    .text_color(color)
+                                    .child(translation.to_owned()),
                             )
                         }),
                 ),
         )
     }
 
+    fn suggestions(&self, key: &str) -> Vec<(&str, &str)> {
+        use openplayer_plugin_sdk::{Binding, SettingWidget};
+        let s = &self.plugins.studio;
+        if let Some(f) = self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|r| r.plugin(&s.id))
+            .and_then(|m| {
+                m.settings
+                    .iter()
+                    .find(|f| f.binding == Binding::Suggestions && f.id == key)
+            })
+            && let SettingWidget::Choices { items } = &f.widget
+        {
+            let zh = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+            return items
+                .iter()
+                .map(|i| (i.value.as_str(), i.label.get(zh)))
+                .collect();
+        }
+        // API 2 packages without a field declaration.
+        let zh = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+        if key == "mode" {
+            if zh {
+                vec![("track", "当前文字字幕"), ("speech", "本地语音识别")]
+            } else {
+                vec![
+                    ("track", "Current text track"),
+                    ("speech", "Local recognition"),
+                ]
+            }
+        } else if key == "dual" {
+            if zh {
+                vec![("both", "双语显示"), ("translated", "仅译文")]
+            } else {
+                vec![("both", "Bilingual"), ("translated", "Translation only")]
+            }
+        } else if key == "target" {
+            TARGETS.to_vec()
+        } else {
+            vec![
+                ("auto", "Auto"),
+                ("en", "English"),
+                ("zh", "中文"),
+                ("ja", "日本語"),
+                ("ko", "한국어"),
+            ]
+        }
+    }
+    pub(super) fn studio_quick(&self, cx: &Context<Self>) -> Div {
+        let targets = self.suggestions("target");
+        let langs = self.suggestions("source");
+        let s = &self.plugins.studio;
+        let cfg = &s.config;
+        let p = self.palette;
+        let live = s.live.is_some();
+        let tr = |k: &str| self.ui.label(&format!("studio.{k}")).to_string();
+        let row = || div().flex().flex_wrap().items_center().gap_1();
+        let label = |text: String| div().text_color(p.muted).text_size(px(12.)).child(text);
+        let b = |key: &str, v: &str, text: String, on: bool| {
+            command(
+                text_button(item_id(&format!("quick-studio-{key}"), v), text, p, on)
+                    .px_2()
+                    .h(px(28.))
+                    .text_size(px(12.)),
+                "studio",
+                json!([key, v]),
+                !self.plugins.busy,
+                cx,
+            )
+        };
+        let status = if live {
+            format!(
+                "{} · {} {}",
+                s.detected.as_deref().unwrap_or(&tr("running")),
+                s.cues.len(),
+                tr("cues")
+            )
+        } else if cfg.speech && !s.local_ready() {
+            tr("missingModel")
+        } else if cfg.target != "off" && cfg.endpoint.is_empty() {
+            tr("required")
+        } else {
+            tr("ready")
+        };
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                row()
+                    .child(b(
+                        if live { "stop" } else { "quickStart" },
+                        "",
+                        tr(if live { "stop" } else { "start" }),
+                        true,
+                    ))
+                    .child(label(status)),
+            )
+            .when(!s.notice.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.danger)
+                        .child(s.notice.clone()),
+                )
+            })
+            .child(
+                row().children(
+                    self.suggestions("mode")
+                        .into_iter()
+                        .map(|(v, name)| b("mode", v, name.into(), cfg.speech == (v == "speech"))),
+                ),
+            );
+        if cfg.speech {
+            panel =
+                panel.child(
+                    row()
+                        .child(label(tr("spoken")))
+                        .children(langs.iter().map(|&(code, name)| {
+                            b("source", code, name.into(), cfg.language == code)
+                        }))
+                        .when(!langs.iter().any(|i| i.0 == cfg.language), |d| {
+                            d.child(b("source", &cfg.language, cfg.language.clone(), true))
+                        }),
+                );
+            if !s.models.is_empty() {
+                panel = panel.child(
+                    row().child(label(tr("weights"))).children(
+                        s.models
+                            .iter()
+                            .map(|m| b("weights", m, model_label(m), cfg.weights == *m)),
+                    ),
+                );
+            }
+        }
+        panel.child(
+            row()
+                .child(label(tr("translation")))
+                .when(cfg.speech, |r| {
+                    r.child(b("target", "off", tr("off"), cfg.target == "off"))
+                })
+                .children(
+                    targets
+                        .iter()
+                        .map(|&(code, name)| b("target", code, name.into(), cfg.target == code)),
+                )
+                .when(
+                    cfg.target != "off" && !targets.iter().any(|t| t.0 == cfg.target),
+                    |r| r.child(b("target", &cfg.target, cfg.target.clone(), true)),
+                ),
+        )
+    }
     pub(super) fn studio_page(&self, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
         let p = self.palette;
+        let targets = self.suggestions("target");
+        let langs = self.suggestions("source");
         let s = &self.plugins.studio;
         let cfg = &s.config;
         let running = s.live.is_some();
@@ -904,6 +1683,50 @@ impl PlayerView {
                 .line_height(px(18.))
                 .text_color(p.muted)
                 .child(label)
+        };
+        let language_field = |input: &LanguageInput| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(140.))
+                                .h(px(36.))
+                                .flex()
+                                .items_center()
+                                .bg(p.strong)
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(if input.invalid { p.danger } else { p.line })
+                                .px_1()
+                                .child(input_field(
+                                    &input.field,
+                                    Some(
+                                        tr(if input.source {
+                                            "languageHint"
+                                        } else {
+                                            "targetHint"
+                                        })
+                                        .into(),
+                                    ),
+                                    p,
+                                    cx,
+                                )),
+                        )
+                        .child(button("applyLanguage", "", tr("useLanguage"), true, true))
+                        .child(button("cancelLanguage", "", tr("cancelEdit"), false, true)),
+                )
+                .when(input.invalid, |d| {
+                    d.child(note(tr(if input.source {
+                        "languageHint"
+                    } else {
+                        "targetHint"
+                    })))
+                })
         };
         let section = |label: String| {
             div()
@@ -978,20 +1801,25 @@ impl PlayerView {
                         .child(s.notice.clone()),
                 )
             })
-            .child(
-                section(tr("input")).child(
-                    row()
-                        .child(button("mode", "track", tr("track"), !cfg.speech, !running))
-                        .child(button("mode", "speech", tr("speech"), cfg.speech, !running)),
-                ),
-            );
+            .child(section(tr("input")).child(row().children(
+                self.suggestions("mode").into_iter().map(|(v, name)| {
+                    button(
+                        "mode",
+                        v,
+                        name.into(),
+                        cfg.speech == (v == "speech"),
+                        !running,
+                    )
+                }),
+            )));
         if cfg.speech {
+            let idle = !running && self.plugins.model_transfer.is_none();
             let gpu = row().child(button(
                 "device",
                 "cpu",
                 "CPU".into(),
                 cfg.device == "cpu",
-                s.cpu && !running,
+                idle,
             ));
             #[cfg(windows)]
             let mut gpu = gpu;
@@ -1005,119 +1833,199 @@ impl PlayerView {
                         &id,
                         format!("CUDA {index} · {} · {}", card.name, card.pci),
                         cfg.device == id,
-                        s.cuda && !running,
+                        idle,
                     ));
                 }
             }
             page = page.child(
                 section(tr("local"))
-                    .when(!s.cpu, |d| {
-                        d.child(note(tr("installCpu"))).child(row().child(button(
-                            "offline",
-                            "",
-                            tr("offline"),
-                            true,
-                            true,
-                        )))
+                    .child(note(tr("device")))
+                    .child(gpu)
+                    .when(s.download_failed, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(p.danger)
+                                .child(tr("downloadFailed")),
+                        )
+                    })
+                    .when_some(self.plugins.model_transfer.as_ref(), |d, t| {
+                        let installing = t.progress.fraction() >= 1.;
+                        let label = if installing {
+                            tr("installing")
+                        } else if t.kind == Asset::Cuda {
+                            tr("cudaProgress")
+                        } else if t.kind == Asset::Cpu {
+                            tr("cpuProgress")
+                        } else {
+                            format!("{} · {}", tr("weights"), model_label(t.name))
+                        };
+                        d.child(
+                            row()
+                                .child(div().flex_1().text_size(px(13.)).child(label))
+                                .when(!installing, |row| {
+                                    row.child(button("cancelModel", "", tr("cancel"), false, true))
+                                }),
+                        )
+                        .child(crate::player::widgets::download_progress(&t.progress, p))
+                    })
+                    .when(idle, |d| {
+                        if s.local_ready() {
+                            d.child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(p.accent)
+                                    .child(tr("speechReady")),
+                            )
+                        } else if s.runtime_ready() {
+                            d.child(note(tr("chooseModel")))
+                        } else if s.needs_msvc {
+                            d.child(note(tr("needVc"))).child(row().child(button(
+                                "msvc",
+                                "",
+                                tr("getVc"),
+                                true,
+                                true,
+                            )))
+                        } else {
+                            d.child(note(tr("runtimeHint"))).child(row().child(button(
+                                "runtime",
+                                "",
+                                tr(if s.runtime() == Asset::Cpu {
+                                    "installCpu"
+                                } else {
+                                    "installCuda"
+                                }),
+                                true,
+                                cfg!(windows),
+                            )))
+                        }
                     })
                     .child(note(tr("weights")))
                     .child(
                         row()
                             .children(s.models.iter().map(|m| {
-                                button(
-                                    "weights",
-                                    m,
-                                    m.replace("ggml-", "").replace(".bin", ""),
-                                    cfg.weights == *m,
-                                    !running,
-                                )
+                                button("weights", m, model_label(m), cfg.weights == *m, idle)
                             }))
                             .child(button("folder", "", tr("folder"), false, true))
                             .child(button("refresh", "", tr("refresh"), false, !running)),
                     )
-                    .child(note(tr("spoken")))
-                    .child(
-                        row().children(
-                            [
-                                ("auto", tr("auto")),
-                                ("en", "English".into()),
-                                ("zh", "中文".into()),
-                                ("ja", "日本語".into()),
-                                ("ko", "한국어".into()),
-                            ]
-                            .into_iter()
-                            .map(|(v, name)| {
-                                button("source", v, name, cfg.language == v, !running)
-                            }),
-                        ),
-                    )
-                    .child(
-                        row()
-                            .when_some(self.plugins.model_transfer.as_ref(), |row, t| {
-                                row.child(button(
-                                    "cancelModel",
+                    .when(idle, |d| {
+                        let available: Vec<_> = super::models::MODELS
+                            .iter()
+                            .filter(|(name, _, _)| !s.models.iter().any(|m| m == name))
+                            .collect();
+                        d.when(!available.is_empty(), |d| {
+                            d.when(!s.models.is_empty(), |d| {
+                                d.child(row().child(button(
+                                    "showModels",
                                     "",
-                                    format!("{} · {}", t.progress(), tr("cancel")),
+                                    tr(if s.show_models {
+                                        "hideModels"
+                                    } else {
+                                        "moreModels"
+                                    }),
+                                    s.show_models,
                                     true,
-                                    true,
-                                ))
+                                )))
                             })
                             .when(
-                                self.plugins.model_transfer.is_none()
-                                    && !self.controller.private_session(),
-                                |row| {
-                                    row.children(
-                                        super::models::MODELS
-                                            .iter()
-                                            .filter(|(name, _, _)| {
-                                                !s.models.iter().any(|m| m == name)
-                                            })
-                                            .map(|(name, size, _)| {
-                                                button(
-                                                    "download",
-                                                    name,
-                                                    format!(
-                                                        "↓ {} · {} MB",
-                                                        name.replace("ggml-", "")
-                                                            .replace(".bin", ""),
-                                                        size / 1000000
-                                                    ),
-                                                    false,
-                                                    true,
-                                                )
-                                            }),
-                                    )
+                                s.models.is_empty() || s.show_models,
+                                |d| {
+                                    d.child(note(tr("modelGuide"))).child(row().children(
+                                        available.into_iter().map(|(name, size, _)| {
+                                            let mb = *size as f64 / 1048576.;
+                                            let unit = if mb >= 1024. {
+                                                format!("{:.2} GiB", mb / 1024.)
+                                            } else {
+                                                format!("{mb:.0} MiB")
+                                            };
+                                            button(
+                                                "download",
+                                                name,
+                                                format!("↓ {} · {unit}", model_label(name)),
+                                                false,
+                                                true,
+                                            )
+                                        }),
+                                    ))
                                 },
-                            ),
+                            )
+                        })
+                    })
+                    .child(note(tr("spoken")))
+                    .child(
+                        row()
+                            .children(langs.iter().map(|&(v, name)| {
+                                button("source", v, name.into(), cfg.language == v, !running)
+                            }))
+                            .child({
+                                let other = !langs.iter().any(|i| i.0 == cfg.language);
+                                button(
+                                    "customLanguage",
+                                    "source",
+                                    if other {
+                                        cfg.language.to_uppercase()
+                                    } else {
+                                        tr("otherLanguage")
+                                    },
+                                    other,
+                                    !running,
+                                )
+                            }),
                     )
-                    .child(note(tr("device")))
-                    .child(gpu)
-                    .child(note(tr("models"))),
+                    .when_some(
+                        s.language_input.as_ref().filter(|e| e.source),
+                        |d, input| d.child(language_field(input)),
+                    )
+                    .when_some(
+                        s.detected.as_ref().filter(|_| cfg.language == "auto"),
+                        |d, lang| {
+                            d.child(note(format!(
+                                "{} · {}",
+                                tr("detected"),
+                                lang.to_uppercase()
+                            )))
+                        },
+                    ),
             );
         }
-        let mut translation = section(tr("translation")).child(
-            row()
-                .when(cfg.speech, |d| {
-                    d.child(button(
-                        "target",
-                        "off",
-                        tr("off"),
-                        cfg.target == "off",
-                        !running,
-                    ))
-                })
-                .children(
-                    [
-                        ("Simplified Chinese", "简体中文"),
-                        ("Traditional Chinese", "繁體中文"),
-                        ("English", "English"),
-                        ("Japanese", "日本語"),
-                        ("Korean", "한국어"),
-                    ]
-                    .into_iter()
-                    .map(|(v, n)| button("target", v, n.into(), cfg.target == v, !running)),
-                ),
-        );
+        let mut translation =
+            section(tr("translation"))
+                .child(
+                    row()
+                        .when(cfg.speech, |d| {
+                            d.child(button(
+                                "target",
+                                "off",
+                                tr("off"),
+                                cfg.target == "off",
+                                !running,
+                            ))
+                        })
+                        .children(targets.iter().map(|&(v, n)| {
+                            button("target", v, n.into(), cfg.target == v, !running)
+                        }))
+                        .child({
+                            let other =
+                                cfg.target != "off" && !targets.iter().any(|t| t.0 == cfg.target);
+                            button(
+                                "customLanguage",
+                                "target",
+                                if other {
+                                    cfg.target.clone()
+                                } else {
+                                    tr("customTarget")
+                                },
+                                other,
+                                !running,
+                            )
+                        }),
+                )
+                .when_some(
+                    s.language_input.as_ref().filter(|e| !e.source),
+                    |d, input| d.child(language_field(input)),
+                );
         if translating {
             translation = translation.child(
                 row()
@@ -1127,15 +2035,32 @@ impl PlayerView {
                             .text_color(p.muted)
                             .child(tr("layout")),
                     )
-                    .child(button("dual", "both", tr("dual"), cfg.bilingual, true))
-                    .child(button(
-                        "dual",
-                        "translated",
-                        tr("single"),
-                        !cfg.bilingual,
-                        true,
-                    )),
+                    .children(self.suggestions("dual").into_iter().map(|(v, name)| {
+                        button("dual", v, name.into(), cfg.bilingual == (v == "both"), true)
+                    })),
             );
+        }
+        if let Some(field) = self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|r| r.plugin(&s.id))
+            .and_then(|m| {
+                m.settings
+                    .iter()
+                    .find(|f| f.binding == openplayer_plugin_sdk::Binding::Presentation)
+            })
+        {
+            let label = field
+                .label
+                .get(crate::player::locale::resolve_language(&ui.language) == "zh-CN");
+            translation = translation.child(row().child(button(
+                "presentation",
+                if cfg.alternate { "false" } else { "true" },
+                label.into(),
+                cfg.alternate,
+                true,
+            )));
         }
         page = page.child(translation);
         if translating {
@@ -1206,16 +2131,8 @@ impl PlayerView {
                     })
                     .child(
                         row()
-                            .when(self.controller.private_session(), |d| {
-                                d.child(button("apply", "", tr("apply"), true, true))
-                            })
-                            .child(button(
-                                "save",
-                                "",
-                                tr("save"),
-                                !self.controller.private_session(),
-                                true,
-                            ))
+                            .child(button("save", "", tr("save"), true, true))
+                            .child(button("apply", "", tr("apply"), false, true))
                             .child(button("cancel", "", tr("cancelEdit"), false, true))
                             .when(s.config.saved_key && !s.temporary, |d| {
                                 d.child(button("clear", "", tr("clear"), false, true))
@@ -1256,10 +2173,8 @@ impl PlayerView {
             }
             page = page.child(panel.child(note(tr("privacy"))));
         }
-        let available = !translating || configured && !editing;
-        let local_ready = !cfg.speech
-            || (s.models.contains(&cfg.weights)
-                && if cfg.device == "cpu" { s.cpu } else { s.cuda });
+        let available = s.language_input.is_none() && (!translating || configured && !editing);
+        let local_ready = !cfg.speech || s.local_ready();
         page.child(
             div()
                 .flex()
@@ -1318,21 +2233,48 @@ pub(in crate::player::player_view) async fn probe_studio(
     delay(cx).await;
     window.update(cx, |v, _, cx| {
         v.plugins.center.stage_inspector();
-        v.market_search.query = crate::player::search::Query::new("inspector");
         cx.notify();
     })?;
     delay(cx).await;
-    window.update(cx, |v, _, cx| {
-        v.market_search.query = Default::default();
-        v.settings_search.query = crate::player::search::Query::new("whms");
-        cx.notify();
-    })?;
+    super::super::search_box::probe_search_boxes(window, cx).await?;
     delay(cx).await;
-    window.update(cx, |v, _, cx| {
-        v.settings_search.query = Default::default();
-        cx.notify();
-    })?;
-    delay(cx).await;
+    let typography = "dev.openplayer.subtitle.typography";
+    let with_style = std::env::var_os("OPENPLAYER_TEST_TYPOGRAPHY").is_some();
+    for (id, var) in [
+        (id, "OPENPLAYER_TEST_LOCAL_PACKAGE"),
+        (typography, "OPENPLAYER_TEST_TYPOGRAPHY"),
+    ] {
+        let Some(package) = std::env::var_os(var) else {
+            continue;
+        };
+        window.update(cx, |v, _, cx| v.preview_package(package.into(), cx))?;
+        for action in ["preview", "import"] {
+            let t = Instant::now();
+            while window.update(cx, |v, _, _| v.plugins.busy)? {
+                delay(cx).await;
+                ensure!(t.elapsed() < Duration::from_secs(10), "Package timeout");
+            }
+            window.update(cx, |v, _, cx| -> Result<()> {
+                let reg = v.plugins.registry.as_ref().context("Registry")?;
+                ensure!(
+                    !v.is_plugin_enabled(reg, id),
+                    "Local plugin was auto-approved"
+                );
+                if action == "preview" {
+                    ensure!(reg.plugin(id).is_none(), "Preview installed a plugin");
+                    v.send("center", json!(["import", ""]), cx);
+                } else {
+                    ensure!(
+                        reg.plugin(id).is_some(),
+                        "Package failed {:?}",
+                        v.plugins.message
+                    );
+                }
+                Ok(())
+            })??;
+        }
+        eprintln!("CADENCE studio local_package={id} approval_required=true");
+    }
     for install in [true, false] {
         window.update(cx, |v, _, cx| {
             if install {
@@ -1552,6 +2494,13 @@ pub(in crate::player::player_view) async fn probe_studio(
             v.plugins.studio.secret.is_none(),
             "Key retained on service change"
         );
+        v.send("studio", json!(["source", "ja"]), cx);
+        let pref = format!("service:{id}");
+        let saved: Options = serde_json::from_str(&v.controller.plugin_preference(&pref).unwrap())?;
+        ensure!(
+            saved.language == "ja" && saved.saved_key && !saved.endpoint.contains("other.invalid"),
+            "Temporary connection overwrote saved preferences"
+        );
         eprintln!("CADENCE studio custom_service=true cleared_key=true");
         v.plugins.studio.revoke();
         v.open_service(id, cx);
@@ -1589,11 +2538,189 @@ pub(in crate::player::player_view) async fn probe_studio(
         );
         eprintln!("CADENCE studio saved=true temporary=true forgot_key=true reset=true");
         v.send("studio", json!(["mode", "speech"]), cx);
-        v.send("studio", json!(["source", "en"]), cx);
-        v.send("studio", json!(["target", "off"]), cx);
         Ok(())
     })??;
     delay(cx).await;
+    for (key, value) in [("target", "Português (Brasil)"), ("source", "fr")] {
+        window.update(cx, |v, _, cx| {
+            v.send("studio", json!(["customLanguage", key]), cx)
+        })?;
+        delay(cx).await;
+        window.update(cx, |v, w, cx| -> Result<()> {
+            use gpui::EntityInputHandler;
+            let input = &v.plugins.studio.language_input.as_ref().unwrap().field;
+            input.update(cx, |i, cx| {
+                i.focus(w, cx);
+                i.replace_text_in_range(None, value, w, cx);
+            });
+            v.send("studio", json!(["applyLanguage", ""]), cx);
+            let cfg = &v.plugins.studio.config;
+            ensure!(
+                if key == "target" {
+                    cfg.target == value
+                } else {
+                    cfg.language == value
+                },
+                "Custom language not applied"
+            );
+            Ok(())
+        })??;
+    }
+    let gpu = std::env::var("OPENPLAYER_TEST_SPEECH_GPU").ok();
+    let install = std::env::var_os("OPENPLAYER_TEST_INSTALL_SPEECH").is_some();
+    window.update(cx, |v, _, cx| -> Result<()> {
+        v.plugins.studio.revoke();
+        v.open_service(id, cx);
+        let restored = &v.plugins.studio.config;
+        ensure!(
+            restored.source_chosen
+                && restored.target == "Português (Brasil)"
+                && restored.language == "fr",
+            "User preferences were lost"
+        );
+        eprintln!("CADENCE studio custom_languages=true restored=true");
+        v.send("studio", json!(["target", "off"]), cx);
+        v.send("studio", json!(["source", "auto"]), cx);
+        if let Some(gpu) = &gpu {
+            let index = gpu.parse::<u32>()?;
+            let cards = v
+                .plugins
+                .compute_adapters
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .context("No CUDA adapters")?;
+            let card = cards
+                .iter()
+                .find(|c| c.cuda_ordinal as u32 == index)
+                .context("CUDA adapter not found")?;
+            let uuid = hex::encode(card.id.0);
+            v.send("studio", json!(["device", uuid]), cx);
+            if !install {
+                let model = "ggml-large-v3-turbo-q5_0.bin";
+                ensure!(
+                    v.plugins.studio.cuda && v.plugins.studio.models.iter().any(|m| m == model),
+                    "CUDA runtime or Turbo model missing"
+                );
+                v.send("studio", json!(["weights", model]), cx);
+            }
+        }
+        Ok(())
+    })??;
+    if install {
+        window.update(cx, |v, _, cx| -> Result<()> {
+            let s = &v.plugins.studio;
+            ensure!(
+                !s.cpu && !s.cuda && s.models.is_empty() && v.plugins.model_transfer.is_none(),
+                "Expected no downloads on selection"
+            );
+            v.send("studio", json!(["runtime", ""]), cx);
+            ensure!(v.plugins.model_transfer.is_some(), "Download did not start");
+            v.send("studio", json!(["cancelModel", ""]), cx);
+            ensure!(v.plugins.model_transfer.is_none(), "Unable to cancel");
+            Ok(())
+        })??;
+        for (action, name) in [("runtime", ""), ("download", TINY)] {
+            window.update(cx, |v, _, cx| -> Result<()> {
+                v.send("studio", json!([action, name]), cx);
+                ensure!(
+                    v.plugins.model_transfer.is_some(),
+                    "Missing transfer for {action}"
+                );
+                Ok(())
+            })??;
+            let start = Instant::now();
+            let mut logged = false;
+            loop {
+                delay(cx).await;
+                if window.update(cx, |v, _, _| -> Result<bool> {
+                    if let Some(t) = &v.plugins.model_transfer {
+                        if !logged && t.progress.fraction() > 0. && t.progress.fraction() < 1. {
+                            eprintln!("CADENCE studio {}", t.progress.details());
+                            logged = true;
+                        }
+                        return Ok(false);
+                    }
+                    let s = &v.plugins.studio;
+                    ensure!(
+                        !s.download_failed
+                            && s.cpu == gpu.is_none()
+                            && s.cuda == gpu.is_some()
+                            && s.runtime_ready(),
+                        "Wrong runtime after {action}"
+                    );
+                    if action == "runtime" {
+                        ensure!(
+                            s.models.is_empty() && !s.local_ready(),
+                            "Unexpected bundled model"
+                        );
+                    } else {
+                        ensure!(
+                            s.models == [TINY] && s.config.weights == TINY && s.local_ready(),
+                            "Selected model missing"
+                        );
+                    }
+                    eprintln!(
+                        "CADENCE studio installed={action} cpu={} cuda={} models={}",
+                        s.cpu,
+                        s.cuda,
+                        s.models.len()
+                    );
+                    Ok(true)
+                })?? {
+                    break;
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(900),
+                    "Download timeout"
+                );
+            }
+        }
+    }
+    let mock = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}", mock.local_addr()?);
+    std::thread::spawn(move || -> Result<()> {
+        use std::io::{BufRead, BufReader, Read};
+        let (mut stream, _) = mock.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut reader = BufReader::new(&mut stream);
+        let mut len = 0;
+        for line in reader.by_ref().lines() {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                len = n.parse()?;
+            }
+        }
+        ensure!(len > 0 && len < 16384, "Invalid text body");
+        let mut data = vec![0; len];
+        reader.read_exact(&mut data)?;
+        let data = String::from_utf8(data)?.to_lowercase();
+        ensure!(
+            data.contains("moon") || data.contains("mountain"),
+            "Expected speech text"
+        );
+        ensure!(
+            data.contains("\"stream\":true"),
+            "Missing streaming request"
+        );
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n"
+        )?;
+        for fragment in ["月", "亮"] {
+            std::thread::sleep(Duration::from_millis(450));
+            write!(
+                stream,
+                "data: {}\r\n\r\n",
+                json!({"type":"response.output_text.delta","delta":fragment})
+            )?;
+            stream.flush()?;
+        }
+        write!(stream, "data: [DONE]\r\n\r\n")?;
+        Ok(())
+    });
     for speech in [true, false] {
         if !speech && online.is_none() {
             break;
@@ -1608,7 +2735,21 @@ pub(in crate::player::player_view) async fn probe_studio(
                 s.config.model = std::env::var("OPENPLAYER_TEST_MODEL")?;
                 s.secret = online.clone();
             }
-            v.send("studio", json!(["start", ""]), cx);
+            if speech {
+                v.send("closeSettings", Value::Null, cx);
+                v.open_playback_control_popup(Some(id), false, cx);
+                ensure!(v.has_playback_control_popup(), "Quick controls missing");
+                let s = &mut v.plugins.studio;
+                s.editor = None;
+                s.config.endpoint = endpoint.clone();
+                s.config.model = "test".into();
+                s.config.saved_key = false;
+                s.secret = None;
+                v.send("studio", json!(["target", "Simplified Chinese"]), cx);
+                v.send("studio", json!(["quickStart", ""]), cx);
+            } else {
+                v.send("studio", json!(["start", ""]), cx);
+            }
             ensure!(
                 v.plugins.studio.live.is_some(),
                 "Start failed {}",
@@ -1617,9 +2758,12 @@ pub(in crate::player::player_view) async fn probe_studio(
             Ok(())
         })??;
         let start = Instant::now();
+        let mut original = false;
+        let mut partial = false;
+        let mut moved = false;
         loop {
             delay(cx).await;
-            if window.update(cx, |v, _, _| -> Result<bool> {
+            if window.update(cx, |v, _, cx| -> Result<bool> {
                 let s = &v.plugins.studio;
                 ensure!(s.live.is_some(), "Service failed {}", s.notice);
                 if let Some(c) = s.cues.values().next() {
@@ -1635,7 +2779,60 @@ pub(in crate::player::player_view) async fn probe_studio(
                         c.end_ms,
                         v.ui.position * 1000.
                     );
-                    ensure!(v.service_caption(false).is_some(), "Overlay missing");
+                    if speech && c.start_ms > 0 && !moved && s.active.is_none() {
+                        ensure!(
+                            !s.live.as_ref().unwrap().caption.visible(),
+                            "Caption displayed before its cue"
+                        );
+                        moved = true;
+                        v.playback(Cmd::SeekTo((c.start_ms + 120) as f64 / 1000.), cx);
+                        return Ok(false);
+                    }
+                    if moved && s.active.is_none() && start.elapsed() < Duration::from_secs(2) {
+                        return Ok(false);
+                    }
+                    if speech && (c.translation.is_empty() || c.translation == "月") {
+                        if c.translation.is_empty() {
+                            original = true;
+                        } else if !partial {
+                            partial = true;
+                            eprintln!(
+                                "CADENCE studio partial_translation=true elapsed={:?}",
+                                start.elapsed()
+                            );
+                        }
+                        ensure!(s.notice.is_empty(), "{}", s.notice);
+                        ensure!(
+                            s.live.as_ref().is_some_and(|l| l.caption.visible()),
+                            "Speech blocked on translation"
+                        );
+                        ensure!(
+                            start.elapsed() < Duration::from_secs(45),
+                            "Translation timed out"
+                        );
+                        return Ok(false);
+                    }
+                    if speech {
+                        ensure!(
+                            original && partial && c.translation == "月亮",
+                            "Expected original, partial and final translation"
+                        );
+                        eprintln!("CADENCE studio quick=true loopback_translation=true");
+                    }
+                    if speech && let Some(gpu) = &gpu {
+                        ensure!(
+                            s.detected.as_deref() == Some("en"),
+                            "Missing Whisper detection"
+                        );
+                        eprintln!(
+                            "CADENCE studio cuda={gpu} model={} language=en",
+                            s.config.weights
+                        );
+                    }
+                    ensure!(
+                        s.live.as_ref().is_some_and(|l| l.caption.visible()),
+                        "Overlay missing"
+                    );
                     eprintln!(
                         "CADENCE studio speech={speech} overlay=true elapsed={:?}",
                         start.elapsed()
@@ -1647,6 +2844,136 @@ pub(in crate::player::player_view) async fn probe_studio(
                 break;
             }
             ensure!(start.elapsed() < Duration::from_secs(45), "No cue");
+        }
+        if speech && std::env::var_os("OPENPLAYER_TEST_SUBTITLE_LAYER").is_some() {
+            // Switch an already visible live translation to the enhanced path while paused.
+            window.update(cx, |v, _, cx| {
+                for provider in ["dev.openplayer.dlssnr", "dev.openplayer.xefg"] {
+                    v.toggle_plugin(provider, cx);
+                }
+            })?;
+            for (provider, action) in [
+                ("dev.openplayer.xefg", "open-frame-generation"),
+                ("dev.openplayer.dlssnr", "open-neural-rendering"),
+            ] {
+                window.update(cx, |v, _, cx| {
+                    v.send("runPluginAction", json!([provider, action]), cx)
+                })?;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+            }
+            window.update(cx, |v, _, cx| {
+                v.send("closeSettings", Value::Null, cx);
+                v.send("setNeuralRendering", json!(true), cx);
+                v.send(
+                    "setFrameGeneration",
+                    json!(openplayer_plugin_sdk::FrameGenerationFactor::X2),
+                    cx,
+                );
+            })?;
+            let timer = Instant::now();
+            loop {
+                delay(cx).await;
+                if window.update(cx, |v, _, _| -> Result<bool> {
+                    let Some(renderer) = &v.renderer else {
+                        return Ok(false);
+                    };
+                    if !matches!(renderer.bench_effect_counts(), Some((true, true, _, _)))
+                        || v.subtitle_output().is_none()
+                    {
+                        return Ok(false);
+                    }
+                    let (source, ink) = renderer.subtitle_pixels()?;
+                    ensure!(source == 0, "Live captions in video input: {source}");
+                    Ok(ink > 0)
+                })?? {
+                    break;
+                }
+                ensure!(
+                    timer.elapsed() < Duration::from_secs(15),
+                    "Live subtitle layer missing"
+                );
+            }
+            eprintln!("CADENCE studio live_overlay=true clean_source=true nr=true fg=true");
+            window.update(cx, |v, _, cx| {
+                v.send("setFrameGeneration", Value::Null, cx);
+                v.send("setNeuralRendering", json!(false), cx);
+            })?;
+            delay(cx).await;
+        }
+        if speech {
+            let (serial, first) = window.update(cx, |v, _, _| -> Result<_> {
+                let first = *v
+                    .plugins
+                    .studio
+                    .cues
+                    .keys()
+                    .next()
+                    .context("Missing first cue")?;
+                v.controller.set_subtitle_style(
+                    openplayer_plugin_sdk::SubtitleStyleSetting::TextColor {
+                        value: "#F18327".into(),
+                    },
+                )?;
+                use openplayer_plugin_sdk::SubtitleStyleSetting as Setting;
+                for change in [
+                    Setting::Background { value: true },
+                    Setting::LineSpacing { value: 4.5 },
+                    Setting::LetterSpacing { value: 0.1 },
+                ] {
+                    v.controller.set_subtitle_style(change)?;
+                }
+                Ok((v.plugins.studio.serial, first))
+            })??;
+            delay(cx).await;
+            delay(cx).await;
+            window.update(cx, |v, _, cx| -> Result<()> {
+                ensure!(
+                    v.plugins
+                        .studio
+                        .live
+                        .as_ref()
+                        .is_some_and(|l| l.caption.has_color("2783F1")),
+                    "Style not applied to live caption"
+                );
+                v.controller.reset_subtitle_style()?;
+                v.send("loop", json!("one"), cx);
+                v.playback(Cmd::SeekTo(v.ui.duration - 0.7), cx);
+                if !v.ui.playing {
+                    v.playback(Cmd::TogglePlayback, cx);
+                }
+                Ok(())
+            })??;
+            let timer = Instant::now();
+            let mut at_end = false;
+            loop {
+                delay(cx).await;
+                if window.update(cx, |v, _, cx| -> Result<bool> {
+                    let studio = &v.plugins.studio;
+                    ensure!(
+                        studio.serial == serial && studio.live.is_some(),
+                        "Loop lost service"
+                    );
+                    if v.ui.position > v.ui.duration - 1.5 {
+                        at_end = true;
+                    }
+                    if at_end && v.ui.position < 3. && studio.active == Some(first) {
+                        ensure!(
+                            studio.cues[&first].translation == "月亮",
+                            "Lost cached translation"
+                        );
+                        v.playback(Cmd::TogglePlayback, cx);
+                        v.send("loop", json!("off"), cx);
+                        return Ok(true);
+                    }
+                    Ok(false)
+                })?? {
+                    break;
+                }
+                ensure!(timer.elapsed() < Duration::from_secs(9), "Loop timed out");
+            }
+            eprintln!("CADENCE studio shared_style=true loop=true cached=true");
         }
         if !speech {
             let before = window.update(cx, |v, _, cx| {
@@ -1683,18 +3010,35 @@ pub(in crate::player::player_view) async fn probe_studio(
                         .studio
                         .live
                         .as_ref()
-                        .is_some_and(|l| l.hidden.is_none()),
-                    "Original subtitles stayed hidden"
+                        .is_some_and(|l| l.hidden.is_some() && l.caption.is_multiline()),
+                    "Bilingual track did not use one caption block"
                 );
                 eprintln!("CADENCE studio playback=true bilingual=true");
                 Ok(())
             })??;
         }
         window.update(cx, |v, _, cx| {
+            v.send("studio", json!(["presentation", "true"]), cx);
             v.playback(Cmd::SeekTo(1.), cx);
         })?;
         delay(cx).await;
         window.update(cx, |v, _, cx| -> Result<()> {
+            ensure!(
+                v.plugins.studio.config.alternate && v.plugins.studio.live.is_some(),
+                "Presentation toggle interrupted playback"
+            );
+            if with_style {
+                ensure!(
+                    v.plugins
+                        .studio
+                        .cues
+                        .values()
+                        .any(|c| c.presentation.is_some()),
+                    "Plugin did not send alternate text"
+                );
+                eprintln!("CADENCE studio presentation=true");
+            }
+            v.send("studio", json!(["presentation", "false"]), cx);
             v.send("studio", json!(["stop", ""]), cx);
             ensure!(
                 v.plugins.studio.live.is_none() && v.plugins.studio.active.is_none(),
@@ -1703,11 +3047,99 @@ pub(in crate::player::player_view) async fn probe_studio(
             Ok(())
         })??;
     }
+    window.update(cx, |v, w, cx| -> Result<()> {
+        if with_style {
+            v.send("togglePlugin", json!(typography), cx);
+            v.show_track_plugin(typography, super::ActionOrigin::Tracks, cx);
+            for (key, value) in [
+                ("background", "true"),
+                ("letterSpacing", "0.3"),
+                ("lineSpacing", "-2.3"),
+                ("backgroundColor", "#BAD123"),
+                ("backgroundRadius", "11.3"),
+            ] {
+                v.commit_form(typography, key, value, w, cx);
+            }
+            let style = v.controller.subtitle_style();
+            ensure!(
+                style.background
+                    && style.letter_spacing == 0.3
+                    && style.line_spacing == -2.3
+                    && style.background_color == "#BAD123"
+                    && style.background_radius == 11.3,
+                "settings not applied"
+            );
+            v.toggle_system_fonts(typography, "font", w, cx);
+            eprintln!("CADENCE typography manifest=true decimal=true color=true");
+        } else {
+            v.controller.set_subtitle_style(
+                openplayer_plugin_sdk::SubtitleStyleSetting::Background { value: true },
+            )?;
+        }
+        ensure!(
+            !cx.text_system().all_font_names().is_empty(),
+            "Empty font list"
+        );
+        v.sync_text_track();
+        Ok(())
+    })??;
+    delay(cx).await;
+    delay(cx).await;
+    if with_style {
+        super::forms::probe_picker(window, cx).await?;
+    }
+    window.update(cx, |v, _, cx| -> Result<()> {
+        let (mpv, _) = v.controller.plugin_media().context("No fixture")?;
+        let text = mpv.get_property::<String>("sub-text").unwrap_or_default();
+        if !text.is_empty() {
+            ensure!(
+                !mpv.get_property::<bool>("sub-visibility")?,
+                "Native text not replaced"
+            );
+            eprintln!("CADENCE studio native_background=true");
+        }
+        v.close_track_plugin(cx);
+        v.controller.reset_subtitle_style()?;
+        v.sync_text_track();
+        ensure!(
+            mpv.get_property::<bool>("sub-visibility")?,
+            "Native text not restored"
+        );
+        eprintln!("CADENCE studio fonts=true restored=true");
+        Ok(())
+    })??;
     window.update(cx, |v, _, cx| -> Result<()> {
         v.send("togglePlugin", json!(id), cx);
         ensure!(v.plugins.studio.secret.is_none(), "secret survived disable");
         Ok(())
     })??;
+    if install {
+        let root = window.update(cx, |v, _, cx| {
+            let root = v.controller.plugin_directory().with_file_name("speech");
+            v.send("center", json!(["remove", id]), cx);
+            v.send("center", json!(["purge", id]), cx);
+            root
+        })?;
+        let now = Instant::now();
+        while window.update(cx, |v, _, _| v.plugins.busy)? {
+            delay(cx).await;
+            ensure!(now.elapsed() < Duration::from_secs(45), "Cleanup timed out");
+        }
+        ensure!(
+            window.update(cx, |v, _, _| v
+                .plugins
+                .registry
+                .as_ref()
+                .is_some_and(|r| r.plugin(id).is_none()))?,
+            "Uninstall failed"
+        );
+        ensure!(
+            std::fs::read_dir(root)?.next().is_none(),
+            "Speech assets left behind"
+        );
+        eprintln!("CADENCE studio purge=true");
+    }
+    super::super::quick_open::probe_search(window, cx).await?;
     eprintln!("CADENCE end studio");
     Ok(())
 }
@@ -1715,6 +3147,92 @@ pub(in crate::player::player_view) async fn probe_studio(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_and_device_require_independent_downloads() {
+        let mut s = Studio::default();
+        assert!(!s.local_ready());
+        s.models.push(TINY.into());
+        assert!(!s.local_ready());
+        s.cpu = true;
+        assert!(s.local_ready());
+        s.config.device = "first-gpu".into();
+        assert!(!s.local_ready());
+        s.cuda = true;
+        s.cpu = false;
+        assert!(s.local_ready());
+        s.config.device = "second-gpu".into();
+        assert!(s.local_ready());
+        s.config.weights = "ggml-large-v3.bin".into();
+        assert!(!s.local_ready());
+        assert!(s.runtime_ready());
+    }
+
+    #[test]
+    fn runtime_lookup_preserves_existing_manual_installs() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for device in ["cpu", "cuda"] {
+            let manual = root.path().join(device);
+            let managed = root.path().join(format!("{device}-b5907"));
+            std::fs::create_dir(&manual)?;
+            std::fs::create_dir(&managed)?;
+            std::fs::write(manual.join("whisper-cli.exe"), b"manual")?;
+            assert_eq!(runtime_dir(root.path(), device), manual);
+            std::fs::write(managed.join("whisper-cli.exe"), b"managed")?;
+            assert_eq!(runtime_dir(root.path(), device), managed);
+            assert_eq!(std::fs::read(manual.join("whisper-cli.exe"))?, b"manual");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn language_codes_and_translation_targets() {
+        assert_eq!(LANGUAGES.split_whitespace().count(), 100);
+        for code in ["fr", "yue", "haw", "es"] {
+            assert!(valid_language(code));
+        }
+        for name in [
+            "Português (Brasil)",
+            "法语",
+            "zh-Hant",
+            "Українська",
+            "हिन्दी",
+        ] {
+            assert!(valid_target(name));
+        }
+        for name in ["", "off", "ES\nFrench", "---"] {
+            assert!(!valid_target(name));
+        }
+        assert!(!valid_language("bogus"));
+    }
+    #[test]
+    fn old_preferences_survive_upgrade() {
+        let opts:Options=serde_json::from_str(r#"{"spacePunctuation":true,"customModel":"test","savedKey":true,"language":"ko","bilingual":false}"#).unwrap();
+        assert!(opts.alternate && opts.saved_key && !opts.bilingual);
+        assert_eq!(opts.model, "test");
+        assert_eq!(opts.language, "ko");
+        assert_eq!(serde_json::to_value(opts).unwrap()["alternate"], true);
+    }
+
+    #[test]
+    fn alternate_export_keeps_original_cues() {
+        let cues = BTreeMap::from([(
+            10,
+            Cue {
+                start_ms: 10,
+                end_ms: 100,
+                text: "Raw!".into(),
+                translation: "源。".into(),
+                presentation: Some(openplayer_plugin_sdk::service::Presentation {
+                    text: "Edited".into(),
+                    translation: "译".into(),
+                }),
+            },
+        )]);
+        let mut buf = vec![];
+        write_srt(&mut buf, &cues, true, true).unwrap();
+        assert!(String::from_utf8(buf).unwrap().ends_with("Edited\n译\n\n"));
+        assert_eq!(display(&cues[&10], false), ("Raw!", "源。"));
+    }
     #[test]
     fn export_dual_and_translation_only() {
         let mut cues = BTreeMap::new();
@@ -1725,11 +3243,12 @@ mod tests {
                 end_ms: 1100,
                 text: "Moon".into(),
                 translation: "月亮".into(),
+                ..Default::default()
             },
         );
         for (dual, caption) in [(true, "Moon\n月亮"), (false, "月亮")] {
             let mut bytes = vec![];
-            write_srt(&mut bytes, &cues, dual).unwrap();
+            write_srt(&mut bytes, &cues, dual, false).unwrap();
             assert_eq!(
                 String::from_utf8(bytes).unwrap(),
                 format!("1\n00:00:00,001 --> 00:00:01,100\n{caption}\n\n")

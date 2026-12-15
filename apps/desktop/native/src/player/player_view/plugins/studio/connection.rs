@@ -29,7 +29,7 @@ impl Studio {
                 }
             }
         }
-        let temporary = action == "apply" && controller.private_session();
+        let temporary = action == "apply";
         config.saved_key = !temporary && secret.is_some();
         if !temporary {
             #[cfg(windows)]
@@ -68,7 +68,15 @@ impl Studio {
                 }
             }
             #[cfg(not(windows))]
-            return Err("keyError");
+            {
+                // No credential vault on these platforms. Never put keys in preferences.
+                if secret.is_some() {
+                    return Err("noVault");
+                }
+                controller
+                    .save_service_connection(&self.id, &config.endpoint, &config.model, false)
+                    .map_err(|_| "keyError")?;
+            }
         }
         self.config = config;
         self.secret = secret;

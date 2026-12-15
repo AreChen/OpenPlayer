@@ -129,6 +129,18 @@ impl PlayerView {
             }
             return;
         }
+        // GPUI on Windows calls TranslateMessage only for unhandled keys.
+        // Let native text input (including IME, AltGr and key repeat) run without
+        // falling through to a playback shortcut or modal key handler.
+        if window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains(super::quick_open::address::TEXT_INPUT))
+            && !matches!(key.as_str(), "enter" | "escape")
+            && !(self.quick_open.is_some() && super::quick_open::browser_shortcut(event))
+        {
+            return;
+        }
         if self.quick_open.is_some() {
             cx.stop_propagation();
             self.quick_open_key(event, window, cx);

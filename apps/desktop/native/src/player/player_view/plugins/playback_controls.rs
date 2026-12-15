@@ -243,6 +243,12 @@ impl PlayerView {
                     );
                 }
             } else {
+                if super::studio::speech_service(plugin)
+                    && control_actions(plugin)
+                        .any(|a| matches!(a.command, HostAction::OpenService { .. }))
+                {
+                    self.prepare_studio(id, true, cx);
+                }
                 self.show_plugin_popup(
                     PlaybackControlPopup::Plugin {
                         id: id.to_owned(),
@@ -496,6 +502,10 @@ impl PlayerView {
                     content.child(fields)
                 } else {
                     content
+                        .when(
+                            super::studio::speech_service(plugin) && self.plugins.studio.id == *id,
+                            |col| col.child(self.studio_quick(cx)),
+                        )
                         .child(div().flex().flex_wrap().gap_2().children(
                             control_actions(plugin).map(|action| {
                                 command(

@@ -99,6 +99,7 @@ pub(super) struct Center {
     sources: Vec<String>,
     entries: Vec<Listing>,
     confirm: Option<String>,
+    local: Option<catalog::LocalPackage>,
     initialized: bool,
     fetching: bool,
     loading_source: String,
@@ -237,6 +238,38 @@ impl PlayerView {
         })
         .detach();
     }
+    pub(in crate::player::player_view) fn preview_package(
+        &mut self,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugins.busy {
+            return;
+        }
+        self.close_quick_open(cx);
+        self.send("openPlugins", Value::Null, cx);
+        self.plugins.studio.close_panel();
+        self.plugins.center.page = 0;
+        self.plugins.center.local = None;
+        self.plugins.message = None;
+        self.plugins.busy = true;
+        let read = cx
+            .background_executor()
+            .spawn(async move { catalog::LocalPackage::read(&path) });
+        cx.spawn(async move |owner, cx| {
+            let result = read.await;
+            let _ = owner.update(cx, |v, cx| {
+                v.plugins.busy = false;
+                match result {
+                    Ok(package) => v.plugins.center.local = Some(package),
+                    Err(e) => v.plugins.message = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     pub(in crate::player::player_view) fn center_command(
         &mut self,
         value: &Value,
@@ -249,10 +282,11 @@ impl PlayerView {
         };
         self.plugins.message = None;
         let state = &mut self.plugins.center;
-        if op != "remove" {
+        if !matches!(op, "remove" | "purge") {
             state.confirm = None;
         }
         match op {
+            "cancelImport" => state.local = None,
             "sources" => state.show_sources = !state.show_sources,
             "category" => {
                 state.category = CATEGORIES
@@ -322,7 +356,14 @@ impl PlayerView {
             "remove" if state.confirm.as_ref() != Some(&id) => {
                 state.confirm = Some(id);
             }
-            "remove" | "install" | "rollback" | "all" if !self.plugins.busy => {
+            "remove" | "purge" | "import" | "install" | "rollback" | "all"
+                if !self.plugins.busy =>
+            {
+                if op == "purge"
+                    && (state.confirm.as_ref() != Some(&id) || !can_purge(&registry, &id))
+                {
+                    return;
+                }
                 state.confirm = None;
                 let item = if op == "install" {
                     let Some(item) = id
@@ -354,13 +395,33 @@ impl PlayerView {
                     cx.notify();
                     return;
                 }
+                let local = if op == "import" {
+                    state.local.take()
+                } else {
+                    None
+                };
+                if matches!(op, "remove" | "purge") && self.plugins.studio.id == id {
+                    self.plugins.studio.revoke();
+                    self.plugins.model_transfer = None;
+                }
                 let root = self.controller.plugin_directory();
                 let operation = op.to_owned();
                 self.plugins.busy = true;
                 let work = cx.background_executor().spawn(async move {
                     let result = (|| -> Result<String> {
                         match operation.as_str() {
-                            "remove" => registry.uninstall(&root, &id)?,
+                            "remove" | "purge" => {
+                                registry.uninstall(&root, &id)?;
+                                if operation == "purge" {
+                                    super::models::purge(&root.with_file_name("speech"))?;
+                                }
+                            }
+                            "import" => {
+                                let pkg = local.context("Missing package")?;
+                                let id = pkg.manifest().id.clone();
+                                registry.install_local(&root, pkg)?;
+                                return Ok(id);
+                            }
                             "rollback" => registry.rollback(&root, &id)?,
                             "install" => {
                                 let item = item.context("Missing item")?;
@@ -443,6 +504,51 @@ impl PlayerView {
                 true,
             ));
         let mut body = div().flex().flex_col().gap_2().pb_2().child(bar);
+        if let Some(pkg) = &state.local {
+            let m = pkg.manifest();
+            let perms = m
+                .permissions
+                .iter()
+                .map(|&perm| self.ui.label(permission_label(perm)).to_string())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .bg(p.strong)
+                    .rounded(px(10.))
+                    .child(format!(
+                        "{} · v{}",
+                        m.name.get(
+                            crate::player::locale::resolve_language(&self.ui.language) == "zh-CN"
+                        ),
+                        m.version
+                    ))
+                    .child(div().text_sm().text_color(p.muted).child(m.id.clone()))
+                    .child(div().text_sm().child(perms))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(tr("localWarning")),
+                    )
+                    .child(
+                        row()
+                            .child(b("import", "", tr("import"), true, true))
+                            .child(b("cancelImport", "", tr("cancelImport"), false, true)),
+                    ),
+            );
+        } else if state.page == 0 {
+            body = body.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.muted)
+                    .child(tr("drop")),
+            );
+        }
         if state.page == 0
             && !self.plugins.busy
             && self
@@ -790,6 +896,11 @@ impl PlayerView {
                 row.child(b("rollback", "center.rollback"))
             })
             .when(!reg.is_bundled(id), |row| {
+                if self.plugins.center.confirm.as_ref() == Some(id) && can_purge(reg, id) {
+                    return row
+                        .child(b("remove", "center.keep"))
+                        .child(b("purge", "center.purge"));
+                }
                 row.child(b(
                     "remove",
                     if self.plugins.center.confirm.as_ref() == Some(id) {
@@ -800,6 +911,12 @@ impl PlayerView {
                 ))
             })
     }
+}
+fn can_purge(reg: &PluginRegistry, id: &str) -> bool {
+    reg.plugins()
+        .filter(|m| super::studio::speech_service(m))
+        .map(|m| m.id.as_str())
+        .eq([id])
 }
 fn compatibility(m: &PluginManifest) -> String {
     let version = m

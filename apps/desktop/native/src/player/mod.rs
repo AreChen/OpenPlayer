@@ -142,6 +142,8 @@ fn run_player() -> Result<()> {
         let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
         let window = cx.open_window(
             WindowOptions {
+                // A visible video must retain its presentation cadence after focus changes.
+                inactive_frame_interval: None,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(gpui::WindowDecorations::Client),

@@ -14,6 +14,12 @@ pub(super) struct SubtitleStyle {
     pub(super) text_color: String,
     pub(super) outline: f64,
     pub(super) shadow: f64,
+    pub(super) background: bool,
+    pub(super) background_color: String,
+    pub(super) background_opacity: f64,
+    pub(super) background_radius: f64,
+    pub(super) background_padding: f64,
+    pub(super) line_spacing: f64,
     pub(super) ass_override: bool,
 }
 
@@ -28,12 +34,22 @@ impl Default for SubtitleStyle {
             text_color: "#FFFFFF".into(),
             outline: 1.65,
             shadow: 0.,
+            background: false,
+            background_color: "#101014".into(),
+            background_opacity: 70.,
+            background_radius: 8.,
+            background_padding: 8.,
+            line_spacing: 0.,
             ass_override: false,
         }
     }
 }
 
 impl SubtitleStyle {
+    pub(super) fn needs_overlay(&self) -> bool {
+        (self.background && self.background_opacity > 0.) || self.line_spacing != 0.
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         self.settings().iter().try_for_each(validate)
     }
@@ -51,6 +67,14 @@ impl SubtitleStyle {
             }
             SubtitleStyleSetting::Outline { value } => self.outline = value,
             SubtitleStyleSetting::Shadow { value } => self.shadow = value,
+            SubtitleStyleSetting::Background { value } => self.background = value,
+            SubtitleStyleSetting::BackgroundColor { value } => {
+                self.background_color = value.to_ascii_uppercase()
+            }
+            SubtitleStyleSetting::BackgroundOpacity { value } => self.background_opacity = value,
+            SubtitleStyleSetting::BackgroundRadius { value } => self.background_radius = value,
+            SubtitleStyleSetting::BackgroundPadding { value } => self.background_padding = value,
+            SubtitleStyleSetting::LineSpacing { value } => self.line_spacing = value,
             SubtitleStyleSetting::AssOverride { value } => self.ass_override = value,
         }
         Ok(())
@@ -64,7 +88,7 @@ impl SubtitleStyle {
         Ok(())
     }
 
-    fn settings(&self) -> [SubtitleStyleSetting; 9] {
+    fn settings(&self) -> [SubtitleStyleSetting; 15] {
         [
             SubtitleStyleSetting::Font {
                 value: self.font.clone(),
@@ -86,6 +110,24 @@ impl SubtitleStyle {
                 value: self.outline,
             },
             SubtitleStyleSetting::Shadow { value: self.shadow },
+            SubtitleStyleSetting::Background {
+                value: self.background,
+            },
+            SubtitleStyleSetting::BackgroundColor {
+                value: self.background_color.clone(),
+            },
+            SubtitleStyleSetting::BackgroundOpacity {
+                value: self.background_opacity,
+            },
+            SubtitleStyleSetting::BackgroundRadius {
+                value: self.background_radius,
+            },
+            SubtitleStyleSetting::BackgroundPadding {
+                value: self.background_padding,
+            },
+            SubtitleStyleSetting::LineSpacing {
+                value: self.line_spacing,
+            },
             SubtitleStyleSetting::AssOverride {
                 value: self.ass_override,
             },
@@ -115,6 +157,13 @@ fn write_to_mpv(mpv: &Mpv, setting: &SubtitleStyleSetting) -> Result<()> {
         // mpv also calls this sub-outline-size. The alias supports older Linux libmpv releases.
         SubtitleStyleSetting::Outline { value } => mpv.set_property("sub-border-size", *value)?,
         SubtitleStyleSetting::Shadow { value } => mpv.set_property("sub-shadow-offset", *value)?,
+        // Drawn together in the shared text overlay so libass can measure the box.
+        SubtitleStyleSetting::Background { .. }
+        | SubtitleStyleSetting::BackgroundColor { .. }
+        | SubtitleStyleSetting::BackgroundOpacity { .. }
+        | SubtitleStyleSetting::BackgroundRadius { .. }
+        | SubtitleStyleSetting::BackgroundPadding { .. }
+        | SubtitleStyleSetting::LineSpacing { .. } => (),
         SubtitleStyleSetting::AssOverride { value } => {
             mpv.set_property("sub-ass-override", if *value { "force" } else { "scale" })?;
         }
@@ -138,6 +187,14 @@ mod tests {
             SubtitleStyleSetting::Font {
                 value: "serif".into(),
             },
+            SubtitleStyleSetting::Background { value: true },
+            SubtitleStyleSetting::BackgroundColor {
+                value: "#aabbcc".into(),
+            },
+            SubtitleStyleSetting::BackgroundOpacity { value: 46. },
+            SubtitleStyleSetting::BackgroundPadding { value: 6.3 },
+            SubtitleStyleSetting::BackgroundRadius { value: 8.5 },
+            SubtitleStyleSetting::LineSpacing { value: 1.7 },
             SubtitleStyleSetting::FontSize { value: 54. },
             SubtitleStyleSetting::Scale { value: 1.5 },
             SubtitleStyleSetting::LetterSpacing { value: -1. },

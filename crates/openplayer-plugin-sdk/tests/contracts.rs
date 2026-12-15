@@ -22,6 +22,7 @@ fn subtitles() -> PluginManifest {
         repository: None,
         runtime: None,
         video_settings: Vec::new(),
+        settings: Vec::new(),
         icon_path: None,
         permissions: vec![Permission::SubtitleStyle],
         actions: vec![Action {
@@ -298,6 +299,15 @@ fn native_media_operations_only_accept_declared_formats_and_style_values() {
         },
         SubtitleStyleSetting::Font { value: "\n".into() },
         SubtitleStyleSetting::LetterSpacing { value: -10.01 },
+        SubtitleStyleSetting::BackgroundColor {
+            value: "#123".into(),
+        },
+        SubtitleStyleSetting::BackgroundOpacity { value: 101. },
+        SubtitleStyleSetting::BackgroundPadding { value: -1. },
+        SubtitleStyleSetting::BackgroundRadius {
+            value: f64::INFINITY,
+        },
+        SubtitleStyleSetting::LineSpacing { value: -80.1 },
         SubtitleStyleSetting::Position { value: f64::NAN },
     ] {
         manifest.actions[0].command = HostAction::SetSubtitleStyle { setting };
@@ -530,4 +540,64 @@ fn icon_geometry_is_bounded_and_cannot_include_markup() {
     ] {
         assert!(!valid_icon_path(invalid));
     }
+}
+
+#[test]
+fn settings_are_typed_and_scoped_by_permission() {
+    let mut manifest = subtitles();
+    let make = |id: &str, default: &str, widget: Value| {
+        json!({
+            "id":id,"default":default,"widget":widget,"label":{"en":"Setting","zhCn":"选项"},"binding":"subtitleStyle"
+        })
+    };
+    let mut field = make(
+        "letterSpacing",
+        "0",
+        json!({"kind":"decimal","min":-10,"max":10,"step":0.1}),
+    );
+    manifest.settings = serde_json::from_value(json!([field])).unwrap();
+    manifest.validate().unwrap();
+    assert_eq!(
+        manifest.settings[0].style_change("-0.3"),
+        Some(SubtitleStyleSetting::LetterSpacing { value: -0.3 })
+    );
+    assert!(manifest.settings[0].style_change("NaN").is_none());
+    field["widget"]["max"] = json!(11);
+    manifest.settings = serde_json::from_value(json!([field])).unwrap();
+    assert!(manifest.validate().is_err());
+
+    let toggle = make("background", "true", json!({"kind":"toggle"}));
+    let mut color = make(
+        "backgroundColor",
+        "#0099ff",
+        json!({"kind":"color","presets":["#ABCDEF"]}),
+    );
+    color["when"] = json!("background");
+    for invalid in [json!([color, toggle]), json!([toggle, toggle])] {
+        manifest.settings = serde_json::from_value(invalid).unwrap();
+        assert!(manifest.validate().is_err());
+    }
+    manifest.settings = serde_json::from_value(json!([toggle, color])).unwrap();
+    manifest.validate().unwrap();
+    manifest.settings[0].binding = openplayer_plugin_sdk::Binding::Preference;
+    assert!(manifest.validate().is_err());
+}
+
+#[test]
+fn unrelated_service_can_declare_user_preferences() {
+    let mut manifest = subtitles();
+    manifest.permissions = vec![Permission::Service, Permission::Storage];
+    manifest.runtime = Some(Runtime::Service);
+    manifest.actions[0].command = HostAction::OpenService {
+        minimum_host_version: "2.3.0".into(),
+    };
+    manifest.settings=serde_json::from_value(json!([
+        {"id":"family","label":{"en":"Font","zhCn":"字体"},"default":"Segoe UI","widget":{"kind":"font"}},
+        {"id":"gain","label":{"en":"Gain","zhCn":"增益"},"default":"0","widget":{"kind":"decimal","min":-2,"max":2,"step":0.1}}
+    ])).unwrap();
+    manifest.validate().unwrap();
+    assert!(manifest.settings[0].style_change("Helvetica").is_none());
+    assert!(manifest.settings[1].accepts("1.4"));
+    manifest.permissions.pop();
+    assert!(manifest.validate().is_err());
 }

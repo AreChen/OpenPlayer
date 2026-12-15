@@ -1261,10 +1261,12 @@ impl PlayerView {
         let (result, failed_effect) = match self.ensure_enhancement(window, &config, cx) {
             Ok(false) => return Ok(false),
             Ok(true) => (
-                self.renderer
-                    .as_mut()
-                    .context("Missing video renderer")?
-                    .draw_enhancement(window, playback),
+                self.prepare_effect_subtitles(window, cx).and_then(|()| {
+                    self.renderer
+                        .as_mut()
+                        .context("Missing video renderer")?
+                        .draw_enhancement(window, playback)
+                }),
                 primary,
             ),
             Err(error) => (

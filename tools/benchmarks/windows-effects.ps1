@@ -9,6 +9,9 @@ param(
     [int]$GenerationGpu = -1,
     [string]$Example,
     [securestring]$TranslationToken,
+    [switch]$DownloadSpeech,
+    [string]$SpeechArchive,
+    [int]$SpeechGpu = -1,
     [switch]$Trace
 )
 
@@ -16,7 +19,9 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("plugins","native","high-depth","extensions","disclosure","studio")
+$needsRuntime = $Cases -notin @("audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","extensions","disclosure","studio")
+$studioEffects = $Cases -eq 'studio' -and $env:OPENPLAYER_TEST_SUBTITLE_LAYER
+$needsRuntime = $needsRuntime -or $studioEffects
 $runtimePath = if ($needsRuntime) { (Resolve-Path -LiteralPath $Runtimes).Path }
 $mpv = (Resolve-Path "$root/vendor/native/mpv/windows-x64").Path
 $lab = (New-Item -ItemType Directory -Path "$root/target/xe-stack-bench" -Force).FullName
@@ -26,7 +31,9 @@ $profile = "$run/roaming/dev.openplayer.gpui-smoke-cadence/storage/video-runtime
 if ($needsRuntime -or $Cases -in 'plugins','disclosure','extensions') {
     $fixtures = "$root/crates/openplayer-plugin-runtime/tests/fixtures/api2"
     $plugins = New-Item -ItemType Directory -Force -Path "$(Split-Path $profile)/plugins"
-    Get-ChildItem -LiteralPath $fixtures -File | Copy-Item -Destination $plugins.FullName
+    Get-ChildItem -LiteralPath $fixtures -File |
+        Where-Object { !$studioEffects -or $_.Name -match '^(dlssnr|xefg)\.' } |
+        Copy-Item -Destination $plugins.FullName
 }
 if ($Cases -eq 'extensions') {
     if (!$Example) { throw 'Supply -Example with the local inspector package directory.' }
@@ -83,10 +90,28 @@ try {
     if ($NeuralGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_NR_GPU'] = "$NeuralGpu" }
     if ($GenerationGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_FG_GPU'] = "$GenerationGpu" }
     if ($Cases -eq 'studio') {
-        if (!$Example) { throw 'Supply -Example with a trusted, extracted AI Subtitles Offline package.' }
+        if (!$Example) { throw 'Supply -Example with a trusted, extracted AI Subtitles package.' }
         $storage = Split-Path $profile
-        foreach ($dir in 'plugins','speech') {
-            Copy-Item -LiteralPath "$Example/$dir" -Destination "$storage/$dir" -Recurse -Force
+        $null = $start.Environment.Remove('OPENPLAYER_TEST_SPEECH_ARCHIVE')
+        if ($SpeechArchive) {
+            if (!$DownloadSpeech) { throw '-SpeechArchive requires -DownloadSpeech.' }
+            $start.Environment['OPENPLAYER_TEST_SPEECH_ARCHIVE'] = (Resolve-Path -LiteralPath $SpeechArchive).Path
+        }
+        $null = $start.Environment.Remove('OPENPLAYER_TEST_LOCAL_PACKAGE')
+        if (Test-Path -LiteralPath "$Example/test.opplugin") {
+            $start.Environment['OPENPLAYER_TEST_LOCAL_PACKAGE'] = (Resolve-Path -LiteralPath "$Example/test.opplugin").Path
+        } else {
+            Copy-Item -LiteralPath "$Example/plugins" -Destination "$storage/plugins" -Recurse -Force
+        }
+        if ($DownloadSpeech) {
+            $start.Environment['OPENPLAYER_TEST_INSTALL_SPEECH'] = '1'
+        } else {
+            $null = $start.Environment.Remove('OPENPLAYER_TEST_INSTALL_SPEECH')
+            Copy-Item -LiteralPath "$Example/speech" -Destination "$storage/speech" -Recurse -Force
+        }
+        $null = $start.Environment.Remove('OPENPLAYER_TEST_SPEECH_GPU')
+        if ($SpeechGpu -ge 0) {
+            $start.Environment['OPENPLAYER_TEST_SPEECH_GPU'] = "$SpeechGpu"
         }
         if ($TranslationToken) {
             $start.Environment['OPENPLAYER_TEST_TRANSLATE'] = [System.Net.NetworkCredential]::new('', $TranslationToken).Password
@@ -95,14 +120,15 @@ try {
     $proc = [Diagnostics.Process]::Start($start)
     try {
         $log = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(180000)) {
+        $timeout = if ($DownloadSpeech) { 1900000 } else { 180000 }
+        if (-not $proc.WaitForExit($timeout)) {
             $proc.Kill()
             $proc.WaitForExit()
             throw 'Probe timed out.'
         }
     } finally {
         $log.Result | Set-Content -LiteralPath "$run/effects.log"
-        $log.Result -split "\r?\n" | Where-Object { $_ -match '^(CADENCE|GPU |Error:|FrameGeneration:|NeuralRendering:|DLSS NR: creating)' }
+        $log.Result -split "\r?\n" | Where-Object { $_ -match '^(CADENCE|Video cadence:|GPU |Error:|FrameGeneration:|NeuralRendering:|DLSS NR: creating)' }
     }
     if ($proc.ExitCode -ne 0 -or $log.Result -notmatch 'CADENCE end ' -or $log.Result -match 'queue stalled') {
         throw "Check $run/effects.log"

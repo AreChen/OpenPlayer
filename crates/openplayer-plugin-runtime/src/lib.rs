@@ -241,6 +241,14 @@ impl PluginRegistry {
     /// Validate a standalone package, including the Wasm signature, without
     /// scanning sibling packages or trusting approval state.
     pub fn check_file(path: &Path) -> Result<PluginManifest, String> {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("opplugin"))
+        {
+            return catalog::LocalPackage::read(path)
+                .map(|p| p.manifest().clone())
+                .map_err(|e| format!("{e:#}"));
+        }
         read_package(path, true).map(|(manifest, _)| manifest)
     }
 

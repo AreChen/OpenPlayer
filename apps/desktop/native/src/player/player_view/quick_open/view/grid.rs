@@ -190,6 +190,7 @@ impl PlayerView {
                 .is_some_and(|picker| !picker.show_media_favorites)
             && self.quick_media_is_favorite(&entry.path);
         let context_path = entry.path.clone();
+        let search_path = location.as_ref().map(|_| entry.path.clone());
         let is_directory = entry.kind == EntryKind::Folder;
         let entry_kind = entry.kind;
         let kind = if is_directory {
@@ -256,7 +257,13 @@ impl PlayerView {
                 )
             });
         let card = div()
-            .id(("quick-card", index))
+            .id(match &search_path {
+                Some(path) => gpui::ElementId::from(crate::player::widgets::item_id(
+                    "search-card",
+                    &path.to_string_lossy(),
+                )),
+                None => gpui::ElementId::from(("quick-card", index)),
+            })
             .flex_1()
             .min_w_0()
             .h_full()
@@ -326,7 +333,7 @@ impl PlayerView {
                 }),
             )
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-                view.click_quick_entry(index, event.click_count() > 1, cx);
+                view.click_quick_entry(index, search_path.as_deref(), event.click_count() > 1, cx);
             }));
         let card = button_feedback(card, palette);
         let card = if location.is_some() || entry.name.chars().count() > 20 {

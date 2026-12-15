@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, fs::Metadata, path::PathBuf, time::SystemTime};
+use std::{cmp::Reverse, collections::BTreeSet, fs::Metadata, path::PathBuf, time::SystemTime};
 
 use gpui::SharedString;
 
@@ -33,6 +33,7 @@ impl EntryKind {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Entry {
     pub(super) path: PathBuf,
     pub(super) name: SharedString,
@@ -140,6 +141,32 @@ impl Listing {
         }
         listing.apply_filter(filter);
         listing
+    }
+
+    // Search batches already passed the active filter. Keep their discovery
+    // order until the worker returns the fully sorted result.
+    pub(super) fn append_hits(&mut self, hits: Vec<Entry>) {
+        let start = self.entries.len();
+        self.entries.extend(hits);
+        self.visible.extend(start..self.entries.len());
+    }
+
+    pub(super) fn remap_selection(&self, sorted: &Self, selected: &mut BTreeSet<usize>) {
+        if selected.is_empty() {
+            return;
+        }
+        let paths: BTreeSet<_> = selected
+            .iter()
+            .filter_map(|&i| self.get(i))
+            .map(|e| &e.path)
+            .collect();
+        selected.clear();
+        selected.extend(
+            sorted
+                .range(0, sorted.len())
+                .enumerate()
+                .filter_map(|(i, e)| paths.contains(&e.path).then_some(i)),
+        );
     }
 
     pub(super) fn all(&self) -> &[Entry] {

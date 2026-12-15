@@ -68,7 +68,7 @@ impl PlayerView {
             media,
             action: spec.actions[0].id.clone(),
             cues: vec![],
-            options: Default::default(),
+            options: super::forms::preferences(&self.controller, spec),
             pcm: None,
             credential: None,
         };

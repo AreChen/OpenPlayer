@@ -381,7 +381,14 @@ impl PlayerView {
             .child(
                 div()
                     .id("media-options")
-                    .max_h(px(306.).min(viewport.height - bottom - px(56.)))
+                    .max_h(
+                        px(if self.ui.panel == Some(MediaPanel::Tracks) {
+                            580.
+                        } else {
+                            306.
+                        })
+                        .min(viewport.height - bottom - px(72.)),
+                    )
                     .overflow_y_scroll()
                     .child(body),
             )

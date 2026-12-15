@@ -20,6 +20,17 @@ use crate::player::{
     video::{VideoEffect, compute_adapters},
 };
 
+struct FocusTarget;
+impl gpui::Render for FocusTarget {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+
 fn tick_ms() -> f64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.
@@ -55,6 +66,15 @@ fn probe_xemfg_cadence() -> Result<()> {
         .transpose()?
         .unwrap_or(1280);
     ensure!((320..=3840).contains(&w), "invalid probe width");
+    let meter = variant == "audio-meter";
+    if meter {
+        ensure!(
+            video
+                .file_name()
+                .is_some_and(|s| s == "quiet-continuous-test.mkv"),
+            "Use a quiet synthetic meter fixture"
+        );
+    }
     let platform = gpui_platform::current_platform(false);
     let app = Application::with_platform(platform.clone()).with_assets(theme::Assets);
     let outcome = Rc::new(RefCell::new(None));
@@ -83,8 +103,12 @@ fn probe_xemfg_cadence() -> Result<()> {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     display_id: Some(display.id()),
-                    focus: false,
-                    inactive_frame_interval: None,
+                    focus: variant == "audio-focus" || meter,
+                    inactive_frame_interval: if variant == "background-default" {
+                        WindowOptions::default().inactive_frame_interval
+                    } else {
+                        None
+                    },
                     titlebar: Some(TitlebarOptions {
                         title: Some("OpenPlayer presentation test".into()),
                         appears_transparent: true,
@@ -102,7 +126,7 @@ fn probe_xemfg_cadence() -> Result<()> {
                             window,
                             cx,
                         );
-                        if !view.ui.muted {
+                        if !view.ui.muted && !meter {
                             view.send("toggleMute", Value::Null, cx);
                         }
                         view
@@ -242,6 +266,107 @@ async fn exercise(
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
+    if matches!(variant, "audio-focus" | "audio-inactive" | "audio-meter") {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SW_MINIMIZE, SW_SHOWNOACTIVATE, ShowWindowAsync,
+        };
+        let mpv = window
+            .update(cx, |v, _, _| v.controller.plugin_media().map(|(m, _)| m))?
+            .context("media")?;
+        let hwnd = windows::Win32::Foundation::HWND(sample(window, cx)?.hwnd as *mut _);
+        eprintln!(
+            "CADENCE ao={:?} buffer={:?}",
+            mpv.get_property::<String>("current-ao"),
+            mpv.get_property::<f64>("audio-buffer")
+        );
+        for (phase, mode) in [
+            ("initial", None),
+            ("defocused", None),
+            ("minimized", Some(SW_MINIMIZE)),
+            ("restored", Some(SW_SHOWNOACTIVATE)),
+        ] {
+            let other = if phase == "defocused" && variant != "audio-inactive" {
+                Some(
+                    cx.update(|app| {
+                        app.open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                                    origin: point(px(10.), px(10.)),
+                                    size: size(px(220.), px(90.)),
+                                })),
+                                ..Default::default()
+                            },
+                            |_, cx| cx.new(|_| FocusTarget),
+                        )
+                    })
+                    .await?,
+                )
+            } else {
+                None
+            };
+            if let Some(mode) = mode {
+                let _ = unsafe { ShowWindowAsync(hwnd, mode) };
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let active = window.update(cx, |_, w, _| {
+                (w.is_window_active(), w.visibility().is_visible())
+            })?;
+            let start = Instant::now();
+            let mut last = start;
+            let first = mpv.get_property::<f64>("audio-pts")?;
+            let mut audio = first;
+            let mut max_gap = Duration::ZERO;
+            let mut drift = 0f64;
+            for _ in 0..80 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let pts = mpv.get_property::<f64>("audio-pts")?;
+                if pts > audio {
+                    max_gap = max_gap.max(last.elapsed());
+                    last = Instant::now();
+                }
+                drift = drift.max((pts - first - start.elapsed().as_secs_f64()).abs());
+                audio = pts;
+            }
+            eprintln!(
+                "CADENCE {phase} active/visible={active:?} wall={:.2} audio={:.2} max_gap={:?} drift={drift:.3} A/V={:?}",
+                start.elapsed().as_secs_f64(),
+                audio - first,
+                max_gap.max(last.elapsed()),
+                mpv.get_property::<f64>("avsync")
+            );
+            if let Some(other) = other {
+                other.update(cx, |_, w, _| w.remove_window())?;
+            }
+        }
+        eprintln!("CADENCE end audio-focus");
+        return Ok(());
+    }
+    if matches!(variant, "background" | "background-default") {
+        let before = sample(window, cx)?;
+        for _ in 0..12 {
+            ensure!(
+                !window.update(cx, |_, w, _| w.is_window_active())?,
+                "Window received focus"
+            );
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+        }
+        let after = sample(window, cx)?;
+        ensure!(
+            after.ready && after.position > before.position,
+            "Background playback stopped"
+        );
+        eprintln!(
+            "CADENCE end {variant} inactive=true elapsed={:.2}",
+            after.position - before.position
+        );
+        return Ok(());
+    }
     if variant == "high-depth" {
         let supported = window.update(cx, |v, _, _| {
             let (mpv, _) = v.controller.plugin_local_video()?;
@@ -485,7 +610,54 @@ async fn exercise(
         }
         let first = sample(window, cx)?;
         eprintln!("CADENCE begin {name} {:.3} {first:?}", tick_ms());
-        cx.background_executor().timer(Duration::from_secs(6)).await;
+        if std::env::var_os("OPENPLAYER_TEST_SUBTITLE_LAYER").is_some() && (nr > 0 || fg.is_some())
+        {
+            let mut visible = false;
+            let mut cleared = false;
+            for _ in 0..24 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let (source, ink, cue) = window.update(cx, |v, _, _| -> Result<_> {
+                    let (source, ink) = v.renderer.as_ref().unwrap().subtitle_pixels()?;
+                    let (mpv, _) = v.controller.plugin_media().unwrap();
+                    ensure!(
+                        !mpv.get_property::<bool>("sub-visibility")?,
+                        "Native subtitle in input"
+                    );
+                    let cue = !mpv
+                        .get_property::<String>("sub-text")
+                        .unwrap_or_default()
+                        .is_empty();
+                    Ok((source, ink, cue))
+                })??;
+                ensure!(
+                    source == 0,
+                    "{name} bright subtitle pixels in enhancement input: {source}"
+                );
+                if !visible && cue && ink > 0 {
+                    command(window, cx, "togglePlayback", Value::Null)?;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    window.update(cx, |v, _, _| -> Result<()> {
+                        let (source, ink) = v.renderer.as_ref().unwrap().subtitle_pixels()?;
+                        ensure!(
+                            !v.ui.playing && source == 0 && ink > 0,
+                            "Caption lost on pause"
+                        );
+                        Ok(())
+                    })??;
+                    command(window, cx, "togglePlayback", Value::Null)?;
+                    visible = true;
+                }
+                cleared |= visible && !cue && ink == 0;
+            }
+            eprintln!("CADENCE {name} clean_source=true subtitle={visible} clear={cleared}");
+            ensure!(visible && cleared, "{name} subtitle transitions failed");
+        } else {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+        }
         let last = sample(window, cx)?;
         eprintln!("CADENCE end {name} {:.3} {last:?}", tick_ms());
         ensure!(
@@ -510,6 +682,22 @@ async fn exercise(
                 b.3 - a.3
             );
         }
+    }
+    if std::env::var_os("OPENPLAYER_TEST_SUBTITLE_LAYER").is_some() {
+        command(window, cx, "setFrameGeneration", Value::Null)?;
+        command(window, cx, "setNeuralRendering", json!(false))?;
+        cx.background_executor()
+            .timer(Duration::from_millis(350))
+            .await;
+        window.update(cx, |v, _, _| -> Result<()> {
+            let (mpv, _) = v.controller.plugin_media().unwrap();
+            ensure!(
+                v.subtitle_output().is_none() && mpv.get_property::<bool>("sub-visibility")?,
+                "Native subtitles not restored"
+            );
+            Ok(())
+        })??;
+        eprintln!("CADENCE restored native subtitles");
     }
     Ok(())
 }

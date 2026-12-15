@@ -134,6 +134,16 @@ enum Navigation {
     Address,
 }
 
+pub(super) fn browser_shortcut(event: &KeyDownEvent) -> bool {
+    let modifiers = event.keystroke.modifiers;
+    let key = event.keystroke.key.as_str();
+    // On Windows GPUI folds Shift + period into ">" on US keyboards.
+    modifiers.control
+        && !modifiers.alt
+        && !modifiers.platform
+        && (matches!(key, "f" | "l" | ">") || (modifiers.shift && key == "."))
+}
+
 impl PlayerView {
     pub(super) fn show_quick_open(&mut self, mode: QuickOpenMode, cx: &mut Context<Self>) {
         if self.quick_open.is_some() || self.picker_open {
@@ -209,21 +219,12 @@ impl PlayerView {
             cx.notify();
             return;
         }
-        if modifiers.control && key == "l" {
-            self.focus_quick_address(window, cx);
-            return;
-        }
-        if modifiers.control && key == "f" {
-            self.focus_quick_search(window, cx);
-            return;
-        }
-        // On Windows GPUI folds Shift + period into ">" on US keyboards.
-        if modifiers.control
-            && !modifiers.alt
-            && !modifiers.platform
-            && (key == ">" || (modifiers.shift && key == "."))
-        {
-            self.toggle_quick_hidden_folders(cx);
+        if browser_shortcut(event) {
+            match key {
+                "l" => self.focus_quick_address(window, cx),
+                "f" => self.focus_quick_search(window, cx),
+                _ => self.toggle_quick_hidden_folders(cx),
+            }
             return;
         }
         if self
@@ -608,12 +609,27 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn click_quick_entry(&mut self, index: usize, double_click: bool, cx: &mut Context<Self>) {
+    fn click_quick_entry(
+        &mut self,
+        index: usize,
+        search_path: Option<&Path>,
+        double_click: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
         let DirectoryEntries::Ready(entries) = picker.visible_entries() else {
             return;
+        };
+        // A final sort can land between painting the card and delivering its click.
+        let index = if let Some(path) = search_path {
+            let Some(i) = entries.range(0, entries.len()).position(|e| e.path == path) else {
+                return;
+            };
+            i
+        } else {
+            index
         };
         let Some(entry) = entries.get(index) else {
             return;
@@ -760,4 +776,156 @@ fn scan_directory(
 
 fn is_dot_named(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
+}
+
+#[cfg(all(test, windows))]
+pub(super) async fn probe_search(
+    window: gpui::WindowHandle<PlayerView>,
+    cx: &mut gpui::AsyncApp,
+) -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join("字幕演示"))?;
+    fs::create_dir(dir.path().join("Example"))?;
+    window.update(cx, |v, _, cx| {
+        v.show_quick_open(QuickOpenMode::Open, cx);
+        v.quick_open_directory(dir.path().to_owned(), cx);
+    })?;
+    let now = Instant::now();
+    let delay = |cx: &gpui::AsyncApp| cx.background_executor().timer(Duration::from_millis(100));
+    while window.update(cx, |v, _, _| {
+        v.quick_open.as_ref().unwrap().navigation.is_some()
+    })? {
+        anyhow::ensure!(now.elapsed() < Duration::from_secs(5), "Loading directory");
+        delay(cx).await;
+    }
+    let input = window.update(cx, |v, w, cx| {
+        v.focus_quick_search(w, cx);
+        v.quick_open
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .unwrap()
+            .input
+            .clone()
+    })?;
+    for (key, name) in [("zmys", "字幕演示"), ("example", "Example")] {
+        address::type_query(window, cx, input.clone(), key).await?;
+        let now = Instant::now();
+        while !window.update(cx, |v,_,_| {
+            let entries=v.quick_open.as_ref().unwrap().visible_entries();
+            matches!(entries,DirectoryEntries::Ready(items) if items.len()==1 && items.get(0).is_some_and(|e| e.path.ends_with(name)))
+        })? {
+            anyhow::ensure!(now.elapsed()<Duration::from_secs(4),"No match for {key}");
+            delay(cx).await;
+        }
+    }
+    let field = window.update(cx, |v, w, cx| {
+        v.focus_quick_address(w, cx);
+        v.quick_open.as_ref().unwrap().address.clone().unwrap()
+    })?;
+    address::type_query(window, cx, field, "folder").await?;
+    window.update(cx, |v, _, cx| v.close_quick_open(cx))?;
+    eprintln!("CADENCE keyboard browser=zmys,example address=folder");
+    if let Some(path) = std::env::var_os("OPENPLAYER_SEARCH_BENCH") {
+        probe_streaming_search(window, cx, PathBuf::from(path)).await?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+async fn probe_streaming_search(
+    window: gpui::WindowHandle<PlayerView>,
+    cx: &mut gpui::AsyncApp,
+    path: PathBuf,
+) -> anyhow::Result<()> {
+    use gpui::EntityInputHandler;
+    use std::time::{Duration, Instant};
+    window.update(cx, |v, _, cx| {
+        v.show_quick_open(QuickOpenMode::Open, cx);
+        let picker = v.quick_open.as_mut().unwrap();
+        picker.filter.only_media = true;
+        picker.sort = Sort {
+            by: crate::player::browser_options::SortBy::Size,
+            descending: true,
+        };
+        v.quick_open_directory(path, cx);
+    })?;
+    let now = Instant::now();
+    while window.update(cx, |v, _, _| {
+        v.quick_open.as_ref().unwrap().navigation.is_some()
+    })? {
+        anyhow::ensure!(
+            now.elapsed() < Duration::from_secs(10),
+            "Directory not ready"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(25))
+            .await;
+    }
+    let start = Instant::now();
+    window.update(cx, |v, w, cx| {
+        v.focus_quick_search(w, cx);
+        let field = &v
+            .quick_open
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .unwrap()
+            .input;
+        field.update(cx, |i, cx| i.replace_text_in_range(None, "cpp", w, cx));
+    })?;
+    let mut first = None;
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(5))
+            .await;
+        let done = window.update(cx, |v, _, cx| -> anyhow::Result<bool> {
+            let picker = v.quick_open.as_ref().unwrap();
+            let DirectoryEntries::Ready(entries) = picker.visible_entries() else {
+                return Ok(false);
+            };
+            let progress = picker.search.as_ref().unwrap().progress();
+            let count = entries.len();
+            if let Some(path) = &first {
+                if progress.is_none() {
+                    anyhow::ensure!(
+                        picker
+                            .selected
+                            .iter()
+                            .any(|&i| entries.get(i).is_some_and(|e| &e.path == path)),
+                        "Selection changed"
+                    );
+                    eprintln!(
+                        "CADENCE search complete={:?} count={count} selection=true",
+                        start.elapsed()
+                    );
+                    return Ok(true);
+                }
+            } else if let Some(entry) = entries.get(0)
+                && picker.scroll.0.borrow().base_handle.bounds().size.height > gpui::px(0.)
+            {
+                let path = entry.path.clone();
+                eprintln!(
+                    "CADENCE search grid={:?} count={count} ongoing={}",
+                    start.elapsed(),
+                    progress.is_some()
+                );
+                v.click_quick_entry(0, Some(&path), false, cx);
+                first = Some(path);
+            }
+            Ok(false)
+        })??;
+        if done {
+            break;
+        }
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(30),
+            "No selectable match"
+        );
+    }
+    window.update(cx, |v, _, cx| v.close_quick_open(cx))?;
+    Ok(())
 }

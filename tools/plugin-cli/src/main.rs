@@ -13,7 +13,7 @@ use std::{
 const HELP: &str = "openplayer-plugin new <id> <empty-directory>
 openplayer-plugin new-service <id> <empty-directory>
 openplayer-plugin build <project>
-openplayer-plugin check <file.opplugin.json>
+openplayer-plugin check <file.opplugin.json|file.opplugin>
 openplayer-plugin test <project>
 openplayer-plugin package <project> <new-output-directory>";
 

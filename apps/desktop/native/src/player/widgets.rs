@@ -13,6 +13,37 @@ use super::{
     theme::{Palette, icon},
 };
 
+pub(super) fn download_progress(
+    progress: &super::updates::DownloadProgress,
+    palette: Palette,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .h(px(5.))
+                .rounded_full()
+                .bg(palette.line)
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(palette.accent)
+                        .w(relative(progress.fraction())),
+                ),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(palette.text)
+                .child(progress.details()),
+        )
+}
+
 pub(super) fn item_id(category: &str, id: &str) -> SharedString {
     format!("{category}:{id}").into()
 }

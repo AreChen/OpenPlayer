@@ -921,26 +921,7 @@ impl PlayerView {
                     _ => None,
                 },
                 |card, progress| {
-                    card.child(
-                        div()
-                            .w_full()
-                            .h(px(5.))
-                            .rounded_full()
-                            .bg(self.palette.line)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(self.palette.accent)
-                                    .w(gpui::relative(progress.fraction())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(self.palette.text)
-                            .child(progress.details()),
-                    )
+                    card.child(super::widgets::download_progress(progress, self.palette))
                 },
             )
             .child(

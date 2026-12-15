@@ -31,6 +31,8 @@ The native host executes guest code with Wasmi. It limits memory and execution f
 
 ## SDK 2.3
 
+For local distribution, create a ZIP with the `.opplugin` extension. Put `plugin.opplugin.json` and the declared module (`plugin.wasm`, `plugin.dll` or `plugin.exe`) at its root. A manifest-only package needs just the JSON. Drop one archive into the player to review and install. The host reads up to 18 MiB of archive data, applies the existing per-module limits and does not extract arbitrary paths. Upgrades must match the existing repository and have a newer stable version. Check the source before enabling. Local packages do not authenticate the author. Windows native and service modules require Windows x64. Wasm remains portable.
+
 [AI Subtitles](services.md) is an optional Windows x64 plugin. The player installer contains no translation worker, speech engine or model.
 
 The [Service runtime](services.md) adds a Windows x64 process with bounded JSON messages. Use the plugin center for discovery, installation, updates and rollback. API 2 Wasm views and native video providers keep their existing contracts.
@@ -89,7 +91,7 @@ Use `panel` for a centered form or `sidebar` for a list. GPUI renders labels, te
 | `network` | Request `FetchText` from an existing HTTP(S) input on click. Direct responses only, UTF-8 up to 512 KiB. |
 | `openStream` | Request `PlayStream` with an HTTP(S) URL on click. |
 | `export` and `playbackRead` | Request `Export` with start and end milliseconds and a recording format. The player validates the current local video and selects the output path. |
-| `storage` | Save up to 16 KiB on click. Preferences belong to the approved package. A private session keeps earlier data readable and skips writes. |
+| `storage` | Save up to 16 KiB on click. Preferences belong to the approved package. Explicit settings persist during private playback. Never store playback history or media paths in settings. |
 
 The host checks commands after each call. Only clicks can submit a command or save data. A job returns a completion, failure or cancellation event. The panel shows progress and the cancel button. Closing the view, disabling the plugin or rescanning the registry drops subscriptions and cancels outstanding work. A new Wasm instance handles each event, with no imports, up to 24 MiB memory, 100 million fuel units and 2 MiB per JSON message. Keep state under 512 KiB and the Wasm file within 1 MiB. The original selector keeps its smaller budget. A manifest without views keeps its SDK 2.0 behavior.
 
@@ -192,6 +194,39 @@ Original mode remuxes the current media's encoded streams. Seekable sources save
 
 H.264 and HEVC encode the recorded clip in the background after stop. Automatic mode tries hardware before software. Hardware mode uses a supported platform encoder, such as NVENC on Windows. The available encoders depend on libmpv, the graphics driver and any installed FFmpeg. OpenPlayer reports the encoder used and retains the original clip if encoding fails. [NVIDIA hardware encoding](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/ffmpeg-with-nvidia-gpu/index.html)
 
+## Declarative settings
+
+This API 2 extension requires a host that understands the optional `settings` array. Upgrade the host first. Older packages can omit the array. A package can declare up to 32 ordered fields. Each has a unique ID, localized label, string default and typed widget. A field can use `when` to depend on an earlier toggle with the same binding.
+
+```json
+{
+  "settings": [
+    {
+      "id": "custom",
+      "label": { "en": "Customize", "zhCn": "自定义" },
+      "default": "false",
+      "widget": { "kind": "toggle" }
+    },
+    {
+      "id": "gain",
+      "label": { "en": "Gain", "zhCn": "增益" },
+      "when": "custom",
+      "default": "0",
+      "widget": { "kind": "decimal", "min": -12, "max": 12, "step": 0.1, "unit": "dB" }
+    }
+  ]
+}
+```
+
+| Binding | Permission and behavior |
+| --- | --- |
+| `preference` (default) | Requires `storage` and a service or native view. The plugin detail panel edits values. Read them as `settings.gain` in service options or Wasm view fields. Values are scoped to the plugin ID and checked against the current schema. |
+| `subtitleStyle` | Requires `subtitleStyle`. Use a property name from the table below as the ID. The tracks panel reads the current shared style and revalidates each change. |
+| `suggestions` | Caption services provide localized choices for `source`, `target`, `mode` and `dual`. Speech mode requires `audioRead`. |
+| `presentation` | A service with `subtitleWrite` can expose one toggle for alternate cue text. See [service protocol](services.md). |
+
+Widgets include `toggle`, `decimal`, `font` (searchable native family grid with independent scrolling and typed names), `color` (optional array of up to eight hex `presets`), and `choices` (up to 32 `items` with a string `value` and localized `label`). A decimal step controls the buttons. Manual input accepts values within the declared limits. The host resolves bindings and permissions again when committing a change. Store secrets only through a dedicated credential flow. Preferences are ordinary, unencrypted settings.
+
 ## Subtitle style commands
 
 All style commands require the `subtitleStyle` permission. Use `setSubtitleStyle` with a typed `setting` containing `property` and `value`, for example `{"type":"setSubtitleStyle","setting":{"property":"fontSize","value":42}}`.
@@ -202,13 +237,19 @@ All style commands require the `subtitleStyle` permission. Use `setSubtitleStyle
 | `fontSize` | Base font size from 12 to 96 |
 | `scale` | Size multiplier from 0.25 to 4 |
 | `letterSpacing` | Extra spacing between characters from −10 to 10 |
+| `lineSpacing` | Additional space between explicit lines, −80 to 80. Negative values tighten the lines while preserving their order |
+| `background` | Enable the shared text background (off by default) |
+| `backgroundColor` | Fill color as `#RRGGBB` |
+| `backgroundOpacity` | 0–100%, where 100 is opaque |
+| `backgroundPadding` | Inset around the text, 0–64 |
+| `backgroundRadius` | Corner radius, 0–80, limited by the box dimensions |
 | `position` | Vertical position from 0 to 100% |
 | `textColor` | Hex color as `#RRGGBB` |
 | `outline` | Outline thickness from 0 to 12 |
 | `shadow` | Shadow offset from 0 to 12 |
 | `assOverride` | Boolean that applies the player's typography preferences to ASS subtitles. The default preserves authored styles. |
 
-`resetSubtitleStyle` restores the defaults. Existing `setSubtitleScale` commands accept a numeric `scale` from 0.25 to 4. Bitmap subtitles retain their encoded appearance.
+`resetSubtitleStyle` restores the defaults. Existing `setSubtitleScale` commands accept a numeric `scale` from 0.25 to 4. Bitmap subtitles retain their encoded appearance. The host measures the shared text block with libass when drawing a background. Explicit line breaks include the boundary between the source and translated text. The AI caption panel can replace Unicode punctuation with spaces at display and export time. It keeps the original cues for translation and does not alter music symbols.
 
 ## Compute GPU controls
 

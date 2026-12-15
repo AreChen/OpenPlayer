@@ -32,7 +32,7 @@ pub struct Worker {
     job: Job,
     directory: Option<tempfile::TempDir>,
     input: SyncSender<Request>,
-    output: Receiver<Result<Reply>>,
+    output: Receiver<Result<Frame>>,
     pending: Option<(u64, Instant)>,
     permissions: Vec<Permission>,
 }
@@ -100,15 +100,31 @@ impl PluginRegistry {
         let mut writer = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         let (input, rx) = mpsc::sync_channel::<Request>(1);
-        let (tx, output) = mpsc::sync_channel(1);
+        let (tx, output) = mpsc::sync_channel(8);
         std::thread::spawn(move || {
             while let Ok(req) = rx.recv() {
                 let result = (|| {
                     send(&mut writer, &req, MAX_REQUEST)?;
-                    let reply: Reply =
-                        receive(&mut reader, MAX_RESPONSE)?.context("Service exited")?;
-                    ensure!(reply.id == req.id, "Unexpected service response ID");
-                    Ok(reply)
+                    let streaming = req.options.get(STREAM_CUES).is_some_and(|v| v == "1");
+                    for n in 0..=MAX_PROGRESS {
+                        let frame: Frame =
+                            receive(&mut reader, MAX_RESPONSE)?.context("Service exited")?;
+                        match &frame {
+                            Frame::Complete(reply) => {
+                                ensure!(reply.id == req.id, "Unexpected service response ID");
+                                return Ok(frame);
+                            }
+                            Frame::Progress { id, .. } => {
+                                ensure!(
+                                    streaming && *id == req.id && n < MAX_PROGRESS,
+                                    "Unexpected progress frame"
+                                );
+                                tx.send(Ok(frame))
+                                    .map_err(|_| anyhow::anyhow!("Service stopped"))?;
+                            }
+                        }
+                    }
+                    bail!("Too many service frames")
                 })();
                 let stop = result.is_err();
                 if tx.send(result).is_err() || stop {
@@ -144,10 +160,38 @@ impl Worker {
         Ok(())
     }
     pub fn poll(&mut self) -> Result<Option<Reply>> {
+        let mut batch: Option<Reply> = None;
+        for _ in 0..16 {
+            let Some(mut reply) = self.poll_next()? else {
+                break;
+            };
+            if let Some(current) = &mut batch {
+                current.cues.append(&mut reply.cues);
+                current.message = reply.message;
+                current.error = reply.error;
+            } else {
+                batch = Some(reply);
+            }
+            if !self.busy() {
+                break;
+            }
+        }
+        Ok(batch)
+    }
+    fn poll_next(&mut self) -> Result<Option<Reply>> {
         match self.output.try_recv() {
             Ok(response) => {
-                self.pending = None;
-                let reply = response?;
+                let reply = match response? {
+                    Frame::Complete(reply) => {
+                        self.pending = None;
+                        reply
+                    }
+                    Frame::Progress { id, progress } => Reply {
+                        id,
+                        cues: vec![progress],
+                        ..Default::default()
+                    },
+                };
                 ensure!(
                     reply.cues.is_empty() || self.permissions.contains(&Permission::SubtitleWrite),
                     "missing subtitleWrite"
@@ -157,7 +201,10 @@ impl Worker {
                         && reply.cues.iter().all(|c| c.start_ms < c.end_ms
                             && c.end_ms - c.start_ms <= 120_000
                             && c.text.len() <= 8192
-                            && c.translation.len() <= 8192),
+                            && c.translation.len() <= 8192
+                            && c.presentation.as_ref().is_none_or(
+                                |v| v.text.len() <= 8192 && v.translation.len() <= 8192
+                            )),
                     "invalid cue"
                 );
                 Ok(Some(reply))

@@ -2,14 +2,14 @@ use std::{
     fs, io,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use gpui::{AppContext, Context, Entity, Subscription, Task, Window};
-use ignore::{DirEntry, WalkBuilder};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 #[cfg(windows)]
@@ -20,8 +20,8 @@ use super::{
     is_dot_named,
 };
 
-const SEARCH_DELAY: Duration = Duration::from_millis(180);
-const SEARCH_PROGRESS_INTERVAL: Duration = Duration::from_millis(140);
+const SEARCH_DELAY: Duration = Duration::from_millis(75);
+const SEARCH_PROGRESS_INTERVAL: Duration = Duration::from_millis(65);
 pub(super) const MAX_SEARCH_RESULTS: usize = 1000;
 
 pub(super) struct QuickSearch {
@@ -50,16 +50,48 @@ struct SearchProgress {
     cancelled: AtomicBool,
     checked: AtomicUsize,
     matches: AtomicUsize,
+    hits: Mutex<Vec<Entry>>,
+    first: tokio::sync::Notify,
+    #[cfg(test)]
+    first_at: std::sync::OnceLock<std::time::Instant>,
 }
 
 impl SearchProgress {
+    fn append(&self, entry: Entry) -> WalkState {
+        let mut hits = self.hits.lock().unwrap();
+        if hits.len() == MAX_SEARCH_RESULTS {
+            self.matches
+                .store(MAX_SEARCH_RESULTS + 1, Ordering::Release);
+            return WalkState::Quit;
+        }
+        hits.push(entry);
+        self.matches.store(hits.len(), Ordering::Release);
+        if hits.len() == 1 {
+            #[cfg(test)]
+            self.first_at.get_or_init(std::time::Instant::now);
+            self.first.notify_one();
+        }
+        WalkState::Continue
+    }
+
+    fn batch_since(&self, offset: usize) -> Vec<Entry> {
+        let hits = self.hits.lock().unwrap();
+        hits.get(offset..).unwrap_or_default().to_vec()
+    }
+
     fn counts(&self) -> (usize, usize) {
-        let matches = self.matches.load(Ordering::Acquire);
+        let matches = self.matches.load(Ordering::Acquire).min(MAX_SEARCH_RESULTS);
         (self.checked.load(Ordering::Relaxed), matches)
     }
 }
 
 impl QuickSearch {
+    fn owns(&self, request: &Arc<SearchProgress>) -> bool {
+        self.work
+            .as_ref()
+            .is_some_and(|work| Arc::ptr_eq(&work.progress, request))
+    }
+
     pub(super) fn progress(&self) -> Option<(usize, usize)> {
         self.work.as_ref().map(|work| work.progress.counts())
     }
@@ -153,16 +185,48 @@ impl PlayerView {
         let progress_task = cx.spawn(async move |view, cx| {
             let mut previous = (0, 0);
             loop {
-                timer.timer(SEARCH_PROGRESS_INTERVAL).await;
+                // Wake on the first match, then coalesce new cards and the
+                // scanned count into one UI update per interval.
+                futures_util::future::select(
+                    std::pin::pin!(monitor.first.notified()),
+                    timer.timer(SEARCH_PROGRESS_INTERVAL),
+                )
+                .await;
                 if monitor.cancelled.load(Ordering::Relaxed) {
                     break;
                 }
                 let current = monitor.counts();
-                if current != previous {
-                    previous = current;
-                    if view.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
+                if current == previous {
+                    continue;
+                }
+                previous = current;
+                if view
+                    .update(cx, |view, cx| {
+                        let Some(picker) = view.quick_open.as_mut() else {
+                            return;
+                        };
+                        let Some(search) = picker.search.as_mut() else {
+                            return;
+                        };
+                        if !search.owns(&monitor) {
+                            return;
+                        }
+                        let Some(DirectoryEntries::Ready(listing)) = &mut search.results else {
+                            let batch = monitor.batch_since(0);
+                            if !batch.is_empty() {
+                                let mut listing = Listing::new(vec![], picker.sort, picker.filter);
+                                listing.append_hits(batch);
+                                search.results = Some(DirectoryEntries::Ready(listing));
+                            }
+                            cx.notify();
+                            return;
+                        };
+                        listing.append_hits(monitor.batch_since(listing.len()));
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
                 }
             }
         });
@@ -182,25 +246,27 @@ impl PlayerView {
                 let Some(search) = picker.search.as_mut() else {
                     return;
                 };
-                if search
-                    .work
-                    .as_ref()
-                    .is_none_or(|work| !Arc::ptr_eq(&work.progress, &request))
-                {
+                if !search.owns(&request) {
                     return;
                 }
                 if let Some(task) = search.work.take().and_then(|mut work| work.task.take()) {
                     task.detach();
                 }
+                let streamed = matches!(search.results, Some(DirectoryEntries::Ready(_)));
                 search.results = Some(match results {
-                    Ok((entries, truncated)) => {
+                    Ok((mut entries, truncated)) => {
                         search.truncated = truncated;
+                        entries.apply(picker.sort, picker.filter);
+                        if let Some(DirectoryEntries::Ready(partial)) = &search.results {
+                            partial.remap_selection(&entries, &mut picker.selected);
+                        }
                         DirectoryEntries::Ready(entries)
                     }
                     Err(_) => DirectoryEntries::Unreadable,
                 });
-                picker.apply_listing_options();
-                picker.restart_listing_motion();
+                if !streamed {
+                    picker.restart_listing_motion();
+                }
                 cx.notify();
             });
         });
@@ -227,49 +293,49 @@ fn scan(
         return Ok((Listing::new(Vec::new(), sort, filter), false));
     }
     fs::read_dir(root)?;
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    let mut walker = WalkBuilder::new(root)
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    WalkBuilder::new(root)
         .standard_filters(false)
         .follow_links(false)
+        .threads(threads)
         .filter_entry(move |entry| searchable_entry(entry, filter.show_dot_folders))
-        .build();
-    while !progress.cancelled.load(Ordering::Relaxed) {
-        let Some(result) = walker.next() else { break };
-        let Ok(candidate) = result else { continue };
-        // Keep the root event in the walker so its ignore stack stays balanced.
-        if candidate.depth() == 0 {
-            continue;
-        }
-        progress.checked.fetch_add(1, Ordering::Relaxed);
-        let Some(kind) = candidate.file_type() else {
-            continue;
-        };
-        let kind = if kind.is_dir() {
-            EntryKind::Folder
-        } else if kind.is_file() {
-            file_kind(candidate.path())
-        } else {
-            continue;
-        };
-        if !filter.includes(kind) {
-            continue;
-        }
-        let name = candidate.file_name().to_string_lossy();
-        if !query.matches(&name) {
-            continue;
-        }
-        if entries.len() == MAX_SEARCH_RESULTS {
-            truncated = true;
-            break;
-        }
-        let metadata = candidate.metadata().ok();
-        entries.push(Entry::new(candidate.into_path(), kind, metadata));
-        progress.matches.fetch_add(1, Ordering::Release);
-    }
+        .build_parallel()
+        .run(|| {
+            Box::new(|result| {
+                if progress.cancelled.load(Ordering::Relaxed) {
+                    return WalkState::Quit;
+                }
+                let Ok(candidate) = result else {
+                    return WalkState::Continue;
+                };
+                if candidate.depth() == 0 {
+                    return WalkState::Continue;
+                }
+                progress.checked.fetch_add(1, Ordering::Relaxed);
+                let Some(kind) = candidate.file_type() else {
+                    return WalkState::Continue;
+                };
+                let kind = if kind.is_dir() {
+                    EntryKind::Folder
+                } else if kind.is_file() {
+                    file_kind(candidate.path())
+                } else {
+                    return WalkState::Continue;
+                };
+                if !filter.includes(kind)
+                    || !query.matches(&candidate.file_name().to_string_lossy())
+                {
+                    return WalkState::Continue;
+                }
+                let metadata = candidate.metadata().ok();
+                progress.append(Entry::new(candidate.into_path(), kind, metadata))
+            })
+        });
+    let mut entries = std::mem::take(&mut *progress.hits.lock().unwrap());
     if progress.cancelled.load(Ordering::Relaxed) {
         return Ok((Listing::new(Vec::new(), sort, filter), false));
     }
+    let truncated = progress.matches.load(Ordering::Acquire) > MAX_SEARCH_RESULTS;
     entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     Ok((Listing::new(entries, sort, filter), truncated))
 }
@@ -307,6 +373,87 @@ mod tests {
         browser_options::{BrowserOptions, Category},
         player_view::quick_open::QuickOpenMode,
     };
+
+    #[test]
+    #[ignore = "Set OPENPLAYER_SEARCH_BENCH to a directory for a read-only benchmark"]
+    fn bench_directory() {
+        use std::{
+            hash::{DefaultHasher, Hash, Hasher},
+            time::Instant,
+        };
+        let dir = PathBuf::from(std::env::var_os("OPENPLAYER_SEARCH_BENCH").unwrap());
+        for _ in 0..3 {
+            let now = Instant::now();
+            let filter = Filter::new(
+                QuickOpenMode::Open,
+                BrowserOptions {
+                    only_media: true,
+                    ..Default::default()
+                },
+            );
+            let sort = Sort {
+                by: crate::player::browser_options::SortBy::Size,
+                descending: true,
+            };
+            let progress = SearchProgress::default();
+            let (results, _) = scan(&dir, sort, filter, &search_tokens("cpp"), &progress).unwrap();
+            let total = now.elapsed();
+            let mut hash = DefaultHasher::new();
+            for e in results.all() {
+                e.path.hash(&mut hash);
+            }
+            eprintln!(
+                "first={:?} total={total:?} counts={:?} hash={:x}",
+                progress.first_at.get().map(|t| t.duration_since(now)),
+                progress.counts(),
+                hash.finish()
+            );
+        }
+    }
+
+    #[test]
+    fn batches_keep_selection_when_the_final_sort_moves_a_file() {
+        let progress = SearchProgress::default();
+        let filter = Filter::new(QuickOpenMode::Open, BrowserOptions::default());
+        let mut partial = Listing::new(vec![], Sort::default(), filter);
+        let hit = |s: &str| Entry::new(s.into(), EntryKind::Video, None);
+        progress.append(hit("z/movie.mp4"));
+        partial.append_hits(progress.batch_since(0));
+        let mut selected = std::collections::BTreeSet::from([0]);
+        progress.append(hit("a/movie.mp4"));
+        partial.append_hits(progress.batch_since(partial.len()));
+        assert_eq!(partial.len(), 2);
+        assert_eq!(partial.get(0).unwrap().path, Path::new("z/movie.mp4"));
+        let sorted = Listing::new(
+            vec![hit("a/movie.mp4"), hit("z/movie.mp4")],
+            Sort::default(),
+            filter,
+        );
+        partial.remap_selection(&sorted, &mut selected);
+        assert_eq!(selected, std::collections::BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn parallel_results_never_exceed_the_limit() {
+        let progress = SearchProgress::default();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..MAX_SEARCH_RESULTS {
+                        if matches!(
+                            progress.append(Entry::new("clip.mp4".into(), EntryKind::Video, None)),
+                            WalkState::Quit
+                        ) {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(progress.batch_since(0).len(), MAX_SEARCH_RESULTS);
+        assert_eq!(progress.counts().1, MAX_SEARCH_RESULTS);
+        assert!(progress.matches.load(Ordering::Acquire) > MAX_SEARCH_RESULTS);
+    }
 
     struct Fixture(PathBuf);
 

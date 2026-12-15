@@ -101,6 +101,30 @@ pub fn create_device(adapter_index: Option<u32>) -> Result<(ID3D11Device, ID3D11
 }
 
 impl RenderContext {
+    /// A transparent, OSD-only target. No file, audio device or video decoder
+    /// is opened. Only the host's escaped subtitle events are sent here.
+    pub fn subtitle_layer(device: &ID3D11Device) -> Result<(Self, Arc<Mpv>, Receiver<()>)> {
+        let mpv = Arc::new(Mpv::with_initializer(|init| {
+            for (key, value) in [
+                ("config", "no"),
+                ("vo", "libmpv"),
+                ("audio", "no"),
+                ("idle", "yes"),
+                ("osc", "no"),
+                ("load-scripts", "no"),
+                ("osd-level", "0"),
+                ("background", "color"),
+                ("background-color", "#00000000"),
+            ] {
+                init.set_option(key, value)?;
+            }
+            Ok(())
+        })?);
+        let (render, updates) = Self::new(mpv.clone(), device)?;
+        mpv.set_property("force-window", "immediate")?;
+        Ok((render, mpv, updates))
+    }
+
     pub fn new(mpv: Arc<Mpv>, device: &ID3D11Device) -> Result<(Self, Receiver<()>)> {
         let mut init = D3d11RenderParam {
             interface: device.as_raw(),

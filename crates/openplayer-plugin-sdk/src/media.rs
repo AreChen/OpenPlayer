@@ -89,6 +89,12 @@ pub enum SubtitleStyleSetting {
     TextColor { value: String },
     Outline { value: f64 },
     Shadow { value: f64 },
+    Background { value: bool },
+    BackgroundColor { value: String },
+    BackgroundOpacity { value: f64 },
+    BackgroundRadius { value: f64 },
+    BackgroundPadding { value: f64 },
+    LineSpacing { value: f64 },
     AssOverride { value: bool },
 }
 
@@ -104,7 +110,7 @@ impl SubtitleStyleSetting {
                 }
                 return Err("expected a non-empty subtitle font name up to 128 bytes".into());
             }
-            Self::TextColor { value } => {
+            Self::TextColor { value } | Self::BackgroundColor { value } => {
                 if value.strip_prefix('#').is_some_and(|hex| {
                     hex.len() == 6 && hex.bytes().all(|digit| digit.is_ascii_hexdigit())
                 }) {
@@ -112,7 +118,11 @@ impl SubtitleStyleSetting {
                 }
                 return Err("subtitle text color must use #RRGGBB".into());
             }
-            Self::AssOverride { .. } => return Ok(()),
+            Self::AssOverride { .. } | Self::Background { .. } => return Ok(()),
+            Self::BackgroundOpacity { value } => ("background opacity", *value, 0., 100.),
+            Self::BackgroundRadius { value } => ("background radius", *value, 0., 80.),
+            Self::BackgroundPadding { value } => ("background padding", *value, 0., 64.),
+            Self::LineSpacing { value } => ("line spacing", *value, -80., 80.),
             Self::FontSize { value } => ("font size", *value, 12., 96.),
             Self::Scale { value } => ("scale", *value, 0.25, 4.),
             Self::LetterSpacing { value } => ("letter spacing", *value, -10., 10.),

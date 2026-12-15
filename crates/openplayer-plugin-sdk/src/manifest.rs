@@ -23,7 +23,7 @@ impl LocalizedText {
         if is_chinese { &self.zh_cn } else { &self.en }
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.valid_with_limit(256)
     }
 
@@ -340,6 +340,8 @@ pub struct PluginManifest {
     pub runtime: Option<Runtime>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_settings: Vec<crate::VideoSetting>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<crate::Setting>,
     /// A monochrome stroke path in a 24 by 24 grid. No markup or external assets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_path: Option<String>,
@@ -404,6 +406,7 @@ impl PluginManifest {
                 "expected a GitHub owner, repository and .opplugin.json release asset".into(),
             );
         }
+        crate::settings::validate(self)?;
         let service = self.runtime == Some(Runtime::Service);
         if service != self.permissions.contains(&Permission::Service)
             || self

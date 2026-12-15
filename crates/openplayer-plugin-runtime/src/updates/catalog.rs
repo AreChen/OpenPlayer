@@ -1,5 +1,67 @@
 //! User-initiated discovery. A catalog is a snapshot of verified stable GitHub release manifests.
 use super::*;
+use flate2 as _;
+use std::io::Read;
+
+/// Validated API 2 package, held in memory between preview and approval.
+/// Archive paths are never passed to the filesystem.
+pub struct LocalPackage {
+    manifest: PluginManifest,
+    module: Option<Vec<u8>>,
+}
+impl LocalPackage {
+    pub fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+    pub fn read(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        ensure!(
+            file.metadata()?.len() <= 18 * 1024 * 1024,
+            "Package too large"
+        );
+        let mut zip = zip::ZipArchive::new(file)?;
+        ensure!(
+            matches!(zip.len(), 1 | 2),
+            "Expected one manifest and at most one module"
+        );
+        let mut read = |name: &str, limit: usize| -> Result<Vec<u8>> {
+            let item = zip.by_name(name)?;
+            ensure!(
+                item.is_file() && item.size() <= limit as u64,
+                "Invalid entry size"
+            );
+            let mut buf = Vec::new();
+            item.take(limit as u64 + 1).read_to_end(&mut buf)?;
+            ensure!(buf.len() <= limit, "Oversized module");
+            Ok(buf)
+        };
+        let m = PluginManifest::from_json(&read("plugin.opplugin.json", MAX_MANIFEST)?)
+            .map_err(anyhow::Error::msg)?;
+        crate::views::check_host(&m).map_err(anyhow::Error::msg)?;
+        let module = if let Some(runtime) = m.runtime {
+            ensure!(
+                cfg!(all(windows, target_arch = "x86_64")) || runtime == Runtime::Wasm,
+                "This runtime requires Windows x64"
+            );
+            let data = read(
+                &format!("plugin.{}", runtime.extension()),
+                crate::module_limit(m.runtime),
+            )?;
+            crate::check_module(&m, &data).map_err(anyhow::Error::msg)?;
+            Some(data)
+        } else {
+            None
+        };
+        ensure!(
+            zip.len() == 1 + usize::from(module.is_some()),
+            "Unexpected package content"
+        );
+        Ok(Self {
+            manifest: m,
+            module,
+        })
+    }
+}
 use openplayer_plugin_sdk::Runtime;
 use std::collections::BTreeSet;
 
@@ -231,7 +293,29 @@ impl PluginRegistry {
     pub fn install(&self, directory: &Path, item: &Listing) -> Result<()> {
         let m = &item.manifest;
         m.validate().map_err(anyhow::Error::msg)?;
-        let module = item.download()?;
+        self.install_files(directory, m, item.download()?)
+    }
+    pub fn install_local(&self, directory: &Path, package: LocalPackage) -> Result<()> {
+        let LocalPackage { manifest, module } = package;
+        if let Some(old) = self.packages.get(&manifest.id) {
+            verify_manifest(&old.manifest, &manifest)?;
+            let update = PluginUpdate {
+                version: manifest.version.clone(),
+                previous_approval: old.approval_key.clone(),
+                tag: format!("v{}", manifest.version),
+                manifest,
+                guest: None,
+            };
+            return store(directory, &update, module, self.bundled);
+        }
+        self.install_files(directory, &manifest, module)
+    }
+    fn install_files(
+        &self,
+        directory: &Path,
+        m: &PluginManifest,
+        module: Option<Vec<u8>>,
+    ) -> Result<()> {
         if let Some(bytes) = &module {
             crate::check_module(m, bytes).map_err(anyhow::Error::msg)?;
         }
@@ -332,6 +416,36 @@ impl PluginRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_package_requires_exact_entries_and_newer_version() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("test.opplugin");
+        let bytes = include_bytes!("../../tests/fixtures/api2/capture-tools.opplugin.json");
+        let mut m = PluginManifest::from_json(bytes).map_err(anyhow::Error::msg)?;
+        let pack = |m: &PluginManifest, extra: bool| -> Result<LocalPackage> {
+            let mut zip = zip::ZipWriter::new(File::create(&file)?);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("plugin.opplugin.json", opts)?;
+            zip.write_all(m.to_json().map_err(anyhow::Error::msg)?.as_bytes())?;
+            if extra {
+                zip.start_file("../unexpected", opts)?;
+            }
+            drop(zip.finish()?);
+            LocalPackage::read(&file)
+        };
+        let path = root.path().join("plugins");
+        fs::create_dir(&path)?;
+        assert!(pack(&m, true).is_err());
+        PluginRegistry::load(&path, &[]).install_local(&path, pack(&m, false)?)?;
+        let current = PluginRegistry::load(&path, &[]);
+        assert!(current.install_local(&path, pack(&m, false)?).is_err());
+        m.version = "2.9.0".into();
+        current.install_local(&path, pack(&m, false)?)?;
+        let next = PluginRegistry::load(&path, &[]);
+        assert_eq!(next.plugin(&m.id).unwrap().version, "2.9.0");
+        assert_ne!(next.approval_key(&m.id), current.approval_key(&m.id));
+        Ok(())
+    }
     #[test]
     fn catalog_upgrades_are_bound_to_source_version_and_previous_approval() -> Result<()> {
         let bytes = include_bytes!("../../tests/fixtures/api2/capture-tools.opplugin.json");

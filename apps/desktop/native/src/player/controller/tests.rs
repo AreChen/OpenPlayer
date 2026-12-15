@@ -467,21 +467,29 @@ fn leaving_incognito_does_not_record_the_current_playback() -> Result<()> {
 }
 
 #[test]
-fn guest_preferences_are_isolated_and_private_sessions_never_backfill() -> Result<()> {
+fn private_playback_keeps_explicit_app_and_plugin_preferences() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut controller = test_controller(profile.path())?;
     controller.save_plugin_preference("one@digest", "saved".into());
     assert!(controller.plugin_preference("one@other").is_none());
     assert!(controller.plugin_preference("two@digest").is_none());
     controller.action("incognito", json!(true))?;
-    controller.save_plugin_preference("one@digest", "private".into());
-    controller.action("incognito", json!(false))?;
-    controller.preferences.flush()?;
+    controller.action("quietKeyboard", json!(true))?;
+    controller.save_plugin_preference("one@digest", "chosen".into());
+    controller.set_subtitle_style(SubtitleStyleSetting::LineSpacing { value: -3.4 })?;
+    controller.save_plugin_preference("settings:demo", r#"{"family":"Microsoft YaHei"}"#.into());
     drop(controller);
     let controller = test_controller(profile.path())?;
     assert_eq!(
         controller.plugin_preference("one@digest").as_deref(),
-        Some("saved")
+        Some("chosen")
     );
+    assert!(controller.ui.incognito && controller.ui.quiet_keyboard);
+    assert_eq!(controller.subtitle_style.line_spacing, -3.4);
+    assert_eq!(
+        controller.plugin_preference("settings:demo").as_deref(),
+        Some(r#"{"family":"Microsoft YaHei"}"#)
+    );
+    assert!(controller.plugin_preference("two@digest").is_none());
     Ok(())
 }

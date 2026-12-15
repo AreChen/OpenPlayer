@@ -2,6 +2,10 @@
 
 The Windows executable and NSIS installer use one native GPUI Fast window. libmpv renders video through D3D11 and DirectComposition without a WebView dependency. GPUI Motion respects the Windows animations setting. The current video composition path targets 8-bit SDR.
 
+With NR or frame generation active, the host hides native text subtitles before libmpv renders the enhancement input. It sends timed text and live translations to a transparent DirectComposition surface above the enhanced video and below GPUI controls. Its OSD-only libmpv context opens no media and decodes no video. The layer is removed when no longer needed. Normal playback uses the existing subtitle path.
+
+During enhancement, ASS/SSA uses plain cue text and the player's subtitle styling. Select normal playback for authored effects. Unsupported visible bitmap tracks fall back to ordinary playback. Captions burned into the source pixels cannot be separated.
+
 Playback uses the active Windows audio output when available. If Windows has no usable output device, libmpv keeps playback and its timeline running silently.
 
 ## Run and package
@@ -32,7 +36,7 @@ Open **Settings → Playback → Default Player** to check how many supported fi
 
 ## Search
 
-Use the search field at the top of Settings to jump to a setting, shortcut or plugin page. Discover has a separate filter for plugin names, authors, tags and repositories. All three searches, including the file browser, accept multiple words in any order, Chinese characters, pinyin or initials. Matching ignores case, common Latin accents and character width and matches hiragana to katakana. File search stays local and only inspects names.
+Use the search field at the top of Settings to jump to a setting, shortcut or plugin page. Discover has a separate filter for plugin names, authors, tags and repositories. All three searches, including the file browser, accept multiple words in any order, Chinese characters, pinyin or initials. Matching ignores case, common Latin accents and character width and matches hiragana to katakana. File search stays local and matches file and directory names. Matches appear as the scan runs. Open a result immediately or select multiple files while the footer tracks progress. The browser appends new matches and applies the selected sort when the scan finishes, preserving selections by full path. The result limit is 1,000. Narrow the query if the limit is reached.
 
 ## File browser
 

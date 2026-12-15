@@ -172,6 +172,13 @@ impl PlayerView {
             })
             .detach();
         }
+        #[cfg(windows)]
+        cx.observe_window_visibility(window, |_, visibility, _, cx| {
+            if visibility.is_visible() {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
                 // Keep the active editor when returning from another app to paste.
@@ -313,7 +320,10 @@ impl PlayerView {
                 self.renderer = Some(renderer);
                 self.render_updates = Some(cx.spawn_in(window, async move |view, cx| {
                     while updates.recv().await.is_some() {
-                        if view.update_in(cx, |_, _, cx| cx.notify()).is_err() {
+                        if view
+                            .update_in(cx, |view, window, cx| view.on_video_update(window, cx))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -325,6 +335,33 @@ impl PlayerView {
         let state = self.controller.snapshot();
         self.apply(state, cx, true);
         self.schedule_samples(cx);
+    }
+
+    // A GPUI paint is not guaranteed while another app has focus. Service
+    // libmpv on the render thread even when the window stops receiving paints.
+    fn on_video_update(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.subtitle_style().needs_overlay() || self.subtitle_output().is_some() {
+            self.sync_text_track();
+        }
+        #[cfg(windows)]
+        if self.video_error.is_none()
+            && let Some(renderer) = self.renderer.as_mut()
+        {
+            if !_window.visibility().is_visible() {
+                if let Err(e) = renderer.drain_hidden() {
+                    self.video_error = Some(e.to_string());
+                }
+                return;
+            }
+            if !_window.is_window_active() && renderer.plain_video() {
+                if let Err(e) = renderer.draw(_window) {
+                    self.video_error = Some(e.to_string());
+                } else if !self.chrome_visible && !self.monitor && !self.ui.audio_only {
+                    return;
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn draw_video(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> anyhow::Result<()> {
@@ -357,6 +394,7 @@ impl PlayerView {
             if enhanced {
                 return Ok(());
             }
+            self.restore_effect_subtitles(window)?;
         }
         if let Some(renderer) = &mut self.renderer {
             renderer.draw(window)?;
@@ -413,6 +451,7 @@ impl PlayerView {
         }
         self.sync_studio_state(&state);
         self.ui = state;
+        self.sync_text_track();
         self.deliver_guest_events(view_events, cx);
         self.reconcile_track_plugin(cx);
         self.report_finished_recording(cx);
@@ -495,6 +534,14 @@ impl PlayerView {
 
     fn drop_paths(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
         if self.media_properties.is_some() {
+            return;
+        }
+        if let [path] = paths.0.as_slice()
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("opplugin"))
+        {
+            self.preview_package(path.clone(), cx);
             return;
         }
         if !self.accept_quick_drop(&paths.0, cx) {
