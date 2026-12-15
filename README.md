@@ -21,7 +21,7 @@ Both screenshots show the released Windows player running in English. The cover 
 
 Open **Settings → Plugins → Discover** to search by name or category. Install the tools you use, review their permissions and enable them. If you used bundled plugins in an earlier version, install them here once.
 
-On Windows x64, **AI Subtitles** can translate text tracks with a Responses-compatible service you configure. **Save on device** stores your key in Windows Credential Manager. **Reset service** clears the URL, model and key. For local speech recognition, install the [Offline package](https://github.com/AreChen/openplayer-plugins/releases/tag/v2.3.1). Audio stays on your device.
+On Windows x64, **AI Subtitles** can translate text tracks with a Responses-compatible service you configure. **Save on device** stores your key in Windows Credential Manager. **Reset service** clears the URL, model and key. For local recognition, select CPU or CUDA in the subtitle studio, then download a runtime and model. Audio stays on your device. Translating existing text tracks requires neither download. Update [AI Subtitles and Subtitle Typography](https://github.com/AreChen/openplayer-plugins/releases/tag/v2.3.7) in the plugin center after updating OpenPlayer.
 
 Open **Settings → Plugins** to mark a clip and export it as MP4 or MKV. In the IPTV sidebar, load an M3U URL, browse groups and search channels. Select a channel again to cycle through its sources. Add either tool to the playback bar in **Settings → Playback bar**.
 
@@ -29,15 +29,15 @@ Right-click the player to open Capture Tools. In **Settings → Shortcuts**, ass
 
 Build your own tools with the [Rust SDK 2.3](docs/plugins/native-sdk.md), [plugin CLI](tools/plugin-cli/README.md) and [official examples](https://github.com/AreChen/openplayer-plugins/tree/main/native).
 
-## Get OpenPlayer 2.3.1
+## Get OpenPlayer 2.3.2
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.1/OpenPlayer_2.3.1_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.1/OpenPlayer_2.3.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.1/OpenPlayer_2.3.1_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.1/OpenPlayer_2.3.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.1/OpenPlayer_2.3.1_amd64.AppImage) |
+| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.2/OpenPlayer_2.3.2_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.2/OpenPlayer_2.3.2_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.2/OpenPlayer_2.3.2_x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.2/OpenPlayer_2.3.2_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.3.2/OpenPlayer_2.3.2_amd64.AppImage) |
 
-In **Settings → About**, choose **Update and restart** to download the next stable 2.x release. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.3.1)
+In **Settings → About**, choose **Update and restart** to download the next stable 2.x release. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.3.2)
 
 ## Play from source
 
