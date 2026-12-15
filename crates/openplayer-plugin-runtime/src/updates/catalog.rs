@@ -1,0 +1,432 @@
+//! User-initiated discovery. A catalog is a snapshot of verified stable GitHub release manifests.
+use super::*;
+use openplayer_plugin_sdk::Runtime;
+use std::collections::BTreeSet;
+
+#[derive(Clone)]
+pub struct Listing {
+    pub manifest: PluginManifest,
+    tag: String,
+    module: Option<ReleaseAsset>,
+    embedded: Option<&'static [u8]>,
+}
+
+pub fn source_name(value: &str) -> Result<String> {
+    let text = value.trim().trim_end_matches('/');
+    let text = text.strip_prefix("https://github.com/").unwrap_or(text);
+    let (owner, name) = text.split_once('/').context("Expected owner/repository")?;
+    ensure!(
+        PluginRepository {
+            owner: owner.into(),
+            name: name.into(),
+            manifest: "example.opplugin.json".into()
+        }
+        .valid(),
+        "Invalid repository name"
+    );
+    Ok(format!("{owner}/{name}"))
+}
+fn verified(asset: &ReleaseAsset) -> bool {
+    asset.file.digest.is_some() || asset.checksum.is_some()
+}
+impl Listing {
+    pub fn example(bytes: &'static [u8], wasm: &'static [u8]) -> Result<Self> {
+        let manifest = PluginManifest::from_json(bytes).map_err(anyhow::Error::msg)?;
+        ensure!(
+            manifest.runtime == Some(Runtime::Wasm),
+            "Expected Wasm example"
+        );
+        Ok(Self {
+            manifest,
+            tag: String::new(),
+            module: None,
+            embedded: Some(wasm),
+        })
+    }
+    pub fn source(&self) -> String {
+        self.manifest
+            .repository
+            .as_ref()
+            .map(|r| format!("{}/{}", r.owner, r.name))
+            .unwrap_or_else(|| "OpenPlayer SDK".into())
+    }
+    fn download(&self) -> Result<Option<Vec<u8>>> {
+        let Some(asset) = &self.module else {
+            return Ok(self.embedded.map(Vec::from));
+        };
+        let repo = self
+            .manifest
+            .repository
+            .as_ref()
+            .context("Missing repository")?;
+        Ok(Some(download(
+            &github_release_client()?,
+            repo,
+            &self.tag,
+            asset,
+            crate::module_limit(self.manifest.runtime),
+            Instant::now() + Duration::from_secs(120),
+        )?))
+    }
+}
+mod index;
+
+/// Use one snapshot where available. Older sources can still publish individual releases.
+pub fn discover(source: &str) -> Result<Vec<Listing>> {
+    let source = source_name(source)?;
+    let client = github_release_client()?;
+    if let Ok(items) = index::fetch(&client, &source) {
+        return Ok(items);
+    }
+    let mut entries = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let url = format!("https://api.github.com/repos/{source}/releases?per_page=50");
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(30))
+        .send()?
+        .error_for_status()?;
+    let mut releases: Vec<Release> =
+        serde_json::from_slice(&small_body(response, RELEASE_LIST_LIMIT)?)?;
+    releases.retain(|r| {
+        !r.draft
+            && !r.prerelease
+            && Version::parse(r.tag_name.trim_start_matches('v')).is_ok_and(|v| v.pre.is_empty())
+    });
+    releases.sort_by_cached_key(|r| {
+        std::cmp::Reverse(Version::parse(r.tag_name.trim_start_matches('v')).ok())
+    });
+    let mut visited = BTreeSet::new();
+    let mut failed = None;
+    let mut count = 0;
+    for release in releases {
+        for file in release
+            .assets
+            .iter()
+            .filter(|a| a.name.ends_with(PACKAGE_SUFFIX))
+        {
+            if visited.contains(&file.name) || count >= 32 {
+                continue;
+            }
+            let Some(asset) = release.asset(&file.name, MAX_MANIFEST).filter(verified) else {
+                continue;
+            };
+            let (owner, name) = source.split_once('/').unwrap();
+            let repo = PluginRepository {
+                owner: owner.into(),
+                name: name.into(),
+                manifest: file.name.clone(),
+            };
+            if !repo.valid() {
+                continue;
+            }
+            count += 1;
+            let result = (|| -> Result<Option<Listing>> {
+                let bytes = download(
+                    &client,
+                    &repo,
+                    &release.tag_name,
+                    &asset,
+                    MAX_MANIFEST,
+                    deadline,
+                )?;
+                let manifest = PluginManifest::from_json(&bytes).map_err(anyhow::Error::msg)?;
+                // An older release may still be compatible with this host or platform.
+                if crate::views::check_host(&manifest).is_err()
+                    || manifest.runtime.is_some_and(|runtime| {
+                        runtime != Runtime::Wasm && !cfg!(all(windows, target_arch = "x86_64"))
+                    })
+                {
+                    return Ok(None);
+                }
+                ensure!(
+                    manifest.version == release.tag_name.trim_start_matches('v')
+                        && manifest
+                            .repository
+                            .as_ref()
+                            .is_some_and(|r| r.manifest == repo.manifest
+                                && r.url().eq_ignore_ascii_case(&repo.url())),
+                    "Repository or tag mismatch"
+                );
+                let module = if let Some(runtime) = manifest.runtime {
+                    let stem = file.name.strip_suffix(PACKAGE_SUFFIX).unwrap();
+                    Some(
+                        release
+                            .asset(
+                                &format!("{stem}.{}", runtime.extension()),
+                                crate::module_limit(Some(runtime)),
+                            )
+                            .filter(verified)
+                            .context("Missing verified module")?,
+                    )
+                } else {
+                    None
+                };
+                Ok(Some(Listing {
+                    manifest,
+                    tag: release.tag_name.clone(),
+                    module,
+                    embedded: None,
+                }))
+            })();
+            match result {
+                Ok(None) => continue,
+                Ok(Some(item)) => {
+                    entries.push(item);
+                }
+                Err(error) => failed = Some(error.context(file.name.clone())),
+            }
+            // Never silently substitute an older version after a failed request.
+            visited.insert(file.name.clone());
+        }
+    }
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    Ok(entries)
+}
+
+impl PluginRegistry {
+    /// Convert only a verified release from this installation's own source.
+    pub fn catalog_update(&self, listing: &Listing) -> Option<PluginUpdate> {
+        let manifest = &listing.manifest;
+        let package = self.packages.get(&manifest.id)?;
+        if listing.tag.trim_start_matches('v') != manifest.version || listing.embedded.is_some() {
+            return None;
+        }
+        verify_manifest(&package.manifest, manifest).ok()?;
+        Some(PluginUpdate {
+            version: manifest.version.clone(),
+            previous_approval: package.approval_key.clone(),
+            tag: listing.tag.clone(),
+            manifest: manifest.clone(),
+            guest: listing.module.clone(),
+        })
+    }
+}
+
+fn lock_directory(root: &Path) -> Result<File> {
+    fs::create_dir_all(root)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .create(true)
+        .open(root.join(".plugin-updates.lock"))?;
+    file.try_lock().context("Plugin changes already running")?;
+    Ok(file)
+}
+pub(super) fn atomic_replace(path: &Path, data: &[u8]) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    file.write_all(data)?;
+    file.as_file_mut().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+impl PluginRegistry {
+    pub fn updated(&self, id: &str) -> bool {
+        self.overrides.contains(id)
+    }
+    pub fn install(&self, directory: &Path, item: &Listing) -> Result<()> {
+        let m = &item.manifest;
+        m.validate().map_err(anyhow::Error::msg)?;
+        let module = item.download()?;
+        if let Some(bytes) = &module {
+            crate::check_module(m, bytes).map_err(anyhow::Error::msg)?;
+        }
+        Package::new(m.clone(), module.clone(), false).map_err(anyhow::Error::msg)?;
+        let _lock = lock_directory(directory)?;
+        let current = PluginRegistry::load(directory, self.bundled);
+        ensure!(current.plugin(&m.id).is_none(), "Plugin already installed");
+        ensure!(
+            current.files.len() < crate::MAX_USER_PACKAGES,
+            "Plugin limit reached"
+        );
+        let folder = directory.join(format!("package-{}", m.id));
+        fs::create_dir(&folder).context("Plugin directory already exists")?;
+        let result = (|| -> Result<()> {
+            if let (Some(runtime), Some(bytes)) = (m.runtime, module) {
+                atomic_replace(
+                    &folder.join(format!("plugin.{}", runtime.extension())),
+                    &bytes,
+                )?;
+            }
+            atomic_replace(
+                &folder.join("plugin.opplugin.json"),
+                m.to_json().map_err(anyhow::Error::msg)?.as_bytes(),
+            )?;
+            Ok(())
+        })();
+        if result.is_err() {
+            if let Some(runtime) = m.runtime {
+                let _ = fs::remove_file(folder.join(format!("plugin.{}", runtime.extension())));
+            }
+            let _ = fs::remove_dir(folder);
+        }
+        result
+    }
+    pub fn rollback(&self, root: &Path, id: &str) -> Result<()> {
+        let _lock = lock_directory(root)?;
+        let fresh = PluginRegistry::load(root, self.bundled);
+        ensure!(
+            fresh.updated(id) && fresh.approval_key(id) == self.approval_key(id),
+            "No matching installed update"
+        );
+        let previous = root.join(format!(".{id}.previous"));
+        let path = update_path(root, id);
+        if previous.is_file() {
+            let data = read_file(&previous, STORED_UPDATE_LIMIT)?;
+            let stored: StoredUpdate = serde_json::from_slice(&data)?;
+            ensure!(
+                stored.manifest.id == id
+                    && verify_manifest(&stored.manifest, fresh.plugin(id).unwrap()).is_ok(),
+                "Previous version is not compatible"
+            );
+            atomic_replace(&path, &data)?;
+            fs::remove_file(previous)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+    pub fn uninstall(&self, root: &Path, id: &str) -> Result<()> {
+        let _lock = lock_directory(root)?;
+        let fresh = PluginRegistry::load(root, self.bundled);
+        ensure!(
+            fresh.approval_key(id) == self.approval_key(id),
+            "Plugin changed"
+        );
+        let path = fresh
+            .files
+            .get(id)
+            .context("Bundled plugins can only be disabled")?;
+        let folder = path.parent().unwrap();
+        let owned =
+            folder == root.join(format!("package-{id}")) && path.ends_with("plugin.opplugin.json");
+        let archive = root.join(".removed");
+        fs::create_dir_all(&archive)?;
+        ensure!(
+            fs::symlink_metadata(&archive)?.is_dir(),
+            "Invalid archive directory"
+        );
+        let dst = tempfile::Builder::new()
+            .prefix("removed-")
+            .tempdir_in(archive)?
+            .keep();
+        if owned {
+            fs::rename(folder, dst.join("package"))?;
+        } else {
+            // Keep adjacent user files untouched when a manual package shares a directory.
+            fs::rename(path, dst.join(path.file_name().unwrap()))?;
+        }
+        for file in [update_path(root, id), root.join(format!(".{id}.previous"))] {
+            if file.is_file() {
+                fs::rename(&file, dst.join(file.file_name().unwrap()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catalog_upgrades_are_bound_to_source_version_and_previous_approval() -> Result<()> {
+        let bytes = include_bytes!("../../tests/fixtures/api2/capture-tools.opplugin.json");
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("capture.opplugin.json"), bytes)?;
+        let registry = PluginRegistry::load(root.path(), &[]);
+        let manifest = PluginManifest::from_json(bytes).map_err(anyhow::Error::msg)?;
+        let mut item = Listing {
+            tag: format!("v{}", manifest.version),
+            manifest,
+            module: None,
+            embedded: None,
+        };
+        assert!(registry.catalog_update(&item).is_none());
+        item.manifest.version = "2.9.0".into();
+        assert!(registry.catalog_update(&item).is_none());
+        item.tag = "v2.9.0".into();
+        let update = registry.catalog_update(&item).context("expected update")?;
+        item.manifest.repository.as_mut().unwrap().owner = "Other".into();
+        assert!(registry.catalog_update(&item).is_none());
+        registry.install_update(&item.manifest.id, &update, root.path())?;
+        let loaded = PluginRegistry::load(root.path(), &[]);
+        assert_eq!(loaded.plugin(&item.manifest.id).unwrap().version, "2.9.0");
+        assert!(
+            loaded
+                .install_update(&item.manifest.id, &update, root.path())
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn source_paths() {
+        assert_eq!(
+            source_name("https://github.com/AreChen/openplayer-plugins/").unwrap(),
+            "AreChen/openplayer-plugins"
+        );
+        for bad in [
+            "git://foo/repo",
+            "https://github.com/user/repo/tags",
+            "foo/../secret",
+            "x/@",
+        ] {
+            assert!(source_name(bad).is_err());
+        }
+    }
+    #[test]
+    #[ignore = "live official GitHub catalog"]
+    fn github_catalog() -> Result<()> {
+        let items = index::fetch(&github_release_client()?, "AreChen/openplayer-plugins")?;
+        let root = tempfile::tempdir()?;
+        let mut ids = vec![
+            "dev.openplayer.capture.tools",
+            "dev.openplayer.subtitle.typography",
+            "dev.openplayer.network.stream",
+            "dev.openplayer.iptv",
+            "dev.openplayer.segment.export",
+        ];
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            ids.extend([
+                "dev.openplayer.ai.subtitles",
+                "dev.openplayer.dlssnr",
+                "dev.openplayer.xefg",
+            ]);
+        }
+        for id in &ids {
+            let item = items
+                .iter()
+                .find(|l| l.manifest.id == *id)
+                .with_context(|| format!("Missing official package {id}"))?;
+            eprintln!("Installing {id} {}", item.manifest.version);
+            PluginRegistry::load(root.path(), &[]).install(root.path(), item)?;
+            let registry = PluginRegistry::load(root.path(), &[]);
+            ensure!(
+                registry.diagnostics().is_empty(),
+                "{:?}",
+                registry.diagnostics()
+            );
+            ensure!(
+                !registry.is_bundled(id) && registry.approval_key(id).is_some_and(|key| key != *id),
+                "Expected an external package"
+            );
+            if matches!(item.manifest.runtime, Some(Runtime::Native)) {
+                ensure!(
+                    registry
+                        .native_module(id, registry.approval_key(id).unwrap())
+                        .is_some(),
+                    "Missing provider DLL"
+                );
+            }
+        }
+        for id in ids {
+            PluginRegistry::load(root.path(), &[]).uninstall(root.path(), id)?;
+            assert!(PluginRegistry::load(root.path(), &[]).plugin(id).is_none());
+        }
+        Ok(())
+    }
+}

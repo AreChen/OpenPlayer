@@ -220,7 +220,16 @@ try {
         await utimes(path, 946684800, 946684800);
         runtimeBefore = { path, timestamp: (await stat(path)).mtimeMs, hash: await sha256(path) };
       }
-      const { downloadedCopy, ...install } = await attemptUpdate(host, target, "install", media.video);
+      let upgrade = target;
+      if (runtimeBefore) {
+        const lite = `OpenPlayer_${newVersion}_x64-update-${runtimeBefore.hash}.exe`;
+        upgrade = resolve(targetDirectory, lite);
+        const digest = await sha256(upgrade);
+        assert.equal(to.assets.find((asset) => asset.name === lite)?.sha256, digest);
+        assert.equal((await readFile(`${upgrade}.sha256`, "utf8")).trim(), `${digest}  ${lite}`);
+        result.checks.lightweightUpdate = { name: lite, sha256: digest };
+      }
+      const { downloadedCopy, ...install } = await attemptUpdate(host, upgrade, "install", media.video);
       result.checks.install = install;
       if (host.packageKind === "dmg") {
         // macOS presents the downloaded DMG in Finder. Perform the operator's

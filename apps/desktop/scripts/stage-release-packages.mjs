@@ -40,6 +40,10 @@ async function stage(platform, destination, distribution) {
   const bundle = join(process.env.CARGO_TARGET_DIR || "target", "release", "bundle");
   await mkdir(destination, { recursive: true });
 
+  if (platform === "windows-x64") {
+    const digest = await sha256("vendor/native/mpv/windows-x64/libmpv-2.dll");
+    packages.push(["nsis", `${stem}_x64-update-${digest}.exe`]);
+  }
   const assets = [];
   for (const [directory, name] of packages) {
     const source = join(bundle, directory, name);
@@ -70,6 +74,14 @@ async function assemble(commit, artifactRoot, destination) {
   for (const [platform, packages] of Object.entries(platforms)) {
     const artifact = join(artifactRoot, `openplayer-${platform}`);
     const build = JSON.parse(await readFile(join(artifact, "build.json"), "utf8"));
+    if (platform === "windows-x64") {
+      const prefix = `${stem}_x64-update-`;
+      const lite = build.assets?.find(({ name }) => name.startsWith(prefix))?.name;
+      if (!lite || !/^[0-9a-f]{64}\.exe$/.test(lite.slice(prefix.length))) {
+        throw new Error("Missing Windows runtime-bound update");
+      }
+      packages.push(["nsis", lite]);
+    }
     if (build.tag !== tag || build.commit !== commit || build.platform !== platform ||
         !validDistribution(platform, build.distribution) || build.assets?.length !== packages.length) {
       throw new Error(`Inconsistent build manifest for ${platform}`);

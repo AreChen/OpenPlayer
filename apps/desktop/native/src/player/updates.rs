@@ -19,6 +19,8 @@ pub(super) use unix::{check, download, install};
 pub(super) enum InstallResult {
     #[cfg(windows)]
     Ready,
+    #[cfg(windows)]
+    NeedsFull(Update),
     #[cfg(target_os = "macos")]
     Opened,
     #[cfg(unix)]

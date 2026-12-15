@@ -284,6 +284,24 @@ async fn exercise(
         eprintln!("CADENCE end native {last:?}");
         return Ok(());
     }
+    if variant == "studio" {
+        return super::plugins::probe_studio(window, cx).await;
+    }
+    // The isolated benchmark profile receives external fixtures from the script.
+    // Never grant implicit trust to the same IDs in a normal player profile.
+    window.update(cx, |v, _, cx| {
+        for id in [
+            "dev.openplayer.capture.tools",
+            "dev.openplayer.network.stream",
+            "dev.openplayer.subtitle.typography",
+            "dev.openplayer.segment.export",
+            "dev.openplayer.iptv",
+            "dev.openplayer.dlssnr",
+            "dev.openplayer.xefg",
+        ] {
+            v.toggle_plugin(id, cx);
+        }
+    })?;
     if variant == "disclosure" {
         window.update(cx, |v, _, cx| {
             v.playback(openplayer_core::PlaybackCommand::Stop, cx);

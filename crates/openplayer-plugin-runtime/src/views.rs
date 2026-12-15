@@ -10,6 +10,16 @@ const LIMIT: usize = 2 * 1024 * 1024;
 pub(super) fn check_host(manifest: &PluginManifest) -> Result<bool, String> {
     let mut found = false;
     for action in &manifest.actions {
+        if let HostAction::OpenService {
+            minimum_host_version,
+        } = &action.command
+        {
+            let minimum =
+                semver::Version::parse(minimum_host_version).map_err(|e| e.to_string())?;
+            if minimum > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
+                return Err(format!("requires OpenPlayer {minimum} or newer"));
+            }
+        }
         if let HostAction::OpenView { view } = &action.command {
             let minimum =
                 semver::Version::parse(&view.minimum_host_version).map_err(|e| e.to_string())?;

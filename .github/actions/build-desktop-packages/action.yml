@@ -93,6 +93,8 @@ runs:
         $deps = cargo tree -p openplayer-desktop --locked --target x86_64-pc-windows-msvc -e normal,build --prefix none
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         if ($deps -match '^(tauri|tao|wry|webview2)[ -]') { throw 'Unexpected web runtime dependency' }
+        cargo test --locked --release --manifest-path tools/windows-mpv-pack/Cargo.toml --target-dir target/windows-mpv-pack
+        if ($LASTEXITCODE -ne 0) { throw 'libmpv packaging tests failed' }
         ./apps/desktop/scripts/build-windows.ps1
 
         $dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source
@@ -103,7 +105,7 @@ runs:
         }
         if (-not $dumpbin) { throw 'Could not locate dumpbin in the Windows build tools' }
 
-        $images = @('target/release/openplayer-desktop.exe', 'vendor/native/mpv/windows-x64/libmpv-2.dll')
+        $images = @('target/release/openplayer-desktop.exe', 'target/windows-mpv-pack/release/unpack.exe', 'vendor/native/mpv/windows-x64/libmpv-2.dll')
         foreach ($image in $images) {
           $headers = & $dumpbin /nologo /headers $image
           if ($LASTEXITCODE -ne 0 -or -not ($headers -match '^\s*8664 machine \(x64\)')) {

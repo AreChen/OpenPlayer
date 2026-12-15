@@ -1,5 +1,6 @@
 //! SDK 2 package discovery and permission-checked action dispatch.
 pub mod network;
+pub mod service;
 mod updates;
 mod views;
 
@@ -14,13 +15,21 @@ use std::{
 pub use openplayer_plugin_sdk::{HostAction, PlaybackContext};
 use openplayer_plugin_sdk::{LocalizedText, PluginManifest, Runtime};
 use sha2::{Digest, Sha256};
-pub use updates::PluginUpdate;
+pub use updates::{PluginUpdate, catalog};
 use wasmi::{
     Config, EnforcedLimits, Engine, ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType,
 };
 
 const PACKAGE_SUFFIX: &str = ".opplugin.json";
 const MAX_MANIFEST: usize = 64 * 1024;
+const MAX_SERVICE: usize = 16 * 1024 * 1024;
+fn module_limit(runtime: Option<Runtime>) -> usize {
+    if runtime == Some(Runtime::Service) {
+        MAX_SERVICE
+    } else {
+        MAX_WASM
+    }
+}
 const MAX_WASM: usize = 1024 * 1024;
 const MAX_USER_PACKAGES: usize = 64;
 
@@ -122,9 +131,9 @@ impl Package {
         };
         let view = views::check_host(&manifest)?;
         let mut wasm = wasm;
-        let native = if manifest.runtime == Some(Runtime::Native) {
+        let native = if matches!(manifest.runtime, Some(Runtime::Native | Runtime::Service)) {
             let code = wasm.take().ok_or("missing native module")?;
-            check_native(&code)?;
+            check_module(&manifest, &code)?;
             Some(Arc::from(code))
         } else {
             None
@@ -155,6 +164,8 @@ pub struct PluginRegistry {
     packages: BTreeMap<String, Package>,
     bundled: &'static [Builtin],
     diagnostics: Vec<String>,
+    overrides: BTreeSet<String>,
+    files: BTreeMap<String, std::path::PathBuf>,
 }
 
 impl PluginRegistry {
@@ -180,7 +191,10 @@ impl PluginRegistry {
         }
         for (id, package) in &mut registry.packages {
             match updates::load(directory, package) {
-                Ok(Some(replacement)) => *package = replacement,
+                Ok(Some(replacement)) => {
+                    registry.overrides.insert(id.clone());
+                    *package = replacement;
+                }
                 Ok(None) => {}
                 Err(error) => registry.diagnostics.push(format!("{id} update: {error:#}")),
             }
@@ -212,7 +226,16 @@ impl PluginRegistry {
 
     fn load_file(&mut self, path: &Path) -> Result<(), String> {
         let (manifest, wasm) = read_package(path, false)?;
-        self.add(manifest, wasm, false)
+        let id = manifest.id.clone();
+        self.add(manifest, wasm, false)?;
+        // Keep the approved digest, not the executable, while a service is idle.
+        if let Some(package) = self.packages.get_mut(&id)
+            && package.manifest.runtime == Some(Runtime::Service)
+        {
+            package.native = None;
+        }
+        self.files.insert(id, path.into());
+        Ok(())
     }
 
     /// Validate a standalone package, including the Wasm signature, without
@@ -268,7 +291,7 @@ impl PluginRegistry {
     pub fn native_module(&self, id: &str, approved: &str) -> Option<Arc<[u8]>> {
         self.packages
             .get(id)
-            .filter(|p| p.approval_key == approved)?
+            .filter(|p| p.manifest.runtime == Some(Runtime::Native) && p.approval_key == approved)?
             .native
             .clone()
     }
@@ -420,7 +443,7 @@ fn read_package(path: &Path, validate: bool) -> Result<(PluginManifest, Option<V
     let wasm = if let Some(runtime) = manifest.runtime {
         let wasm_path = path.with_file_name(format!("{stem}.{}", runtime.extension()));
         Some(
-            read_file(&wasm_path, MAX_WASM)
+            read_file(&wasm_path, module_limit(manifest.runtime))
                 .map_err(|e| format!("cannot read guest module: {e}"))?,
         )
     } else {
@@ -459,6 +482,7 @@ fn check_native(code: &[u8]) -> Result<(), String> {
 fn check_module(manifest: &PluginManifest, code: &[u8]) -> Result<(), String> {
     match manifest.runtime {
         Some(Runtime::Native) => check_native(code),
+        Some(Runtime::Service) => service::validate(code),
         Some(Runtime::Wasm) => Guest::compile(code, views::check_host(manifest)?).map(|_| ()),
         None => Err("unexpected module".into()),
     }

@@ -7,7 +7,7 @@
 - 平台入口和共享界面目前位于[桌面包](apps/desktop/native/Cargo.toml)。复用[原生主题和控件](apps/desktop/native/src/player/)，同步维护[中英文语言包](apps/desktop/native/src/player/locale/)。新增内部命令优先使用 Rust 类型。
 - GPU 优化先在 Windows D3D11 和增强路径验证。改动呈现时也检查 macOS 和 Linux 的 libmpv 软件渲染，Linux 覆盖 X11 和 Wayland。性能数据只供同机对照，不设 CI 或发布数值门槛。
 - 保留原数据目录、偏好、快捷键、浏览器收藏与续播历史的 redb 键，数据库句柄保持短生命周期。无痕模式保留旧记录可见性，不写本次记录，退出后也不补写。
-- 插件按 [Rust SDK 2](docs/plugins/native-sdk.md) 开发。新增能力同步更新权限、宿主分发、测试和文档，保持现有 API 2 插件可用。内置清单与 Wasm 从[官方插件仓库](https://github.com/AreChen/openplayer-plugins/tree/main/native)生成。SDK 1.6 仅供[历史参考](docs/plugins/README.md)。
+- 插件按 [Rust SDK 2](docs/plugins/native-sdk.md) 开发。新增能力同步更新权限、宿主分发、测试和文档，保持现有 API 2 插件可用。[官方插件仓库](https://github.com/AreChen/openplayer-plugins/tree/main/native)独立构建和发布插件。播放器仅提供宿主能力和插件中心，不捆绑插件或模型。Inspector 和 API 2 测试样本仅用于开发与测试。SDK 1.6 仅供[历史参考](docs/plugins/README.md)。
 
 ## 验证与发版
 
@@ -23,4 +23,4 @@ rtk git diff --check
 
 改动窗口、视频、快捷键或更新器时还要走对应的[实机检查](docs/architecture/regression-checks.md)。新增继承工作区版本的包时，检查[升级测试脚本](apps/desktop/scripts/prepare-upgrade-version.mjs)是否同步更新锁文件中的每个相关包。
 
-播放器版本定义在工作区 Cargo.toml。发版时同步 Cargo.lock 和 [版本说明](docs/releases/)，独立管理 SDK 和插件版本。[发布流程](.github/workflows/release.yml)验证四种平台架构、五种安装包和校验文件。稳定 2.x 作为 GitHub Latest，应用内更新只选择同一主版本。中英文 README 下载链接对齐实际已发布的资产。
+播放器版本定义在工作区 Cargo.toml。发版时同步 Cargo.lock 和 [版本说明](docs/releases/)，独立管理 SDK 和插件版本。[发布流程](.github/workflows/release.yml)验证四种平台架构、五种完整安装包、Windows 轻量升级包和校验文件。稳定 2.x 作为 GitHub Latest，应用内更新只选择同一主版本。中英文 README 下载链接对齐实际已发布的资产。

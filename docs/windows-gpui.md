@@ -22,11 +22,17 @@ Install NSIS and run the package script from the repository root:
 ./apps/desktop/scripts/build-windows.ps1
 ~~~
 
+Windows setup stores libmpv as a separate Zstd level 22 payload. The standalone [packing tools](../tools/windows-mpv-pack/) build with their own lockfile and static CRT. The packer reuses a cached archive under `target/windows-mpv-pack` only after checking the decoded size and SHA-256 against the pinned DLL. Keep NSIS compression non-solid so setup can skip both the archive and the helper when the installed DLL matches. On a clean install or repair, the helper writes a temporary file beside the destination, verifies it and replaces the DLL before setup writes the player. The helper runs only during setup. The build also emits `OpenPlayer_<version>_x64-update-<libmpv-sha256>.exe` for in-app upgrades. Keep the complete installer and both SHA-256 files in each release. The updater accepts a smaller payload only when it matches the installed runtime and the release also has a complete package. A missing or invalid Lite download falls back to the complete installer. Lite setup requires `/UPDATE` and a registered installation. It rechecks the runtime before stopping the player and rejects a mismatch with exit code 23.
+
 The installer is created in `target/release/bundle/nsis/`. The package includes libmpv and uses a statically linked Visual C++ runtime. The finish page offers two independent options. **Launch OpenPlayer now** is selected by default. **Choose default apps in Windows Settings** opens the system settings page. During upgrade and removal, the installer closes the process that is using the files in the selected installation directory.
 
 ## Default player
 
 Open **Settings → Playback → Default Player** to check how many supported file types currently open with OpenPlayer. Choose **Open Windows Default Apps**, then select OpenPlayer for the file types you want. The File Explorer preview controls register thumbnails and media metadata for the selected formats.
+
+## Search
+
+Use the search field at the top of Settings to jump to a setting, shortcut or plugin page. Discover has a separate filter for plugin names, authors, tags and repositories. All three searches, including the file browser, accept multiple words in any order, Chinese characters, pinyin or initials. Matching ignores case, common Latin accents and character width and matches hiragana to katakana. File search stays local and only inspects names.
 
 ## File browser
 
@@ -40,6 +46,6 @@ In windowed mode, OpenPlayer fits the window to the video's aspect ratio within 
 
 ## Updates
 
-OpenPlayer 2.x checks the GitHub release list in the background. To check immediately, open **Settings → About → Check for Updates**. When a newer stable 2.x installer and its SHA-256 checksum are available for Windows x64, choose **Download Installer**. After verification, choose **Install Update** and confirm in OpenPlayer Setup. Setup closes the running player, updates the registered per-user installation and offers to launch OpenPlayer again. Settings, playback history and favorites are stored outside the installation directory.
+OpenPlayer 2.x checks the GitHub release list in the background. To check immediately, open **Settings → About → Check for Updates**. Choose the available update to download, verify and silently install it. Setup closes the running player and launches the updated version. Clients predating 2.3.0 still download the full installer. Settings, playback history and favorites are stored outside the installation directory.
 
 Stable 2.x releases are marked **Latest** on GitHub. The 2.x checker selects compatible stable releases from the releases list. The published 1.6.10 About page can display the latest 2.x release and opens its download link when clicked. [Release workflow](../.github/workflows/release.yml)

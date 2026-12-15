@@ -19,7 +19,161 @@ use super::{
     window_layout::COMPACT_WIDTH,
 };
 
+pub(super) struct SearchJump {
+    handle: gpui::ScrollHandle,
+    anchor: gpui::ScrollAnchor,
+    key: String,
+}
+
 impl PlayerView {
+    fn search_anchor(&self, key: &str) -> Option<gpui::ScrollAnchor> {
+        self.search_jump
+            .as_ref()
+            .filter(|jump| jump.key == key)
+            .map(|jump| jump.anchor.clone())
+    }
+    fn search_settings(&self, cx: &Context<Self>) -> Div {
+        use super::locale::label;
+        let query = &self.settings_search.query;
+        let mut results = Vec::new();
+        let mut add = |section: &'static str, key: &str, title: String, extra: &str| {
+            let nav = format!("settings.nav.{section}");
+            let text = format!(
+                "{} {} {} {} {} {} {}",
+                title,
+                extra,
+                key,
+                label("en-US", key),
+                label("zh-CN", key),
+                label("en-US", &nav),
+                label("zh-CN", &nav)
+            );
+            if !query.matches(&text) {
+                return;
+            }
+            let target = key.to_string();
+            let id = item_id(&format!("find-{section}"), key);
+            results.push(
+                row(id, self.palette, false)
+                    .child(div().flex_1().truncate().child(title))
+                    .child(
+                        div()
+                            .text_color(self.palette.muted)
+                            .text_size(px(12.))
+                            .child(self.ui.label(&nav)),
+                    )
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.send("settingsSection", json!(section), cx);
+                        if section == "plugins" {
+                            v.go_to_plugin_tab(
+                                match target.as_str() {
+                                    "center.discover" => 1,
+                                    "center.updates" => 2,
+                                    _ => 0,
+                                },
+                                cx,
+                            );
+                        } else {
+                            let handle = gpui::ScrollHandle::new();
+                            let anchor = gpui::ScrollAnchor::for_handle(handle.clone());
+                            v.search_jump = Some(SearchJump {
+                                handle,
+                                anchor: anchor.clone(),
+                                key: target.clone(),
+                            });
+                            window.on_next_frame(move |window, cx| anchor.scroll_to(window, cx));
+                        }
+                        cx.notify();
+                    })),
+            );
+        };
+        for (section, keys) in [
+            (
+                "appearance",
+                &[
+                    "builtInTheme",
+                    "accent",
+                    "freePick",
+                    "titlebarOpacity",
+                    "transportOpacity",
+                    "language",
+                ][..],
+            ),
+            ("playback", &["incognito", "quietKeyboard", "clearHistory"]),
+            ("toolbar", &["native", "plugins"]),
+            (
+                "about",
+                &[
+                    "version",
+                    "license",
+                    "repository",
+                    "releases",
+                    "checkForUpdates",
+                ],
+            ),
+        ] {
+            for name in keys {
+                let key = format!("settings.{section}.{name}");
+                let desc = format!("{key}Description");
+                let extra = format!("{} {}", label("zh-CN", &desc), label("en-US", &desc));
+                add(section, &key, self.ui.label(&key).to_string(), &extra);
+            }
+        }
+        #[cfg(windows)]
+        for name in ["defaultPlayerTitle", "title", "register", "defaultApps"] {
+            let key = format!("settings.shellPreview.{name}");
+            add(
+                "playback",
+                &key,
+                self.ui.label(&key).to_string(),
+                "Windows 文件关联 资源管理器 file associations",
+            );
+        }
+        for key in ["center.installed", "center.discover", "center.updates"] {
+            add(
+                "plugins",
+                key,
+                self.ui.label(key).to_string(),
+                "插件市场 marketplace",
+            );
+        }
+        for control in NativePlaybackControl::ALL {
+            let key = control.label();
+            add(
+                "toolbar",
+                key,
+                self.ui.label(key).to_string(),
+                control.action(),
+            );
+        }
+        for shortcut in self
+            .ui
+            .shortcut_rows
+            .iter()
+            .chain(self.plugin_shortcuts().iter())
+        {
+            add(
+                "shortcuts",
+                &format!("shortcuts.actions.{}", shortcut.id),
+                shortcut.label.clone(),
+                shortcut.binding.as_deref().unwrap_or(""),
+            );
+        }
+        let empty = results.is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(results)
+            .when(empty, |d| {
+                d.child(
+                    div()
+                        .text_color(self.palette.muted)
+                        .p_3()
+                        .child(self.ui.label("search.empty")),
+                )
+            })
+    }
     pub(super) fn settings_dialog(
         &self,
         section: &str,
@@ -42,18 +196,29 @@ impl PlayerView {
         let width = (size.width - px(if compact { 20. } else { 56. })).min(px(760.));
         let nav_width = px(if compact { 108. } else { 158. });
         let content_padding = px(if compact { 8. } else { 16. });
-        let content = match section {
-            "playback" => self.playback_settings(cx),
-            "toolbar" => self.toolbar_settings(cx),
-            "shortcuts" => self.shortcut_settings(cx),
-            "plugins" => {
-                self.plugin_settings(width - nav_width - content_padding * 2. >= px(430.), cx)
+        let searching = !self.settings_search.query.is_empty();
+        let content = if searching {
+            self.search_settings(cx)
+        } else {
+            match section {
+                "playback" => self.playback_settings(cx),
+                "toolbar" => self.toolbar_settings(cx),
+                "shortcuts" => self.shortcut_settings(cx),
+                "plugins" => {
+                    self.plugin_settings(width - nav_width - content_padding * 2. >= px(430.), cx)
+                }
+                "about" => self.about(cx),
+                _ => self.appearance(cx),
             }
-            "about" => self.about(cx),
-            _ => self.appearance(cx),
         };
         let content = div()
-            .id(SharedString::from(format!("settings-{section}")))
+            .id(SharedString::from(format!(
+                "settings-{section}-{searching}"
+            )))
+            .when_some(
+                self.search_jump.as_ref().filter(|_| !searching),
+                |d, jump| d.track_scroll(&jump.handle),
+            )
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -66,7 +231,7 @@ impl PlayerView {
                     .opacity(motion.target().alpha()),
             );
         #[cfg(windows)]
-        let content = content.when(section == "plugins", |content| {
+        let content = content.when(!searching && section == "plugins", |content| {
             content.track_scroll(&self.plugin_settings_scroll)
         });
         div()
@@ -120,6 +285,15 @@ impl PlayerView {
                                             .font_weight(FontWeight::BOLD)
                                             .child(ui.label("settings.title")),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .mx_2()
+                                    .max_w(px(310.))
+                                    .child(self.search_box(false, cx)),
                             )
                             .child(command(
                                 tooltip(
@@ -208,6 +382,12 @@ impl PlayerView {
             )
             .child(
                 card(palette)
+                    .id("find-native-toolbar")
+                    .anchor_scroll(self.search_anchor("settings.toolbar.native").or_else(|| {
+                        NativePlaybackControl::ALL
+                            .into_iter()
+                            .find_map(|control| self.search_anchor(control.label()))
+                    }))
                     .child(heading(self.ui.label("settings.toolbar.native"), palette))
                     .child(div().flex().flex_wrap().gap_2().children(
                         NativePlaybackControl::ALL.into_iter().map(|control| {
@@ -229,6 +409,8 @@ impl PlayerView {
             )
             .child(
                 card(palette)
+                    .id("find-plugin-toolbar")
+                    .anchor_scroll(self.search_anchor("settings.toolbar.plugins"))
                     .child(heading(self.ui.label("settings.toolbar.plugins"), palette))
                     .when(empty, |el| {
                         el.child(
@@ -349,9 +531,19 @@ impl PlayerView {
                         cx,
                     )),
             )
-            .child(themes)
+            .child(
+                div()
+                    .id("find-theme")
+                    .anchor_scroll(self.search_anchor("settings.appearance.builtInTheme"))
+                    .child(themes),
+            )
             .child(
                 card(palette)
+                    .id("find-accent")
+                    .anchor_scroll(
+                        self.search_anchor("settings.appearance.accent")
+                            .or_else(|| self.search_anchor("settings.appearance.freePick")),
+                    )
                     .child(heading(ui.label("settings.appearance.accent"), palette))
                     .child(accents)
                     .child(
@@ -391,6 +583,8 @@ impl PlayerView {
             )
             .child(
                 card(palette)
+                    .id("find-language")
+                    .anchor_scroll(self.search_anchor("settings.appearance.language"))
                     .child(heading(ui.label("settings.appearance.language"), palette))
                     .child(
                         div()
@@ -401,9 +595,16 @@ impl PlayerView {
             )
     }
 
-    fn opacity_setting(&self, key: &'static str, opacity: f64, cx: &Context<Self>) -> Div {
+    fn opacity_setting(
+        &self,
+        key: &'static str,
+        opacity: f64,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let palette = self.palette;
         div()
+            .id(item_id("find-opacity", key))
+            .anchor_scroll(self.search_anchor(&format!("settings.appearance.{key}")))
             .flex()
             .flex_col()
             .gap_1()
@@ -455,6 +656,8 @@ impl PlayerView {
                     .into_iter()
                     .map(|(label, description, kind, enabled)| {
                         card(palette)
+                            .id(item_id("find-playback", label))
+                            .anchor_scroll(self.search_anchor(label))
                             .child(
                                 div()
                                     .flex()
@@ -481,14 +684,19 @@ impl PlayerView {
                             .child(div().text_color(palette.muted).child(ui.label(description)))
                     }),
             )
-            .child(self.setting_button(
-                "clear-playback-history",
-                "settings.playback.clearHistory",
-                "clearHistory",
-                Value::Null,
-                !ui.history.is_empty(),
-                cx,
-            ));
+            .child(
+                div()
+                    .id("find-history")
+                    .anchor_scroll(self.search_anchor("settings.playback.clearHistory"))
+                    .child(self.setting_button(
+                        "clear-playback-history",
+                        "settings.playback.clearHistory",
+                        "clearHistory",
+                        Value::Null,
+                        !ui.history.is_empty(),
+                        cx,
+                    )),
+            );
         #[cfg(windows)]
         let panel = panel.child(self.explorer_settings(cx));
         panel
@@ -531,6 +739,10 @@ impl PlayerView {
                             )
                         };
                         card(palette)
+                            .id(item_id("find-shortcut", &shortcut.id))
+                            .anchor_scroll(
+                                self.search_anchor(&format!("shortcuts.actions.{}", shortcut.id)),
+                            )
                             .flex_row()
                             .items_center()
                             .justify_between()
@@ -638,7 +850,7 @@ impl PlayerView {
         body
     }
 
-    fn release_settings(&self, cx: &Context<Self>) -> Div {
+    fn release_settings(&self, cx: &Context<Self>) -> Stateful<Div> {
         use super::updates::UpdateStatus;
 
         let ui = &self.ui;
@@ -648,10 +860,21 @@ impl PlayerView {
             UpdateStatus::Idle => ui.label("settings.about.updateIdle"),
             UpdateStatus::Checking => ui.label("settings.about.checkingUpdates"),
             UpdateStatus::Current => ui.label("settings.about.upToDate"),
-            UpdateStatus::Available(update, None) => ui
-                .label("settings.about.updateAvailable")
-                .replace("{version}", &update.version)
-                .into(),
+            UpdateStatus::Available(update, None) => {
+                let title = ui
+                    .label("settings.about.updateAvailable")
+                    .replace("{version}", &update.version);
+                let size = update.size_bytes() as f64 / 1048576.;
+                if update.is_lightweight() {
+                    format!(
+                        "{title} · {} · {size:.1} MiB",
+                        ui.label("settings.about.lite")
+                    )
+                    .into()
+                } else {
+                    format!("{title} · {size:.1} MiB").into()
+                }
+            }
             UpdateStatus::Available(_, Some(error)) => ui
                 .label("settings.about.updateDownloadFailed")
                 .replace("{message}", error)
@@ -688,6 +911,8 @@ impl PlayerView {
                 .into(),
         };
         card(self.palette)
+            .id("find-update")
+            .anchor_scroll(self.search_anchor("settings.about.checkForUpdates"))
             .child(heading(ui.label("settings.about.update"), self.palette))
             .child(div().text_color(self.palette.muted).child(message))
             .when_some(

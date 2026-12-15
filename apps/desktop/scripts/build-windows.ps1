@@ -21,29 +21,33 @@ if (-not $Makensis) { throw 'Install NSIS or pass its makensis.exe path with -Ma
 
 Push-Location -LiteralPath $root
 try {
-    if (-not $SkipBuild) {
-        $rustflags = $env:RUSTFLAGS
-        $encodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
-        $staticCrt = '-Ctarget-feature=+crt-static'
-        try {
-            # An installed player must start on Windows without a separate Visual C++ runtime.
-            if ($null -ne $encodedRustflags) {
-                $env:CARGO_ENCODED_RUSTFLAGS = if ($encodedRustflags) {
-                    $encodedRustflags + [char]0x1F + $staticCrt
-                } else {
-                    $staticCrt
-                }
+    $packManifest = Join-Path $root 'tools/windows-mpv-pack/Cargo.toml'
+    $target = if ($env:CARGO_TARGET_DIR) { (New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR).FullName } else { Join-Path $root 'target' }
+    $packRoot = Join-Path $target 'windows-mpv-pack'
+    $rustflags = $env:RUSTFLAGS
+    $encodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
+    $staticCrt = '-Ctarget-feature=+crt-static'
+    try {
+        # An installed player must start on Windows without a separate Visual C++ runtime.
+        if ($null -ne $encodedRustflags) {
+            $env:CARGO_ENCODED_RUSTFLAGS = if ($encodedRustflags) {
+                $encodedRustflags + [char]0x1F + $staticCrt
             } else {
-                $env:RUSTFLAGS = "$rustflags $staticCrt".Trim()
+                $staticCrt
             }
+        } else {
+            $env:RUSTFLAGS = "$rustflags $staticCrt".Trim()
+        }
+        if (-not $SkipBuild) {
             cargo build --locked --release -p openplayer-desktop --bin openplayer-desktop
             if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE" }
-        } finally {
-            $env:RUSTFLAGS = $rustflags
-            $env:CARGO_ENCODED_RUSTFLAGS = $encodedRustflags
         }
+        cargo build --locked --release --bins --manifest-path $packManifest --target-dir $packRoot
+        if ($LASTEXITCODE -ne 0) { throw "Failed to build the libmpv packaging tools" }
+    } finally {
+        $env:RUSTFLAGS = $rustflags
+        $env:CARGO_ENCODED_RUSTFLAGS = $encodedRustflags
     }
-    $target = if ($env:CARGO_TARGET_DIR) { (Resolve-Path -LiteralPath $env:CARGO_TARGET_DIR).Path } else { Join-Path $root 'target' }
     $app = Join-Path $target 'release/openplayer-desktop.exe'
     $bundle = (New-Item -ItemType Directory -Force -Path (Join-Path $target 'release/bundle/nsis')).FullName
     $installer = Join-Path $bundle "OpenPlayer_$($version)_x64-setup.exe"
@@ -64,12 +68,18 @@ try {
     $lines | Set-Content -LiteralPath $associations -Encoding ascii
 
     $runtime = Get-Item -LiteralPath (Join-Path $mpv 'libmpv-2.dll')
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $runtime.FullName).Hash
+    $archive = Join-Path $packRoot 'libmpv-2.zst'
+    & (Join-Path $packRoot 'release/pack.exe') $runtime.FullName $archive $digest
+    if ($LASTEXITCODE -ne 0) { throw "Failed to pack or verify libmpv" }
     $arguments = @(
         "/DPRODUCT_VERSION=$version"
         "/DPLAYER_EXE=$app"
-        "/DMPV_DLL=$($runtime.FullName)"
+        "/DMPV_ZST=$archive"
+        "/DMPV_UNPACK=$(Join-Path $packRoot 'release/unpack.exe')"
+        "/DZSTD_LICENSE=$(Join-Path $root 'tools/windows-mpv-pack/ZSTD-LICENSE')"
         "/DMPV_DLL_SIZE=$($runtime.Length)"
-        "/DMPV_DLL_SHA256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $runtime.FullName).Hash)"
+        "/DMPV_DLL_SHA256=$digest"
         "/DMPV_LICENSE=$(Join-Path $mpv 'LICENSE.LGPL')"
         "/DAPP_ICON=$(Join-Path $source 'icons/icon.ico')"
         "/DMEDIA_ASSOCIATIONS=$associations"
@@ -78,7 +88,13 @@ try {
     )
     & $Makensis @arguments
     if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE" }
-    Get-Item -LiteralPath $installer
+    $lite = Join-Path $bundle "OpenPlayer_${version}_x64-update-$($digest.ToLowerInvariant()).exe"
+    $liteArguments = @('/DLITE_UPDATE') + @($arguments | ForEach-Object {
+        if ($_ -like '/DINSTALLER=*') { "/DINSTALLER=$lite" } else { $_ }
+    })
+    & $Makensis @liteArguments
+    if ($LASTEXITCODE -ne 0) { throw "NSIS update build failed with exit code $LASTEXITCODE" }
+    Get-Item -LiteralPath $installer,$lite
 } finally {
     Pop-Location
 }

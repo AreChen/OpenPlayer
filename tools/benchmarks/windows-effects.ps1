@@ -8,6 +8,7 @@ param(
     [int]$NeuralGpu = -1,
     [int]$GenerationGpu = -1,
     [string]$Example,
+    [securestring]$TranslationToken,
     [switch]$Trace
 )
 
@@ -15,13 +16,18 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("plugins","native","high-depth","extensions","disclosure")
+$needsRuntime = $Cases -notin @("plugins","native","high-depth","extensions","disclosure","studio")
 $runtimePath = if ($needsRuntime) { (Resolve-Path -LiteralPath $Runtimes).Path }
 $mpv = (Resolve-Path "$root/vendor/native/mpv/windows-x64").Path
 $lab = (New-Item -ItemType Directory -Path "$root/target/xe-stack-bench" -Force).FullName
 $run = (New-Item -ItemType Directory -Path "$lab/$([guid]::NewGuid().ToString('N'))").FullName
 Write-Host "Isolated benchmark in $run"
 $profile = "$run/roaming/dev.openplayer.gpui-smoke-cadence/storage/video-runtimes"
+if ($needsRuntime -or $Cases -in 'plugins','disclosure','extensions') {
+    $fixtures = "$root/crates/openplayer-plugin-runtime/tests/fixtures/api2"
+    $plugins = New-Item -ItemType Directory -Force -Path "$(Split-Path $profile)/plugins"
+    Get-ChildItem -LiteralPath $fixtures -File | Copy-Item -Destination $plugins.FullName
+}
 if ($Cases -eq 'extensions') {
     if (!$Example) { throw 'Supply -Example with the local inspector package directory.' }
     $plugins = New-Item -ItemType Directory -Force -Path "$run/roaming/inspector-fixture"
@@ -76,6 +82,16 @@ try {
     }
     if ($NeuralGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_NR_GPU'] = "$NeuralGpu" }
     if ($GenerationGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_FG_GPU'] = "$GenerationGpu" }
+    if ($Cases -eq 'studio') {
+        if (!$Example) { throw 'Supply -Example with a trusted, extracted AI Subtitles Offline package.' }
+        $storage = Split-Path $profile
+        foreach ($dir in 'plugins','speech') {
+            Copy-Item -LiteralPath "$Example/$dir" -Destination "$storage/$dir" -Recurse -Force
+        }
+        if ($TranslationToken) {
+            $start.Environment['OPENPLAYER_TEST_TRANSLATE'] = [System.Net.NetworkCredential]::new('', $TranslationToken).Password
+        }
+    }
     $proc = [Diagnostics.Process]::Start($start)
     try {
         $log = $proc.StandardError.ReadToEndAsync()

@@ -11,6 +11,8 @@ Run the Rust tests and Clippy on each target. Use a disposable OS account or pro
 
 Before timing a warm folder, check a mix of portrait and landscape clips against individual previews. Repeat after hovering, resorting and relaunching. Check that **Show in folder** selects the requested filename, including spaces and non-ASCII characters.
 
+For Windows 2.3 and later, stage the full installer and the smaller update with both checksums. Check the HTTP request log for a matching libmpv and confirm it requests only the smaller package. With a missing or different runtime the client should choose the full installer. Standalone execution of the smaller package must leave the installation unchanged.
+
 For an installed update, throttle the download and check the byte counter, percentage and speed. Interrupt a transfer and corrupt a package separately. Neither failure should launch setup. Retry a valid update, check that exactly one updated player opens and verify the retained settings. Run the interactive installer separately to check the normal finish page.
 
 Start with Windows. Use the [reference figures](roadmap.md#performance-references) to guide investigation. A measurement alone never blocks a build, merge or release. Report freezes, failure to release resources and lost playback as separate functional issues.

@@ -2,14 +2,18 @@
 
 OpenPlayer 2.0.1 introduced native plugins. This guide covers the API in the current player source. Expand a row in **Settings → Plugins** to see its description, source, permissions and actions. [Release notes](../releases/v2.0.1.md)
 
-| Bundled plugin | Actions |
+Since 2.3.0 the desktop ships the SDK host and no plugin packages. Open **Settings → Plugins → Discover** to fetch compatible stable releases from [the official repository](https://github.com/AreChen/openplayer-plugins/releases). Install individual packages, review their permissions and enable them. On upgrade, reinstall the former bundled tools you use. Saved preferences and runtime directories remain in place. Inspector belongs to the CLI examples and test suite.
+
+Discover requests the latest release's `catalog-v2.json` and displays a complete repository in one batch. The [index generator](https://github.com/AreChen/openplayer-plugins/blob/main/native/catalog/build-index.py) checks each manifest against its GitHub asset digest, pairs it with its own versioned module and records the module size and SHA-256. The player checks schema, source, tag, manifest hash, unique ID, module filename, size and digest format before displaying compatible entries. Module bytes are downloaded and verified only on installation. Repositories without an index fall back to individual release manifests. Discover derives searchable tags from API 2 permissions, with AI identified by a separate AI word in the English name or a segment of the plugin ID. Subtitle capabilities, capture and export, video processing, and opening streams determine the other categories. A plugin can appear in several categories. Uncategorized packages appear in Utilities. Tags do not grant permissions. A plugin version follows its own GitHub release tag and can differ from the player version. For installed plugins the catalog checks the plugin ID, owner, repository, manifest filename and version before offering an update. The installed package is checked again before applying the update. Legacy `manifest.json` folders do not qualify for SDK 2 updates. Install the corresponding SDK 2 plugin through Discover.
+
+| Optional plugin | Actions |
 | --- | --- |
 | [Segment Export](https://github.com/AreChen/openplayer-plugins/tree/main/native/segment-export) | Mark a local video range and export H.264 to MP4 or MKV. |
 | [IPTV](https://github.com/AreChen/openplayer-plugins/tree/main/native/iptv) | Load a direct M3U URL, search groups and channels, then click the current channel to cycle sources. |
 | Network Stream | Open the player's stream URL dialog and play a network source. |
 | Capture Tools | Save PNG, JPEG or WebP screenshots and record the current media as MKV, MP4 or TS. The camera button opens the capture panel. |
 | Subtitle Typography | Extend **Tracks & Subtitles** with font, size, scale, letter spacing, position, color, outline and shadow controls. A Rust guest also offers three quick scale presets in **Settings → Plugins**. |
-| XeFG | Open the player's CUDA XeMFG settings on Windows x64. |
+| XeMFG | Open the player's CUDA XeMFG settings on Windows x64. |
 | DLSS NR | Open the player's neural rendering settings on Windows x64. |
 
 ## Build and install a plugin
@@ -21,9 +25,15 @@ The [official plugin workspace](https://github.com/AreChen/openplayer-plugins/tr
 1. Give the package a unique ID and declare its localized name, actions and required permissions in a `PluginManifest`. Generate the `.opplugin.json` file with the SDK. An action can directly invoke a typed player command.
 2. For behavior that depends on playback state, build a Rust `cdylib` for `wasm32-unknown-unknown`. Export a callback using `openplayer_plugin_sdk::export_plugin!`. It receives the chosen action index and a snapshot containing loaded/paused state, position, duration and subtitle scale. Return the index of the declared command to invoke, or `None` to skip it.
 3. In **Settings → Plugins**, open the plugins folder. Keep `your-plugin.opplugin.json` and its matching `your-plugin.wasm` (if required) together in this folder or one direct subfolder such as `plugins/ins/`. OpenPlayer scans the root first and skips deeper directories.
-4. Choose **Rescan plugins**. Review the listed permissions and enable your plugin. The bundled plugins are enabled on first use. OpenPlayer asks you to enable an external package again after its manifest or code changes.
+4. Choose **Rescan plugins**. Review the listed permissions and enable your plugin. OpenPlayer asks you to enable an external package again after its manifest or code changes.
 
 The native host executes guest code with Wasmi. It limits memory and execution fuel. OpenPlayer validates each action against the package's permissions and handles native commands on behalf of the plugin. [Package and permission definitions](../../crates/openplayer-plugin-sdk/src/manifest.rs)
+
+## SDK 2.3
+
+[AI Subtitles](services.md) is an optional Windows x64 plugin. The player installer contains no translation worker, speech engine or model.
+
+The [Service runtime](services.md) adds a Windows x64 process with bounded JSON messages. Use the plugin center for discovery, installation, updates and rollback. API 2 Wasm views and native video providers keep their existing contracts.
 
 ## SDK 2.2
 

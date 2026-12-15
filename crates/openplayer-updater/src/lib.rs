@@ -57,10 +57,43 @@ pub struct Update {
     name: String,
     size: u64,
     checksum_size: u64,
+    #[cfg(any(windows, test))]
+    fallback: Option<Box<Update>>,
     source: Source,
 }
 
 impl Update {
+    #[cfg(any(windows, test))]
+    pub fn full_package(&self) -> Option<Self> {
+        self.fallback.as_deref().cloned()
+    }
+
+    #[cfg(any(windows, test))]
+    fn prefer_lite(mut self, release: &Release, digest: &str) -> Self {
+        let name = format!("OpenPlayer_{}_x64-update-{digest}.exe", self.version);
+        if let Some(size) = release.asset_size(&name, self.size.saturating_sub(1))
+            && let Some(checksum_size) =
+                release.asset_size(&format!("{name}.sha256"), CHECKSUM_LIMIT)
+        {
+            self.fallback = Some(Box::new(self.clone()));
+            self.name = name;
+            self.size = size;
+            self.checksum_size = checksum_size;
+        }
+        self
+    }
+
+    pub fn is_lightweight(&self) -> bool {
+        #[cfg(any(windows, test))]
+        {
+            self.fallback.is_some()
+        }
+        #[cfg(not(any(windows, test)))]
+        {
+            false
+        }
+    }
+
     pub fn size_bytes(&self) -> u64 {
         self.size
     }
@@ -71,6 +104,8 @@ pub struct DownloadedUpdate {
     path: PathBuf,
     size: u64,
     sha256: [u8; 32],
+    #[cfg(windows)]
+    pub full_package: Option<Update>,
 }
 
 impl DownloadedUpdate {
@@ -181,6 +216,25 @@ fn check_from(
     Ok(newest.map(|(_, update)| update))
 }
 
+#[cfg(any(windows, test))]
+fn runtime_digest(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || !(1..=PACKAGE_LIMIT).contains(&metadata.len()) {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut block = vec![0; 256 * 1024];
+    loop {
+        let n = file.read(&mut block).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&block[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
 fn latest_update(
     releases: impl IntoIterator<Item = Release>,
     current: Version,
@@ -188,6 +242,8 @@ fn latest_update(
     arch: &str,
     source: &Source,
 ) -> Option<(Version, Update)> {
+    #[cfg(any(windows, test))]
+    let digest = std::sync::OnceLock::new();
     releases
         .into_iter()
         .filter(|release| !release.draft && !release.prerelease)
@@ -201,17 +257,29 @@ fn latest_update(
             let name = target.asset_name(&version_text, arch)?;
             let size = release.asset_size(&name, PACKAGE_LIMIT)?;
             let checksum_size = release.asset_size(&format!("{name}.sha256"), CHECKSUM_LIMIT)?;
-            Some((
-                version,
-                Update {
-                    version: version_text,
-                    tag: release.tag_name,
-                    name,
-                    size,
-                    checksum_size,
-                    source: source.clone(),
-                },
-            ))
+            let full = Update {
+                version: version_text,
+                tag: release.tag_name.clone(),
+                name,
+                size,
+                checksum_size,
+                #[cfg(any(windows, test))]
+                fallback: None,
+                source: source.clone(),
+            };
+            #[cfg(any(windows, test))]
+            if matches!(target, Target::WindowsNsis)
+                && release
+                    .assets
+                    .iter()
+                    .any(|a| a.name.contains("_x64-update-"))
+                && let Some(hash) = digest.get_or_init(|| {
+                    runtime_digest(&std::env::current_exe().ok()?.with_file_name("libmpv-2.dll"))
+                })
+            {
+                return Some((version, full.prefer_lite(&release, hash)));
+            }
+            Some((version, full))
         })
         .max_by_key(|(version, _)| *version)
 }
@@ -287,6 +355,8 @@ pub fn download_with_progress(
     Ok(DownloadedUpdate {
         path: directory.keep().join(&update.name),
         size: update.size,
+        #[cfg(windows)]
+        full_package: update.full_package(),
         sha256,
     })
 }

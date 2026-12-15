@@ -102,6 +102,18 @@ export async function withFixture(path, tag, mode, body) {
   const hashPath = `/AreChen/OpenPlayer/releases/download/${tag}/${name}.sha256`;
   const assetPath = `/AreChen/OpenPlayer/releases/download/${tag}/${name}`;
   const sizes = await Promise.all([stat(path), stat(checksum)].map(async (file) => (await file).size));
+  const assets = [name, `${name}.sha256`].map((asset, index) => ({
+    name: asset, state: "uploaded", size: sizes[index],
+  }));
+  // A Lite release must always advertise a full fallback. Serve only the expected
+  // update below so an unexpected full download fails this upgrade smoke test.
+  if (name.includes("_x64-update-")) {
+    const full = `OpenPlayer_${tag.slice(1)}_x64-setup.exe`;
+    for (const file of [full, `${full}.sha256`]) {
+      const { size } = await stat(resolve(path, "..", file));
+      assets.push({ name: file, state: "uploaded", size });
+    }
+  }
   const requests = [];
   const server = createServer((request, response) => {
     requests.push(new URL(request.url, "http://127.0.0.1").pathname);
@@ -115,9 +127,7 @@ export async function withFixture(path, tag, mode, body) {
         tag_name: tag,
         draft: false,
         prerelease: false,
-        assets: [name, `${name}.sha256`].map((asset, index) => ({
-          name: asset, state: "uploaded", size: sizes[index],
-        })),
+        assets,
       }] : [];
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(JSON.stringify(releases));

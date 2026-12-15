@@ -159,7 +159,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn explorer_settings(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn explorer_settings(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let preview = &self.explorer_preview;
         let palette = self.palette;
         let count = preview.selected.len();
@@ -179,6 +179,11 @@ impl PlayerView {
             }
         });
         card(palette)
+            .id("find-shell")
+            .anchor_scroll(
+                self.search_anchor("settings.shellPreview.title")
+                    .or_else(|| self.search_anchor("settings.shellPreview.register")),
+            )
             .child(heading(self.explorer_label("title"), palette))
             .child(
                 div()

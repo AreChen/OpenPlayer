@@ -1,0 +1,149 @@
+//! A release index is data only. URLs are constructed from the subscribed
+//! GitHub repository, package filename and stable tag, never from index URLs.
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Index {
+    schema: u32,
+    source: String,
+    entries: Vec<Entry>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    tag: String,
+    manifest: String,
+    digest: String,
+    module: Option<Module>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Module {
+    name: String,
+    size: usize,
+    digest: String,
+}
+
+fn digest(value: &str) -> Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    hex::decode_to_slice(
+        value.strip_prefix("sha256:").context("Missing SHA-256")?,
+        &mut bytes,
+    )?;
+    Ok(bytes)
+}
+
+fn parse(source: &str, bytes: &[u8]) -> Result<Vec<Listing>> {
+    let index: Index = serde_json::from_slice(bytes)?;
+    ensure!(
+        index.schema == 2
+            && source.eq_ignore_ascii_case(&index.source)
+            && (1..=128).contains(&index.entries.len()),
+        "Invalid catalog source or size"
+    );
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    for entry in index.entries {
+        ensure!(
+            entry.manifest.len() <= MAX_MANIFEST
+                && Sha256::digest(entry.manifest.as_bytes()).as_slice() == digest(&entry.digest)?,
+            "Invalid catalog manifest digest"
+        );
+        let manifest =
+            PluginManifest::from_json(entry.manifest.as_bytes()).map_err(anyhow::Error::msg)?;
+        let repo = manifest
+            .repository
+            .as_ref()
+            .context("Missing catalog repository")?;
+        let version = Version::parse(&manifest.version)?;
+        ensure!(
+            version.pre.is_empty()
+                && entry.tag == format!("v{version}")
+                && format!("{}/{}", repo.owner, repo.name).eq_ignore_ascii_case(source)
+                && seen.insert(manifest.id.clone()),
+            "Invalid catalog package identity"
+        );
+        let module = match (manifest.runtime, entry.module) {
+            (None, None) => None,
+            (Some(runtime), Some(file)) => {
+                let stem = repo
+                    .manifest
+                    .strip_suffix(PACKAGE_SUFFIX)
+                    .context("Invalid catalog filename")?;
+                ensure!(
+                    file.name == format!("{stem}.{}", runtime.extension())
+                        && (1..=crate::module_limit(Some(runtime))).contains(&file.size),
+                    "Invalid catalog module"
+                );
+                digest(&file.digest)?;
+                Some(ReleaseAsset {
+                    file: Asset {
+                        name: file.name,
+                        state: "uploaded".into(),
+                        size: file.size,
+                        digest: Some(file.digest),
+                    },
+                    checksum: None,
+                })
+            }
+            _ => anyhow::bail!("Catalog runtime mismatch"),
+        };
+        if crate::views::check_host(&manifest).is_err()
+            || manifest
+                .runtime
+                .is_some_and(|r| r != Runtime::Wasm && !cfg!(all(windows, target_arch = "x86_64")))
+        {
+            continue;
+        }
+        items.push(Listing {
+            manifest,
+            tag: entry.tag,
+            module,
+            embedded: None,
+        });
+    }
+    Ok(items)
+}
+
+pub(super) fn fetch(client: &Client, source: &str) -> Result<Vec<Listing>> {
+    let response = client
+        .get(format!(
+            "https://github.com/{source}/releases/latest/download/catalog-v2.json"
+        ))
+        .timeout(Duration::from_secs(12))
+        .send()?
+        .error_for_status()?;
+    parse(source, &small_body(response, RELEASE_LIST_LIMIT)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_matching_verified_packages_are_accepted() -> Result<()> {
+        let text = include_str!("../../../tests/fixtures/api2/subtitle-typography.opplugin.json");
+        let m = PluginManifest::from_json(text.as_bytes()).map_err(anyhow::Error::msg)?;
+        let repo = m.repository.unwrap();
+        let source = format!("{}/{}", repo.owner, repo.name);
+        let hash = format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())));
+        let mut doc = json!({"schema":2,"source":source,"entries":[{"tag":format!("v{}",m.version),"manifest":text,"digest":hash,
+            "module":{"name":repo.manifest.replace(PACKAGE_SUFFIX,".wasm"),"size":123,"digest":hash}}]});
+        let parse_doc = |d: &serde_json::Value| parse(&source, &serde_json::to_vec(d).unwrap());
+        assert_eq!(parse_doc(&doc)?.len(), 1);
+        assert!(parse("other/repo", &serde_json::to_vec(&doc)?).is_err());
+        for (field, value) in [
+            ("tag", json!("v9.0.0")),
+            ("digest", json!("bad")),
+            ("module", serde_json::Value::Null),
+        ] {
+            let mut bad = doc.clone();
+            bad["entries"][0][field] = value;
+            assert!(parse_doc(&bad).is_err());
+        }
+        doc["entries"][0]["module"]["name"] = json!("../other.dll");
+        assert!(parse_doc(&doc).is_err());
+        Ok(())
+    }
+}

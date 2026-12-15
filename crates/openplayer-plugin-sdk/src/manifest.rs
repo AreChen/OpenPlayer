@@ -41,6 +41,11 @@ fn human_text(text: &str, limit: usize) -> bool {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Permission {
+    Service,
+    AudioRead,
+    SubtitleRead,
+    SubtitleWrite,
+    MediaInfo,
     NativeView,
     PlaybackRead,
     BrowserSelection,
@@ -77,6 +82,10 @@ impl NativePanel {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum HostAction {
+    OpenService {
+        #[serde(rename = "minimumHostVersion")]
+        minimum_host_version: String,
+    },
     OpenView {
         view: crate::View,
     },
@@ -112,6 +121,7 @@ pub enum HostAction {
 impl HostAction {
     pub fn permission(&self) -> Permission {
         match self {
+            Self::OpenService { .. } => Permission::Service,
             Self::OpenView { .. } => Permission::NativeView,
             Self::OpenPanel { panel } => panel.permission(),
             Self::OpenStreamDialog => Permission::OpenStream,
@@ -214,6 +224,7 @@ pub struct Action {
 pub enum Runtime {
     Wasm,
     Native,
+    Service,
 }
 
 impl Runtime {
@@ -221,6 +232,7 @@ impl Runtime {
         match self {
             Self::Wasm => "wasm",
             Self::Native => "dll",
+            Self::Service => "exe",
         }
     }
 }
@@ -288,7 +300,7 @@ impl PluginRepository {
         format!("https://github.com/{}/{}", self.owner, self.name)
     }
 
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         let owner = self.owner.as_bytes();
         let valid_name = |text: &str, limit| {
             !matches!(text, "" | "." | "..")
@@ -391,6 +403,28 @@ impl PluginManifest {
             return Err(
                 "expected a GitHub owner, repository and .opplugin.json release asset".into(),
             );
+        }
+        let service = self.runtime == Some(Runtime::Service);
+        if service != self.permissions.contains(&Permission::Service)
+            || self
+                .actions
+                .iter()
+                .any(|a| service != matches!(a.command, HostAction::OpenService { .. }))
+            || (service && self.actions.len() != 1)
+        {
+            return Err(
+                "Service packages require the service permission and one openService action".into(),
+            );
+        }
+        if let HostAction::OpenService {
+            minimum_host_version,
+        } = &self.actions[0].command
+        {
+            let version =
+                semver::Version::parse(minimum_host_version).map_err(|e| e.to_string())?;
+            if version.major != 2 || version.minor < 3 || !version.pre.is_empty() {
+                return Err("Expected a stable service host version >= 2.3.0".into());
+            }
         }
         if self.runtime == Some(Runtime::Native)
             && !(self.actions.len() == 1

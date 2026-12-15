@@ -1,3 +1,4 @@
+pub mod catalog;
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -12,13 +13,13 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{MAX_MANIFEST, MAX_WASM, PACKAGE_SUFFIX, Package, PluginRegistry, read_file};
+use super::{MAX_MANIFEST, PACKAGE_SUFFIX, Package, PluginRegistry, read_file};
 use openplayer_updater::{github_release_client, parse_checksum, small_body};
 
 const RELEASE_PAGE_SIZE: usize = 50;
 const RELEASE_LIST_LIMIT: usize = 4 * 1024 * 1024;
 const CHECKSUM_LIMIT: usize = 1024;
-const STORED_UPDATE_LIMIT: usize = 2 * (MAX_MANIFEST + MAX_WASM) + 1024;
+const STORED_UPDATE_LIMIT: usize = 2 * (MAX_MANIFEST + super::MAX_SERVICE) + 1024;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Deserialize)]
@@ -138,7 +139,7 @@ impl PluginRegistry {
                 repository,
                 &update.tag,
                 asset,
-                MAX_WASM,
+                super::module_limit(update.manifest.runtime),
                 Instant::now() + NETWORK_TIMEOUT,
             )?)
         } else {
@@ -189,7 +190,10 @@ fn select_update(
                     .context("Invalid plugin manifest filename")?;
                 Some(
                     release
-                        .asset(&format!("{stem}.{}", runtime.extension()), MAX_WASM)
+                        .asset(
+                            &format!("{stem}.{}", runtime.extension()),
+                            super::module_limit(Some(runtime)),
+                        )
                         .context("Plugin release is missing its runtime module")?,
                 )
             } else {
@@ -346,7 +350,7 @@ pub(super) fn load(directory: &Path, current: &Package) -> Result<Option<Package
         .guest_hex
         .map(|encoded| {
             ensure!(
-                encoded.len() <= 2 * MAX_WASM,
+                encoded.len() <= 2 * super::module_limit(cached.manifest.runtime),
                 "Stored guest exceeds the package size limit"
             );
             hex::decode(encoded).context("Read stored module")
@@ -374,7 +378,7 @@ fn store(
     );
     if let Some(bytes) = &guest {
         ensure!(
-            bytes.len() <= MAX_WASM,
+            bytes.len() <= super::module_limit(update.manifest.runtime),
             "Downloaded guest exceeds the package size limit"
         );
         super::check_module(&update.manifest, bytes).map_err(anyhow::Error::msg)?;
@@ -409,6 +413,12 @@ fn store(
     // Manifest and guest move together on the same filesystem. A failed
     // write or validation never replaces either of the installed files.
     let path = update_path(directory, &snapshot.manifest.id);
+    let previous = directory.join(format!(".{}.previous", snapshot.manifest.id));
+    if installed.updated(&snapshot.manifest.id) {
+        catalog::atomic_replace(&previous, &read_file(&path, STORED_UPDATE_LIMIT)?)?;
+    } else if previous.is_file() {
+        fs::remove_file(previous)?;
+    }
     let mut staged = tempfile::NamedTempFile::new_in(directory).context("Stage plugin update")?;
     staged.write_all(&bytes).context("Write plugin update")?;
     staged.as_file().sync_all().context("Flush plugin update")?;
@@ -423,18 +433,14 @@ mod tests {
     fn sample(wasm: bool) -> Result<(PluginManifest, Option<Vec<u8>>)> {
         let (json, guest): super::super::Builtin = if wasm {
             (
-                include_bytes!(
-                    "../../../apps/desktop/native/assets/plugins/subtitle-typography.opplugin.json"
-                ),
+                include_bytes!("../tests/fixtures/api2/subtitle-typography.opplugin.json"),
                 Some(include_bytes!(
-                    "../../../apps/desktop/native/assets/plugins/subtitle-typography.wasm"
+                    "../tests/fixtures/api2/subtitle-typography.wasm"
                 )),
             )
         } else {
             (
-                include_bytes!(
-                    "../../../apps/desktop/native/assets/plugins/capture-tools.opplugin.json"
-                ),
+                include_bytes!("../tests/fixtures/api2/capture-tools.opplugin.json"),
                 None,
             )
         };
@@ -581,6 +587,40 @@ mod tests {
         assert!(!updated.bundled);
         assert_ne!(updated.approval_key, bundled.approval_key);
         assert_eq!(updated.manifest.version, "1.3.0");
+        Ok(())
+    }
+
+    #[test]
+    fn two_updates_and_two_rollbacks_preserve_the_original_package() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let (m, _) = sample(false)?;
+        let file = root.join("example.opplugin.json");
+        fs::write(&file, serde_json::to_vec(&m)?)?;
+        for v in ["1.1.0", "1.2.0"] {
+            let registry = PluginRegistry::load(root, &[]);
+            let mut next = m.clone();
+            next.version = v.into();
+            let update = PluginUpdate {
+                manifest: next,
+                version: v.into(),
+                guest: None,
+                tag: format!("v{v}"),
+                previous_approval: registry.approval_key(&m.id).unwrap().into(),
+            };
+            registry.install_update(&m.id, &update, root)?;
+        }
+        for expected in ["1.1.0", "1.0.0"] {
+            PluginRegistry::load(root, &[]).rollback(root, &m.id)?;
+            assert_eq!(
+                PluginRegistry::load(root, &[])
+                    .plugin(&m.id)
+                    .unwrap()
+                    .version,
+                expected
+            );
+        }
+        assert_eq!(fs::read(&file)?, serde_json::to_vec(&m)?);
         Ok(())
     }
 }

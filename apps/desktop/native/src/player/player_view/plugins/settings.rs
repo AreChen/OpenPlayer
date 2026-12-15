@@ -128,6 +128,9 @@ impl PlayerView {
 
     pub(in crate::player) fn plugin_settings(&self, wide: bool, cx: &Context<Self>) -> Div {
         let palette = self.palette;
+        if self.plugins.studio.open {
+            return self.studio_page(cx);
+        }
         let ui = &self.ui;
         let chinese = locale::resolve_language(&ui.language) == "zh-CN";
         let panel = div()
@@ -144,7 +147,7 @@ impl PlayerView {
                     .child(
                         div()
                             .flex_1()
-                            .child(heading(ui.label("settings.nav.plugins"), palette)),
+                            .child(heading(ui.label("center.title"), palette)),
                     )
                     .child(command(
                         text_button(
@@ -193,27 +196,47 @@ impl PlayerView {
             return panel;
         };
         panel
-            .children(registry.plugins().map(|plugin| {
-                let open = self.plugins.expanded_plugin.as_deref() == Some(plugin.id.as_str());
-                let enabled = self.is_plugin_enabled(registry, &plugin.id);
-                let motion = self.plugins.detail_motion.get(&plugin.id);
-                let progress = motion.map_or(0., |motion| motion.progress);
-                div()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .rounded(px(12.))
-                    .bg(palette.strong)
-                    .border_1()
-                    .border_color(palette.line)
-                    .child(self.plugin_summary(plugin, chinese, enabled, wide, progress, cx))
-                    .when_some(motion, |card, motion| {
-                        card.child(motion.body(
-                            self.plugin_details(plugin, enabled, chinese, wide, cx),
-                            open,
-                        ))
+            .child(self.center_controls(cx))
+            .children(
+                registry
+                    .plugins()
+                    .filter(|plugin| match self.plugins.center.page {
+                        0 => true,
+                        2 => matches!(
+                            self.plugins.updates.get(&plugin.id),
+                            Some(
+                                super::updates::UpdateStatus::Available(_)
+                                    | super::updates::UpdateStatus::Failed(_)
+                                    | super::updates::UpdateStatus::Installing
+                            )
+                        ),
+                        _ => false,
                     })
-            }))
+                    .map(|plugin| {
+                        let open =
+                            self.plugins.expanded_plugin.as_deref() == Some(plugin.id.as_str());
+                        let enabled = self.is_plugin_enabled(registry, &plugin.id);
+                        let motion = self.plugins.detail_motion.get(&plugin.id);
+                        let progress = motion.map_or(0., |motion| motion.progress);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .rounded(px(12.))
+                            .bg(palette.strong)
+                            .border_1()
+                            .border_color(palette.line)
+                            .child(
+                                self.plugin_summary(plugin, chinese, enabled, wide, progress, cx),
+                            )
+                            .when_some(motion, |card, motion| {
+                                card.child(motion.body(
+                                    self.plugin_details(plugin, enabled, chinese, wide, cx),
+                                    open,
+                                ))
+                            })
+                    }),
+            )
             .children(registry.diagnostics().iter().map(|message| {
                 div()
                     .text_size(px(12.))
@@ -341,12 +364,14 @@ impl PlayerView {
     ) -> Div {
         let palette = self.palette;
         let ui = &self.ui;
-        let trusted_only = plugin.runtime == Some(openplayer_plugin_sdk::Runtime::Native)
-            && self
-                .plugins
-                .registry
-                .as_ref()
-                .is_some_and(|r| !r.is_bundled(&plugin.id));
+        let trusted_only = matches!(
+            plugin.runtime,
+            Some(openplayer_plugin_sdk::Runtime::Native | openplayer_plugin_sdk::Runtime::Service)
+        ) && self
+            .plugins
+            .registry
+            .as_ref()
+            .is_some_and(|r| !r.is_bundled(&plugin.id));
         let actions = plugin
             .actions
             .iter()
@@ -355,7 +380,16 @@ impl PlayerView {
                 command(
                     text_button(
                         item_id(&plugin.id, &action.id),
-                        action.label.get(chinese).to_owned(),
+                        if self
+                            .plugins
+                            .service_job
+                            .as_ref()
+                            .is_some_and(|t| t.id == plugin.id)
+                        {
+                            ui.label("studio.stop").to_string()
+                        } else {
+                            action.label.get(chinese).to_owned()
+                        },
                         palette,
                         action.command.panel().is_some(),
                     )
@@ -440,6 +474,7 @@ impl PlayerView {
                 )
             })
             .children(self.plugin_repository_controls(plugin, cx))
+            .child(self.package_controls(plugin, cx))
             .child(
                 div()
                     .flex()
@@ -512,8 +547,13 @@ impl PlayerView {
     }
 }
 
-fn permission_label(permission: Permission) -> &'static str {
+pub(super) fn permission_label(permission: Permission) -> &'static str {
     match permission {
+        Permission::Service => "plugins.service",
+        Permission::MediaInfo => "plugins.mediaInfo",
+        Permission::AudioRead => "plugins.audioRead",
+        Permission::SubtitleRead => "plugins.subtitleRead",
+        Permission::SubtitleWrite => "plugins.subtitleWrite",
         Permission::NativeView => "plugins.nativeView",
         Permission::BrowserSelection => "plugins.browserSelection",
         Permission::PlaybackRead => "plugins.playbackRead",

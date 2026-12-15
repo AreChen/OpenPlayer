@@ -106,6 +106,12 @@ pub(in crate::player) fn install(
     if let Some(s) = smoke {
         s.record(&format!("installer-exit:{}", status.code().unwrap_or(-1)));
     }
+    // Lite setup detected a changed or missing runtime before closing the player.
+    if status.code() == Some(23)
+        && let Some(full) = installer.full_package.clone()
+    {
+        return Ok(InstallResult::NeedsFull(full));
+    }
     ensure!(
         status.success() || (smoke.is_some() && status.code() == Some(1)),
         "OpenPlayer Setup exited with {status}"

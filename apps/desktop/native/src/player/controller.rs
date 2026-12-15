@@ -283,6 +283,10 @@ impl Controller {
         !self.queue.entries().is_empty()
     }
 
+    pub(super) fn playback_ended(&self) -> bool {
+        self.session.ended()
+    }
+
     pub(super) fn private_session(&self) -> bool {
         self.ui.incognito || self.session.is_private()
     }

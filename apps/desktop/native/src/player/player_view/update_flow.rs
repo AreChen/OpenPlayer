@@ -148,6 +148,14 @@ impl PlayerView {
         cx.spawn(async move |view, cx| {
             let (update, result) = download.await;
             let _ = view.update(cx, |view, cx| {
+                #[cfg(windows)]
+                if result.is_err()
+                    && let Some(full) = update.full_package()
+                {
+                    view.update_status = UpdateStatus::Available(full, None);
+                    view.download_update(cx);
+                    return;
+                }
                 let smoke = view.update_smoke.as_ref();
                 view.update_status = match result {
                     Ok(installer) => {
@@ -196,6 +204,13 @@ impl PlayerView {
             let (version, installer, result) = install.await;
             let _ = view.update(cx, |view, cx| {
                 view.update_status = match result {
+                    #[cfg(windows)]
+                    Ok(updates::InstallResult::NeedsFull(full)) => {
+                        let _ = installer.remove();
+                        view.update_status = UpdateStatus::Available(full, None);
+                        view.download_update(cx);
+                        return;
+                    }
                     #[cfg(windows)]
                     Ok(updates::InstallResult::Ready) => {
                         UpdateStatus::Ready(version, installer, None)

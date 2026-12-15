@@ -19,11 +19,13 @@
 
 ## 插件
 
+2.3.0 开发版将插件独立分发。请在**设置 → 插件中心 → 发现**中安装需要的工具，再确认权限并启用。2.2.0 稳定版仍随播放器提供原有工具。
+
 在**设置 → 插件**中打开片段导出，为本地视频标记起止点并保存为 MP4 或 MKV。IPTV 侧栏可以加载 M3U 地址，搜索频道，按分组浏览。再次选择同一频道即可切换播放源。两个工具都能通过**设置 → 播放栏**添加快捷按钮。
 
 右键单击播放画面即可打开截图录制工具。你可以在**设置 → 快捷键**中为保存 PNG 截图指定按键。Windows x64 用户还可以在播放时按 **Ctrl+Shift+P** 查看帧率和 GPU 耗时。
 
-想开发自己的工具，可以从 [Rust SDK 2.2](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
+想开发自己的工具，可以从 [Rust SDK 2.3](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
 
 ## 下载 OpenPlayer 2.2.0
 

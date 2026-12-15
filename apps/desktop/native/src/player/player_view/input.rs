@@ -134,6 +134,10 @@ impl PlayerView {
             self.quick_open_key(event, window, cx);
             return;
         }
+        if key == "escape" && self.clear_search_focus(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.has_inline_guest() {
             if key == "escape" {
                 self.plugins.view = None;

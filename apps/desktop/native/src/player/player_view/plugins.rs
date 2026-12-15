@@ -1,4 +1,11 @@
 mod capture;
+mod center;
+mod job;
+mod models;
+mod speech;
+mod studio;
+#[cfg(all(test, windows))]
+pub(super) use studio::probe_studio;
 mod extensions;
 #[cfg(windows)]
 pub(super) mod frame_generation;
@@ -39,6 +46,11 @@ pub(super) enum ActionOrigin {
 
 #[derive(Default)]
 pub(super) struct PluginPanel {
+    center: center::Center,
+    pending_tab: Option<u8>,
+    service_job: Option<job::Task>,
+    studio: studio::Studio,
+    model_transfer: Option<models::Transfer>,
     pub(super) view: Option<views::Session>,
     registry: Option<Arc<PluginRegistry>>,
     busy: bool,
@@ -86,6 +98,16 @@ impl PluginPanel {
     }
 }
 impl PlayerView {
+    pub(in crate::player) fn go_to_plugin_tab(&mut self, tab: u8, cx: &mut Context<Self>) {
+        self.plugins.studio.close_panel();
+        self.plugins.view = None;
+        if self.plugins.registry.is_some() {
+            self.center_command(&serde_json::json!(["tab", tab.to_string()]), cx);
+        } else {
+            self.plugins.pending_tab = Some(tab);
+        }
+    }
+
     pub(super) fn load_plugins(&mut self, cx: &mut Context<Self>) {
         if self.plugins.busy {
             return;
@@ -136,7 +158,28 @@ impl PlayerView {
             .updates
             .retain(|_, status| !matches!(status, updates::UpdateStatus::Checking));
         self.plugins.view = None;
+        if !self.plugins.studio.id.is_empty()
+            && self
+                .plugins
+                .registry
+                .as_ref()
+                .and_then(|r| r.approval_key(&self.plugins.studio.id))
+                != registry.approval_key(&self.plugins.studio.id)
+        {
+            self.plugins.model_transfer = None;
+            self.plugins.studio.revoke();
+        }
+        self.plugins
+            .center
+            .init(self.controller.plugin_preference(center::SOURCES));
+        self.plugins.service_job = None;
+        self.plugins.restore_catalog_updates(&registry);
         self.plugins.registry = Some(Arc::new(registry));
+        if let Some(tab) = self.plugins.pending_tab.take()
+            && self.ui.settings.as_deref() == Some("plugins")
+        {
+            self.go_to_plugin_tab(tab, cx);
+        }
         self.reconcile_playback_control_popup();
         self.reconcile_track_plugin(cx);
         self.schedule_samples(cx);
@@ -154,6 +197,19 @@ impl PlayerView {
         }
         let enabled = self.is_plugin_enabled(registry, id);
         self.controller.set_plugin_enabled(key, !enabled);
+        if enabled
+            && self
+                .plugins
+                .service_job
+                .as_ref()
+                .is_some_and(|t| t.id == id)
+        {
+            self.plugins.service_job = None;
+        }
+        if enabled && self.plugins.studio.id == id {
+            self.plugins.model_transfer = None;
+            self.plugins.studio.revoke();
+        }
         if enabled && self.plugins.view.as_ref().is_some_and(|v| v.plugin == id) {
             self.plugins.view = None;
         }
@@ -278,6 +334,9 @@ impl PlayerView {
             return self.open_native_plugin_panel(plugin, panel, origin, cx);
         }
         match effect {
+            HostAction::OpenService { .. } => {
+                self.launch_service(plugin, cx)?;
+            }
             HostAction::OpenStreamDialog => {
                 self.send("closeSettings", Value::Null, cx);
                 self.send("openNetworkStream", Value::Null, cx);

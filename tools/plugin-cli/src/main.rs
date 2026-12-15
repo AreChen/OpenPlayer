@@ -11,6 +11,7 @@ use std::{
 };
 
 const HELP: &str = "openplayer-plugin new <id> <empty-directory>
+openplayer-plugin new-service <id> <empty-directory>
 openplayer-plugin build <project>
 openplayer-plugin check <file.opplugin.json>
 openplayer-plugin test <project>
@@ -21,6 +22,9 @@ fn main() -> Result<()> {
     let verb = args.first().and_then(|s| s.to_str()).unwrap_or("help");
     match (verb, args.as_slice()) {
         ("--help" | "-h" | "help", [] | [_]) => println!("{HELP}"),
+        ("new-service", [_, id, path]) => {
+            service_project(id.to_str().context("invalid ID")?, Path::new(path))?
+        }
         ("new", [_, id, path]) => scaffold(id.to_str().context("invalid ID")?, Path::new(path))?,
         ("check", [_, path]) => {
             let m = PluginRegistry::check_file(Path::new(path)).map_err(anyhow::Error::msg)?;
@@ -36,6 +40,52 @@ fn main() -> Result<()> {
         }
         _ => bail!("{HELP}"),
     }
+    Ok(())
+}
+
+fn service_project(id: &str, path: &Path) -> Result<()> {
+    let manifest = json!({
+        "apiVersion":2,"id":id,"version":"0.1.0","name":{"en":"Playback clock","zhCn":"播放时钟"},
+        "runtime":"service","permissions":["service","playbackRead"],
+        "actions":[{"id":"clock","label":{"en":"Read clock","zhCn":"查看时间"},"command":{"type":"openService","minimumHostVersion":"2.3.0"}}]
+    });
+    let bytes = serde_json::to_vec_pretty(&manifest)?;
+    PluginManifest::from_json(&bytes).map_err(anyhow::Error::msg)?;
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/openplayer-plugin-sdk");
+    let sdk = serde_json::to_string(&sdk)?;
+    fs::create_dir(path).context("choose a new directory")?;
+    fs::create_dir(path.join("src"))?;
+    fs::write(path.join("manifest.json"), bytes)?;
+    fs::write(path.join(".gitignore"), "/target\n")?;
+    fs::write(
+        path.join("rust-toolchain.toml"),
+        include_str!("../../../rust-toolchain.toml"),
+    )?;
+    fs::write(
+        path.join("Cargo.toml"),
+        format!(
+            r#"[package]
+name = "clock-service"
+edition = "2024"
+version = "0.1.0"
+publish = false
+[workspace]
+[dependencies]
+openplayer-plugin-sdk = {{ path = {sdk} }}
+"#
+        ),
+    )?;
+    fs::write(
+        path.join("src/main.rs"),
+        r#"use openplayer_plugin_sdk::service::{serve, Reply};
+fn main() -> std::io::Result<()> {
+    serve(|request| Ok(Reply {
+        message: Some(format!("{} ms", request.position_ms)),
+        ..Reply::default()
+    }))
+}
+"#,
+    )?;
     Ok(())
 }
 
@@ -125,20 +175,25 @@ fn guest(root: &Path, test: bool, runtime: openplayer_plugin_sdk::Runtime) -> Re
         root.join("Cargo.toml").is_file(),
         "missing guest Cargo.toml"
     );
+    let service = runtime == openplayer_plugin_sdk::Runtime::Service;
     if test {
         ensure!(
-            cargo().args(["test", "--lib"]).status()?.success(),
+            cargo()
+                .args(["test", if service { "--bins" } else { "--lib" }])
+                .status()?
+                .success(),
             "guest tests failed"
         );
     }
     let build = cargo()
         .args([
             "build",
-            "--lib",
+            if service { "--bins" } else { "--lib" },
             "--release",
             "--target",
             match runtime {
-                openplayer_plugin_sdk::Runtime::Native => "x86_64-pc-windows-msvc",
+                openplayer_plugin_sdk::Runtime::Native
+                | openplayer_plugin_sdk::Runtime::Service => "x86_64-pc-windows-msvc",
                 _ => "wasm32-unknown-unknown",
             },
             "--message-format=json-render-diagnostics",
@@ -153,9 +208,14 @@ fn guest(root: &Path, test: bool, runtime: openplayer_plugin_sdk::Runtime) -> Re
         }
         let msg: Value = serde_json::from_slice(line)?;
         if msg["reason"] == "compiler-artifact"
+            && (!service || msg["target"]["kind"] == json!(["bin"]))
             && msg["target"]["crate_types"]
                 .as_array()
-                .is_some_and(|types| types.iter().any(|name| name == "cdylib"))
+                .is_some_and(|types| {
+                    types
+                        .iter()
+                        .any(|name| name == if service { "bin" } else { "cdylib" })
+                })
             && let Some(paths) = msg["filenames"].as_array()
         {
             files.extend(
@@ -167,7 +227,7 @@ fn guest(root: &Path, test: bool, runtime: openplayer_plugin_sdk::Runtime) -> Re
             );
         }
     }
-    ensure!(files.len() == 1, "expected one cdylib artifact");
+    ensure!(files.len() == 1, "expected one plugin artifact");
     Ok(fs::read(&files[0])?)
 }
 

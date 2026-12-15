@@ -21,6 +21,9 @@ pub use view::*;
 #[cfg(feature = "manifest")]
 pub mod native;
 
+#[cfg(feature = "manifest")]
+pub mod service;
+
 pub const API_VERSION: u32 = 2;
 
 /// Snapshot taken when the user invokes a plugin action.

@@ -111,15 +111,13 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.15"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
+checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.4.3",
  "once_cell",
- "serde",
  "version_check",
  "zerocopy",
 ]
@@ -253,7 +251,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "zbus 6.5.0",
+ "zbus 6.3.0",
 ]
 
 [[package]]
@@ -811,20 +809,21 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "const-random"
-version = "0.1.20"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d38d4bb3e79c716fd0330d8da84171b0135e59e01076e99f22b75a64c56e952c"
+checksum = "87e00182fe74b066627d63b85fd550ac2998d4b0bd86bfed477a0ae4c7c71359"
 dependencies = [
  "const-random-macro",
 ]
 
 [[package]]
 name = "const-random-macro"
-version = "0.1.18"
+version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d66bb491e9fc48cb3fed9d57df886880a751d540d645ebc86b6d9d35b8fa8457"
+checksum = "f9d839f2a20b0aee515dc581a6172f2321f96cab76c1a38a4c584a194955390e"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.2.17",
+ "once_cell",
  "tiny-keccak",
 ]
 
@@ -1718,10 +1717,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 6.0.0",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -3107,9 +3104,9 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "litrs"
-version = "1.1.0"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
+checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "lock_api"
@@ -3468,7 +3465,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 6.5.0",
+ "zbus 6.3.0",
 ]
 
 [[package]]
@@ -3941,7 +3938,7 @@ dependencies = [
  "serde_bytes",
  "sha2",
  "subtle",
- "zbus 6.5.0",
+ "zbus 6.3.0",
  "zeroize",
  "zgvariant",
 ]
@@ -3958,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-backend-mpv"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
@@ -3967,14 +3964,14 @@ dependencies = [
 
 [[package]]
 name = "openplayer-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "openplayer-media",
 ]
 
 [[package]]
 name = "openplayer-desktop"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -3984,6 +3981,7 @@ dependencies = [
  "gpui-fast",
  "gpui-fast-platform",
  "hex",
+ "http",
  "ignore",
  "image",
  "libc",
@@ -3999,14 +3997,17 @@ dependencies = [
  "openplayer-storage",
  "openplayer-updater",
  "openplayer-video-effects",
+ "pinyin",
  "raw-window-handle",
  "redb",
+ "reqwest",
  "rusty-leveldb",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "url",
  "windows",
  "windows-sys 0.61.2",
@@ -4015,11 +4016,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-media"
-version = "2.2.0"
+version = "2.3.0"
 
 [[package]]
 name = "openplayer-plugin"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4032,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-runtime"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4046,11 +4047,12 @@ dependencies = [
  "tempfile",
  "tokio",
  "wasmi",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "openplayer-plugin-sdk"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "semver",
  "serde",
@@ -4059,7 +4061,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-renderer"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "libmpv2",
@@ -4070,7 +4072,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-storage"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "redb",
@@ -4080,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-updater"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4093,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-video-effects"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4232,9 +4234,9 @@ dependencies = [
 
 [[package]]
 name = "pathfinder_simd"
-version = "0.5.7"
+version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "866282e66a5609f51217181eecb81cf4f2bf78c79d41b662f9cf711e0fcb60ff"
+checksum = "4500030c302e4af1d423f36f3b958d1aecb6c04184356ed5a833bf6b60435777"
 dependencies = [
  "rustc_version",
 ]
@@ -4367,6 +4369,12 @@ name = "pin-project-lite"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+
+[[package]]
+name = "pinyin"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
 
 [[package]]
 name = "piper"
@@ -4635,9 +4643,9 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "rangemap"
-version = "1.9.0"
+version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
+checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 
 [[package]]
 name = "rav1e"
@@ -6046,6 +6054,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
 name = "unicode-properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7136,9 +7153,9 @@ checksum = "ac366ea532fa8ee6a992cec9dea525b1dc284e69702f36c2ab5fbebadc81ec86"
 
 [[package]]
 name = "yeslogic-fontconfig-sys"
-version = "6.0.2"
+version = "6.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2232035104db97d8ded0e24a20d6ba61a0f904e5830d437f411d9a499336224"
+checksum = "1d8b8abf912b9a29ff112e1671c97c33636903d13a69712037190e6805af4f76"
 dependencies = [
  "dlib",
  "once_cell",
@@ -7205,9 +7222,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.5.0"
+version = "6.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a7f9f5dd97fa527c1202ba1cb35d48e07f77d4de8542317c854f7aef22b0668"
+checksum = "6b4aae740b23927ceabed962431abab2cdefb9f7f885e5bbab062da09bf580e4"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -7226,7 +7243,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
- "zbus_macros 6.5.0",
+ "zbus_macros 6.3.0",
  "zbus_utils",
  "zcheapstr",
  "zruntime",
@@ -7273,9 +7290,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.5.0"
+version = "6.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f5aa7f2c4ea81b7ccfb26bafefdb4d1a44dd9d4f82c8426173a3727311743e4"
+checksum = "37c9dd4beaf145c16fcb2902862f50da86e54aed13dd368ddf64a1d17e6b8529"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7321,9 +7338,9 @@ dependencies = [
 
 [[package]]
 name = "zcheapstr"
-version = "1.4.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2da34e7164b75d803c3197b86e6cf61b874106fbd472c5082575a8bc5fbd0907"
+checksum = "939f186d9ecebe044315a5cb6d6f78568bbc21152adc954d5a0c2f58bdbc9920"
 dependencies = [
  "serde",
 ]
@@ -7510,9 +7527,9 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zruntime"
-version = "0.2.4"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac67096b97c00742108c4674db6bb6178adb78c4b66a506b0e4a7a9593aa5d9e"
+checksum = "ce6a55d4f521760475a30f7b96779508fe8c40dc834478709454dd1d5f0ebc72"
 dependencies = [
  "futures-core",
  "futures-io",

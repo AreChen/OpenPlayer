@@ -1,47 +1,14 @@
-//! The desktop supplies the bundled catalog. Runtime policy is shared with the CLI.
-use openplayer_plugin_runtime::{Builtin, PluginRegistry as Registry};
+//! The desktop loads only independently installed packages. No plugin has implicit trust.
+use openplayer_plugin_runtime::PluginRegistry as Registry;
 pub use openplayer_plugin_runtime::{HostAction, PlaybackContext, PluginAction, PluginUpdate};
 use std::path::Path;
-
-const BUILTINS: &[Builtin] = &[
-    (
-        include_bytes!("../assets/plugins/network-stream.opplugin.json"),
-        None,
-    ),
-    (
-        include_bytes!("../assets/plugins/capture-tools.opplugin.json"),
-        None,
-    ),
-    (
-        include_bytes!("../assets/plugins/subtitle-typography.opplugin.json"),
-        Some(include_bytes!("../assets/plugins/subtitle-typography.wasm")),
-    ),
-    (
-        include_bytes!("../assets/plugins/segment-export.opplugin.json"),
-        Some(include_bytes!("../assets/plugins/segment-export.wasm")),
-    ),
-    (
-        include_bytes!("../assets/plugins/iptv.opplugin.json"),
-        Some(include_bytes!("../assets/plugins/iptv.wasm")),
-    ),
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    (
-        include_bytes!("../assets/plugins/xefg.opplugin.json"),
-        Some(include_bytes!("../assets/plugins/xefg.dll")),
-    ),
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    (
-        include_bytes!("../assets/plugins/dlssnr.opplugin.json"),
-        Some(include_bytes!("../assets/plugins/dlssnr.dll")),
-    ),
-];
 
 #[derive(Default)]
 pub struct PluginRegistry(Registry);
 
 impl PluginRegistry {
     pub fn load(directory: &Path) -> Self {
-        Self(Registry::load(directory, BUILTINS))
+        Self(Registry::load(directory, &[]))
     }
 }
 
@@ -60,18 +27,44 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    const FIXTURES: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../crates/openplayer-plugin-runtime/tests/fixtures/api2"
+    );
+    const CAPTURE_JSON: &[u8] = include_bytes!(
+        "../../../../crates/openplayer-plugin-runtime/tests/fixtures/api2/capture-tools.opplugin.json"
+    );
+    const TYPOGRAPHY_JSON: &[u8] = include_bytes!(
+        "../../../../crates/openplayer-plugin-runtime/tests/fixtures/api2/subtitle-typography.opplugin.json"
+    );
+    const TYPOGRAPHY_WASM: &[u8] = include_bytes!(
+        "../../../../crates/openplayer-plugin-runtime/tests/fixtures/api2/subtitle-typography.wasm"
+    );
+
+    #[test]
+    fn clean_install_has_no_plugins() {
+        let root = tempdir().unwrap();
+        let registry = PluginRegistry::load(root.path());
+        assert!(registry.plugins().next().is_none());
+        assert!(registry.diagnostics().is_empty());
+    }
+
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn native_approval_covers_manifest_and_dll() -> anyhow::Result<()> {
         let tmp = tempdir()?;
         let id = "example.filter";
-        let mut meta: serde_json::Value =
-            serde_json::from_slice(include_bytes!("../assets/plugins/dlssnr.opplugin.json"))?;
+        let mut meta: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../../crates/openplayer-plugin-runtime/tests/fixtures/api2/dlssnr.opplugin.json"
+        ))?;
         meta["id"] = id.into();
         let manifest = tmp.path().join("filter.opplugin.json");
         fs::write(&manifest, serde_json::to_vec(&meta)?)?;
         let dll = tmp.path().join("filter.dll");
-        let mut bytes = include_bytes!("../assets/plugins/dlssnr.dll").to_vec();
+        let mut bytes = include_bytes!(
+            "../../../../crates/openplayer-plugin-runtime/tests/fixtures/api2/dlssnr.dll"
+        )
+        .to_vec();
         fs::write(&dll, &bytes)?;
         let first = PluginRegistry::load(tmp.path());
         assert!(first.diagnostics().is_empty(), "{:?}", first.diagnostics());
@@ -99,18 +92,17 @@ mod tests {
     const CAPTURE: &str = "dev.openplayer.capture.tools";
 
     #[test]
-    fn bundled_manifests_dispatch_native_and_rust_wasm_actions() {
+    fn independent_packages_dispatch_native_and_rust_wasm_actions() {
         fn thread_safe<T: Send + Sync>() {}
         thread_safe::<PluginRegistry>();
-        let tmp = tempdir().unwrap();
-        let registry = PluginRegistry::load(&tmp.path().join("missing"));
+        let registry = PluginRegistry::load(Path::new(FIXTURES));
         assert!(
             registry.diagnostics().is_empty(),
             "{:?}",
             registry.diagnostics()
         );
-        assert!(registry.is_bundled(CAPTURE));
-        assert_eq!(registry.approval_key(CAPTURE), Some(CAPTURE));
+        assert!(!registry.is_bundled(CAPTURE));
+        assert_ne!(registry.approval_key(CAPTURE).unwrap(), CAPTURE);
         let context = PlaybackContext::default();
         assert_eq!(
             registry.invoke(CAPTURE, "save-screenshot", context),
@@ -179,7 +171,7 @@ mod tests {
             Component, RecordingFormat, ViewCommand, ViewEvent, ViewRequest,
         };
         let directory = tempdir()?;
-        let registry = PluginRegistry::load(directory.path());
+        let registry = PluginRegistry::load(Path::new(FIXTURES));
         let mut request = ViewRequest {
             action: "open".into(),
             playback: Some(PlaybackContext {
@@ -253,9 +245,14 @@ mod tests {
         manifest.id = "test.replace".into();
         fs::write(&path, manifest.to_json().unwrap())?;
         let wasm = directory.path().join("test.wasm");
-        fs::write(&wasm, BUILTINS[2].1.unwrap())?;
+        fs::write(&wasm, TYPOGRAPHY_WASM)?;
         assert!(Registry::check_file(&path).is_err());
-        fs::write(&wasm, BUILTINS[3].1.unwrap())?;
+        fs::write(
+            &wasm,
+            include_bytes!(
+                "../../../../crates/openplayer-plugin-runtime/tests/fixtures/api2/segment-export.wasm"
+            ),
+        )?;
         let first = Registry::load_single(&path).unwrap();
         manifest.version = "2.1.1".into();
         fs::write(&path, manifest.to_json().unwrap())?;
@@ -285,8 +282,9 @@ mod tests {
     fn a_rescan_preserves_valid_packages_and_rejects_shadowing() {
         let tmp = tempdir().unwrap();
         fs::write(tmp.path().join("broken.opplugin.json"), "{}").unwrap();
-        fs::write(tmp.path().join("duplicate.opplugin.json"), BUILTINS[1].0).unwrap();
-        let mut manifest = PluginManifest::from_json(BUILTINS[1].0).unwrap();
+        fs::write(tmp.path().join("base.opplugin.json"), CAPTURE_JSON).unwrap();
+        fs::write(tmp.path().join("duplicate.opplugin.json"), CAPTURE_JSON).unwrap();
+        let mut manifest = PluginManifest::from_json(CAPTURE_JSON).unwrap();
         manifest.id = "example.capture".into();
         let user_file = tmp.path().join("user.opplugin.json");
         fs::write(&user_file, manifest.to_json().unwrap()).unwrap();
@@ -313,7 +311,7 @@ mod tests {
         let nested = tmp.path().join("ins");
         let deeper = nested.join("assets");
         fs::create_dir_all(&deeper)?;
-        let (json, wasm) = BUILTINS[2];
+        let (json, wasm) = (TYPOGRAPHY_JSON, TYPOGRAPHY_WASM);
         let mut manifest = PluginManifest::from_json(json).unwrap();
         manifest.id = "example.wrapped".into();
         let name = "test.opplugin.json";
@@ -321,12 +319,12 @@ mod tests {
         assert!(before.plugin(&manifest.id).is_none());
         fs::write(nested.join(name), manifest.to_json().unwrap())?;
         fs::write(deeper.join("ignored.opplugin.json"), "{}")?;
-        fs::write(tmp.path().join("test.wasm"), wasm.unwrap())?;
+        fs::write(tmp.path().join("test.wasm"), wasm)?;
         let missing = PluginRegistry::load(tmp.path());
         assert!(missing.plugin(&manifest.id).is_none());
         assert_eq!(missing.diagnostics().len(), 1);
         assert!(missing.diagnostics()[0].contains("ins"));
-        fs::write(nested.join("test.wasm"), wasm.unwrap())?;
+        fs::write(nested.join("test.wasm"), wasm)?;
         let found = PluginRegistry::load(tmp.path());
         assert!(found.diagnostics().is_empty());
         let key = found.approval_key(&manifest.id).unwrap();
@@ -344,7 +342,7 @@ mod tests {
     #[test]
     fn external_module_bytes_are_part_of_the_approved_snapshot() {
         let tmp = tempdir().unwrap();
-        let (json, wasm) = BUILTINS[2];
+        let (json, wasm) = (TYPOGRAPHY_JSON, TYPOGRAPHY_WASM);
         let mut manifest = PluginManifest::from_json(json).unwrap();
         manifest.id = "example.subtitles".into();
         fs::write(
@@ -355,9 +353,9 @@ mod tests {
         let wasm_path = tmp.path().join("custom.wasm");
         let missing = PluginRegistry::load(tmp.path());
         assert_eq!(missing.diagnostics().len(), 1);
-        fs::write(&wasm_path, wasm.unwrap()).unwrap();
+        fs::write(&wasm_path, wasm).unwrap();
         let first = PluginRegistry::load(tmp.path());
-        let mut replacement = wasm.unwrap().to_vec();
+        let mut replacement = wasm.to_vec();
         // Append an empty, named custom section; this is a different, valid guest.
         replacement.extend_from_slice(&[0, 2, 1, b'v']);
         fs::write(&wasm_path, replacement).unwrap();

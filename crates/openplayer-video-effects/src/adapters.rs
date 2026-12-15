@@ -48,6 +48,7 @@ pub struct ComputeAdapter {
     pub id: ComputeGpuId,
     pub name: String,
     pub pci: String,
+    pub cuda_ordinal: i32,
     luid: LUID,
 }
 
@@ -175,6 +176,7 @@ pub fn compute_adapters() -> Result<Vec<ComputeAdapter>> {
             &mut result,
             ComputeAdapter {
                 id: ComputeGpuId(id),
+                cuda_ordinal: ordinal,
                 name,
                 pci,
                 luid,
@@ -269,6 +271,7 @@ mod tests {
     fn adapter(id: u8, luid: u32) -> ComputeAdapter {
         ComputeAdapter {
             id: ComputeGpuId([id; 16]),
+            cuda_ordinal: id as i32,
             name: "RTX 3080 Ti".into(),
             pci: format!("{id:02}:00.0"),
             luid: LUID {

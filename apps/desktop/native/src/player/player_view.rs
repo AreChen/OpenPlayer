@@ -5,6 +5,7 @@ mod input;
 mod media_properties;
 mod plugins;
 mod quick_open;
+mod search_box;
 mod timeline;
 mod update_flow;
 mod volume;
@@ -121,6 +122,9 @@ pub(super) struct PlayerView {
     drag_origin: Option<Point<Pixels>>,
     last_stage_click: Option<(Instant, Point<Pixels>)>,
     pub(super) picker_open: bool,
+    pub(super) search_jump: Option<super::settings::SearchJump>,
+    pub(super) settings_search: search_box::SearchBox,
+    market_search: search_box::SearchBox,
     quick_open: Option<QuickOpen>,
     private_covers: quick_open::PrivateCovers,
     media_properties: Option<MediaProperties>,
@@ -250,6 +254,9 @@ impl PlayerView {
             drag_origin: None,
             last_stage_click: None,
             picker_open: false,
+            search_jump: None,
+            settings_search: search_box::SearchBox::new(false, cx),
+            market_search: search_box::SearchBox::new(true, cx),
             quick_open: None,
             private_covers: Default::default(),
             media_properties: None,
@@ -394,6 +401,14 @@ impl PlayerView {
             self.private_covers = Default::default();
             self.reset_quick_previews(cx);
         }
+        if self.ui.settings != state.settings {
+            self.search_jump = None;
+            self.settings_search = search_box::SearchBox::new(false, cx);
+            if state.settings.is_none() {
+                self.market_search = search_box::SearchBox::new(true, cx);
+            }
+        }
+        self.sync_studio_state(&state);
         self.ui = state;
         self.deliver_guest_events(view_events, cx);
         self.reconcile_track_plugin(cx);
@@ -545,7 +560,19 @@ impl PlayerView {
     }
 
     pub(super) fn send(&mut self, kind: &'static str, value: Value, cx: &mut Context<Self>) {
+        if kind == "settingsSection" && !self.settings_search.query.is_empty() {
+            self.settings_search = search_box::SearchBox::new(false, cx);
+            cx.notify();
+        }
         match kind {
+            "center" => {
+                self.center_command(&value, cx);
+                return;
+            }
+            "studio" => {
+                self.studio_command(&value, cx);
+                return;
+            }
             "reloadPlugins" => {
                 self.load_plugins(cx);
                 return;
@@ -1215,7 +1242,9 @@ impl Render for PlayerView {
         if let Some(frame) = self.renderer.as_ref().and_then(VideoRenderer::frame) {
             overlay = overlay.child(gpui::img(frame).absolute().inset_0().size_full());
         }
-        overlay = overlay.child(self.stage(window, cx));
+        overlay = overlay
+            .child(self.stage(window, cx))
+            .children(self.service_caption(show_chrome));
         #[cfg(windows)]
         if self.monitor {
             let zh = super::locale::resolve_language(&self.ui.language) == "zh-CN";

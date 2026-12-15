@@ -261,6 +261,9 @@ impl PlayerView {
             let mut saved = self
                 .controller
                 .plugin_preference(&approval)
+                // 2.2 stored these preferences under the bundled provider ID.
+                // Only values declared by the newly approved provider are used.
+                .or_else(|| self.controller.plugin_preference(plugin))
                 .and_then(|s| {
                     serde_json::from_str::<std::collections::BTreeMap<String, String>>(&s).ok()
                 })
@@ -1107,25 +1110,14 @@ impl PlayerView {
         }
         let source = source.to_owned();
         let approval = panel.approval.clone();
-        let module = registry
-            .native_module(&panel.plugin, &approval)
-            .or_else(|| {
-                // Legacy API 2 panel-only plugins invoke the shipped provider.
-                if registry.plugin(&panel.plugin)?.runtime
-                    == Some(openplayer_plugin_sdk::Runtime::Native)
-                {
-                    return None;
-                }
-                let id = match effect {
-                    VideoEffect::NeuralRendering => "dev.openplayer.dlssnr",
-                    VideoEffect::FrameGeneration => "dev.openplayer.xefg",
-                };
-                registry
-                    .is_bundled(id)
-                    .then(|| registry.native_module(id, id))
-                    .flatten()
+        let Some(module) = registry.native_module(&panel.plugin, &approval) else {
+            panel.error = Some(EffectError {
+                label: "plugins.enhancementProvider",
+                detail: None,
             });
-        let Some(module) = module else { return };
+            cx.notify();
+            return;
+        };
         let verify = cx
             .background_executor()
             .spawn(async move { choice.verify(&directory, &module) });

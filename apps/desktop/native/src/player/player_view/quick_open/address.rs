@@ -17,6 +17,7 @@ pub(in crate::player::player_view) struct AddressInput {
     focus: FocusHandle,
     geometry: RefCell<Option<TextGeometry>>,
     dragging: bool,
+    secret: bool,
 }
 
 impl AddressInput {
@@ -30,15 +31,34 @@ impl AddressInput {
             focus: cx.focus_handle(),
             geometry: RefCell::new(None),
             dragging: false,
+            secret: false,
         }
     }
 
-    pub(super) fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::player::player_view) fn password(cx: &mut Context<Self>) -> Self {
+        Self {
+            secret: true,
+            ..Self::new(String::new(), cx)
+        }
+    }
+    fn display_text(&self) -> String {
+        // Secret fields only accept ASCII tokens so byte offsets stay aligned.
+        if self.secret {
+            "*".repeat(self.text.len())
+        } else {
+            self.text.clone()
+        }
+    }
+    pub(in crate::player::player_view) fn focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.focus.focus(window, cx);
         self.move_selection(0, self.text.len(), window, cx);
     }
 
-    pub(super) fn text(&self) -> &str {
+    pub(in crate::player::player_view) fn text(&self) -> &str {
         &self.text
     }
 
@@ -46,7 +66,7 @@ impl AddressInput {
         self.marked.is_none().then_some(&self.text)
     }
 
-    pub(super) fn is_focused(&self, window: &Window) -> bool {
+    pub(in crate::player::player_view) fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
     }
 
@@ -81,6 +101,9 @@ impl AddressInput {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.secret && !text.is_ascii() {
+            return;
+        }
         let text = text.lines().next().unwrap_or_default();
         let maximum = 32_767usize
             .saturating_sub(self.text.chars().count() - self.text[range.clone()].chars().count());
@@ -151,6 +174,7 @@ impl AddressInput {
         let selected = self.selected();
         match (key, modifiers.control) {
             ("a", true) => self.move_selection(0, self.text.len(), window, cx),
+            ("c" | "x", true) if self.secret => {}
             ("c" | "x", true) if !selected.is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     self.text[selected.clone()].into(),
@@ -202,7 +226,11 @@ impl EntityInputHandler for AddressInput {
     ) -> Option<String> {
         let range = byte_range(&self.text, range);
         *adjusted_range = Some(utf16_range(&self.text, range.clone()));
-        Some(self.text[range].to_owned())
+        if self.secret {
+            Some("*".repeat(range.len()))
+        } else {
+            Some(self.text[range].to_owned())
+        }
     }
 
     fn selected_text_range(
@@ -328,7 +356,7 @@ pub(in crate::player::player_view) fn input_field(
     cx: &App,
 ) -> Div {
     let state = input.read(cx);
-    let text = state.text.clone();
+    let text = state.display_text();
     let placeholder = placeholder.filter(|_| text.is_empty());
     let selected = state.selected();
     let caret = state.caret;

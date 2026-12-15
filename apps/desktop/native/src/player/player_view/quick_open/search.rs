@@ -28,7 +28,7 @@ pub(super) struct QuickSearch {
     pub(super) input: Entity<AddressInput>,
     pub(super) results: Option<DirectoryEntries>,
     pub(super) truncated: bool,
-    query: Vec<String>,
+    query: crate::player::search::Query,
     _observer: Subscription,
     work: Option<SearchWork>,
 }
@@ -84,7 +84,7 @@ impl PlayerView {
                 input,
                 results: None,
                 truncated: false,
-                query: Vec::new(),
+                query: Default::default(),
                 _observer: observer,
                 work: None,
             }
@@ -111,7 +111,7 @@ impl PlayerView {
         }
     }
 
-    fn update_quick_search(&mut self, query: Vec<String>, cx: &mut Context<Self>) {
+    fn update_quick_search(&mut self, query: crate::player::search::Query, cx: &mut Context<Self>) {
         if let Some(search) = self
             .quick_open
             .as_mut()
@@ -212,15 +212,15 @@ impl PlayerView {
     }
 }
 
-fn search_tokens(query: &str) -> Vec<String> {
-    query.split_whitespace().map(str::to_lowercase).collect()
+fn search_tokens(query: &str) -> crate::player::search::Query {
+    crate::player::search::Query::new(query)
 }
 
 fn scan(
     root: &Path,
     sort: Sort,
     filter: Filter,
-    query: &[String],
+    query: &crate::player::search::Query,
     progress: &SearchProgress,
 ) -> io::Result<(Listing, bool)> {
     if progress.cancelled.load(Ordering::Relaxed) {
@@ -256,8 +256,7 @@ fn scan(
             continue;
         }
         let name = candidate.file_name().to_string_lossy();
-        let lowercase = name.to_lowercase();
-        if query.iter().any(|token| !lowercase.contains(token)) {
+        if !query.matches(&name) {
             continue;
         }
         if entries.len() == MAX_SEARCH_RESULTS {
@@ -333,6 +332,25 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn finds_multilingual_media_by_initials_and_full_pinyin() {
+        let root = Fixture::new();
+        let path = root.0.join("Nested").join("字幕演示 Café.mp4");
+        fs::write(&path, []).unwrap();
+        for query in ["zmys cafe", "zimuyanshi", "字幕 CAFÉ"] {
+            let (listing, _) = scan(
+                &root.0,
+                Sort::default(),
+                Filter::new(QuickOpenMode::Open, BrowserOptions::default()),
+                &search_tokens(query),
+                &SearchProgress::default(),
+            )
+            .unwrap();
+            assert_eq!(listing.len(), 1);
+            assert_eq!(listing.range(0, 1).next().unwrap().path, path);
         }
     }
 

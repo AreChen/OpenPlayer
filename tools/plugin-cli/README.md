@@ -21,3 +21,7 @@ On Windows the binary is `target/debug/openplayer-plugin.exe`. Use a fresh direc
 - `package` runs the same tests and stages the manifest, guest and matching SHA-256 files together. Upload the individual files as release assets on a tag matching the manifest version. The repository metadata determines asset names. [Install and update](../../docs/plugins/native-sdk.md)
 
 Only build, test or package trusted source projects. Cargo can run build scripts and native tests. A Wasm package is reviewed separately under **Settings → Plugins** before the player executes it.
+
+## Windows service example
+
+Use `openplayer-plugin new-service example.service clock` to create a standalone Rust executable. Run `openplayer-plugin package clock clock-out` and `openplayer-plugin check clock-out/example.service.opplugin.json`. The [Service protocol](../../docs/plugins/services.md) describes the request format and trust requirements.

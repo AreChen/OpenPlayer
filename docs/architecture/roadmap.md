@@ -4,7 +4,7 @@
 
 Opening a file should start playback with minimal overhead. OpenPlayer starts libmpv on demand. AI models, compute runtimes and separate services should load only when a feature needs them. OpenPlayer 2.x uses Rust and GPUI Fast for the native app. libmpv remains the sole playback engine.
 
-**[OpenPlayer 2.2.0](../releases/v2.2.0.md) is in local testing.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
+**[OpenPlayer 2.2.0](../releases/v2.2.0.md) has shipped. [2.3.0](../releases/v2.3.0.md) is in Windows x64 acceptance testing.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
 
 ## Starting point
 
@@ -16,7 +16,9 @@ The milestones and design below describe planned work. For shipping interfaces, 
 | --- | --- | --- |
 | **2.1.0** | Performance baselines, incremental workspace split, playback and UI separation, memory and scheduling work, SDK 2.1, native plugin components, CLI basics and developer docs | Ship Segment Export and IPTV independently through public APIs. Upgrade a test profile created with the published 2.0.5 build and run existing plugins |
 | **2.2.0** | GPU processing pipeline, Native plugins, device scheduling, independent NR and XeMFG packages. Evaluate GPU presentation, HDR and 10-bit output on Windows first | Keep playback and controls responsive during switches, seeks, loops and timeout recovery on one and two GPUs |
-| **2.3.0** | Service plugins, local models, live transcription and translation, multi-stream wall, plugin discovery and update center | Launch services on demand, cancel work, reclaim resources on exit and keep playing |
+| **2.3.0** | Service plugins, local models, live transcription and translation, plugin discovery and update center | Launch services on demand, cancel work, reclaim resources on exit and keep playing |
+| **2.4.0** | Multi-stream wall | Check concurrent decoding, focus, audio selection and teardown |
+| **2.5.0** | HDR and high bit depth presentation | Validate Windows output, colors and fallback |
 
 ## 2.1.0 implementation order
 

@@ -20,8 +20,8 @@
 /dist/
 /bundle/
 *.dll
-!/apps/desktop/native/assets/plugins/dlssnr.dll
-!/apps/desktop/native/assets/plugins/xefg.dll
+!/crates/openplayer-plugin-runtime/tests/fixtures/api2/dlssnr.dll
+!/crates/openplayer-plugin-runtime/tests/fixtures/api2/xefg.dll
 *.dylib
 *.so
 *.so.*

@@ -19,11 +19,13 @@ Both screenshots show the released Windows player running in English. The cover 
 
 ## Plugins
 
+In the 2.3.0 development build, open **Settings → Plugins → Discover** to install the tools you use, then review their permissions and enable them. The stable 2.2.0 release still includes the original tools.
+
 Open **Settings → Plugins** to mark a clip and export it as MP4 or MKV. In the IPTV sidebar, load an M3U URL, browse groups and search channels. Select a channel again to cycle through its sources. Add either tool to the playback bar in **Settings → Playback bar**.
 
 Right-click the player to open Capture Tools. In **Settings → Shortcuts**, assign a key to save a PNG screenshot. On Windows x64, press **Ctrl+Shift+P** during playback to inspect frame rates and GPU timings.
 
-Build your own tools with the [Rust SDK 2.2](docs/plugins/native-sdk.md), [plugin CLI](tools/plugin-cli/README.md) and [official examples](https://github.com/AreChen/openplayer-plugins/tree/main/native).
+Build your own tools with the [Rust SDK 2.3](docs/plugins/native-sdk.md), [plugin CLI](tools/plugin-cli/README.md) and [official examples](https://github.com/AreChen/openplayer-plugins/tree/main/native).
 
 ## Get OpenPlayer 2.2.0
 

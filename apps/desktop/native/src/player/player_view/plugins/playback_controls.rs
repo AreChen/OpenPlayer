@@ -28,10 +28,11 @@ pub(super) enum PlaybackControlPopup {
 
 pub(super) fn action_supported(command: &HostAction) -> bool {
     cfg!(all(windows, target_arch = "x86_64"))
-        || !matches!(
-            command.panel(),
-            Some(NativePanel::FrameGeneration | NativePanel::NeuralRendering)
-        )
+        || !matches!(command, HostAction::OpenService { .. })
+            && !matches!(
+                command.panel(),
+                Some(NativePanel::FrameGeneration | NativePanel::NeuralRendering)
+            )
 }
 
 fn control_actions(plugin: &PluginManifest) -> impl Iterator<Item = &Action> {

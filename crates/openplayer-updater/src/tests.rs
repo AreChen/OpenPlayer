@@ -27,6 +27,66 @@ fn names(version: &str, target: Target, arch: &str) -> Vec<serde_json::Value> {
     vec![asset(&name, 100), asset(&format!("{name}.sha256"), 100)]
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "needs the local release fixture and an isolated copy of the test executable"]
+fn windows_package_feed() -> Result<()> {
+    let source = Source::local(&std::env::var("OPENPLAYER_TEST_UPDATE_ORIGIN")?)?;
+    let update =
+        check_from([2, 2, 0], Target::WindowsNsis, "x86_64", source)?.context("missing release")?;
+    let expect_lite = std::env::var("OPENPLAYER_TEST_PAYLOAD")? == "lite";
+    assert_eq!(update.is_lightweight(), expect_lite);
+    let cache = tempfile::tempdir()?;
+    let package = download(&update, cache.path())?;
+    package.verify(package.path())?;
+    assert_eq!(package.full_package.is_some(), expect_lite);
+    eprintln!("verified {} bytes for {}", update.size_bytes(), update.name);
+    package.remove()?;
+    Ok(())
+}
+
+#[test]
+fn windows_updates_require_a_verified_full_fallback_and_the_exact_runtime() {
+    let target = Target::WindowsNsis;
+    let runtime = tempfile::tempdir().unwrap();
+    let dll = runtime.path().join("libmpv-2.dll");
+    assert_eq!(runtime_digest(&dll), None);
+    fs::write(&dll, b"expected").unwrap();
+    let hash = runtime_digest(&dll).unwrap();
+    let lite = format!("OpenPlayer_2.3.1_x64-update-{hash}.exe");
+    let list =
+        |files| serde_json::from_value::<Release>(release("v2.3.1", false, false, files)).unwrap();
+    let full_names = names("2.3.1", target, "x86_64");
+    let lite_names = vec![asset(&lite, 10), asset(&format!("{lite}.sha256"), 100)];
+    let select = |assets| {
+        latest_update([list(assets)], [2, 3, 0], target, "x86_64", &Source::GitHub).map(|(_, v)| v)
+    };
+    assert!(select(lite_names.clone()).is_none());
+    let full = select(full_names.clone()).unwrap();
+    let mut files = full_names;
+    files.push(lite_names[0].clone());
+    assert!(
+        full.clone()
+            .prefer_lite(&list(files.clone()), &hash)
+            .full_package()
+            .is_none()
+    );
+    files.push(lite_names[1].clone());
+    let both = list(files);
+    let preferred = full.clone().prefer_lite(&both, &hash);
+    assert_eq!(preferred.size_bytes(), 10);
+    assert_eq!(preferred.name, lite);
+    let fallback = preferred.full_package().unwrap();
+    assert_eq!(fallback.name, full.name);
+    assert!(fallback.full_package().is_none());
+    fs::write(&dll, b"tampered").unwrap();
+    assert!(
+        full.prefer_lite(&both, &runtime_digest(&dll).unwrap())
+            .full_package()
+            .is_none()
+    );
+}
+
 #[test]
 fn chooses_the_newest_complete_stable_package_for_the_target() {
     let target = Target::LinuxDeb;

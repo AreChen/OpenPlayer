@@ -15,6 +15,8 @@ InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user
 # Allow extraction to seek past a skipped libmpv without decompressing it.
 SetCompressor lzma
+# 32 MiB recovers most of the compression gain without a 64 MiB decoder buffer.
+SetCompressorDictSize 32
 VIProductVersion "${PRODUCT_VERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductName" "OpenPlayer"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${PRODUCT_VERSION}"
@@ -60,6 +62,13 @@ LangString OpenPlayerUpdateNotInstalled ${LANG_SIMPCHINESE} "安装程序找不�
 LangString OpenPlayerSetupRunning ${LANG_ENGLISH} "Close the other OpenPlayer Setup window and try again."
 LangString OpenPlayerSetupRunning ${LANG_SIMPCHINESE} "请关闭另一个 OpenPlayer 安装程序窗口，然后重试。"
 
+!ifdef LITE_UPDATE
+LangString OpenPlayerLiteOnly ${LANG_ENGLISH} "This file is for in-app updates. Download the full OpenPlayer setup for a manual installation."
+LangString OpenPlayerLiteOnly ${LANG_SIMPCHINESE} "此文件仅供应用内升级。手动安装请下载 OpenPlayer 完整安装包。"
+!else
+LangString OpenPlayerMpvError ${LANG_ENGLISH} "Could not unpack or verify libmpv. Check available space and run setup again."
+LangString OpenPlayerMpvError ${LANG_SIMPCHINESE} "无法解压或校验 libmpv。请检查磁盘空间后重新安装。"
+!endif
 !include /CHARSET=UTF8 "openplayer-process.nsh"
 !include "openplayer-mpv.nsh"
 !insertmacro OpenPlayerProcessFunctions "" 0x40000000
@@ -97,6 +106,19 @@ Function .onInit
     Abort
   ${EndIf}
 update_target_found:
+!ifdef LITE_UPDATE
+  # Reject standalone execution and runtime drift before asking the player to exit.
+  ${If} $IsUpdate != 1
+    MessageBox MB_OK|MB_ICONSTOP "$(OpenPlayerLiteOnly)" /SD IDOK
+    SetErrorLevel 23
+    Abort
+  ${EndIf}
+  Call CheckBundledMpv
+  ${If} $ReuseMpv != 1
+    SetErrorLevel 23
+    Abort
+  ${EndIf}
+!endif
 FunctionEnd
 
 # Relaunch only after a successful, explicitly requested in-app update.
@@ -154,12 +176,13 @@ Section "OpenPlayer"
   SetShellVarContext current
   SetRegView 64
   Call EnsureOpenPlayerStopped
+  Call InstallBundledMpv
   SetOutPath "$INSTDIR"
   File /oname=openplayer-desktop.exe "${PLAYER_EXE}"
-  ${If} $ReuseMpv != 1
-    File /oname=libmpv-2.dll "${MPV_DLL}"
-  ${EndIf}
   SetOutPath "$INSTDIR\licenses"
+!ifndef LITE_UPDATE
+  File /oname=zstd-LICENSE.txt "${ZSTD_LICENSE}"
+!endif
   File /oname=libmpv-LICENSE.LGPL "${MPV_LICENSE}"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -198,6 +221,7 @@ Section "Uninstall"
   !insertmacro UnregisterMediaExtensions
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   Delete "$INSTDIR\licenses\libmpv-LICENSE.LGPL"
+  Delete "$INSTDIR\licenses\zstd-LICENSE.txt"
   RMDir "$INSTDIR\licenses"
   Delete "$INSTDIR\libmpv-2.dll"
   Delete "$INSTDIR\openplayer-desktop.exe"

@@ -10,6 +10,7 @@ authors.workspace = true
 name = "openplayer_desktop_lib"
 
 [dependencies]
+reqwest = { version = "0.13.3", default-features = false, features = ["http2", "native-tls", "system-proxy"] }
 openplayer-updater = { path = "../../../crates/openplayer-updater" }
 openplayer-plugin-runtime = { path = "../../../crates/openplayer-plugin-runtime" }
 openplayer-renderer = { path = "../../../crates/openplayer-renderer" }
@@ -34,7 +35,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 tempfile = "3"
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["time", "sync", "rt", "net"] }
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-platform = { package = "gpui-fast-platform", version = "=0.1.23", default-features = false, features = ["x11", "wayland"] }
@@ -89,5 +92,6 @@ features = [
 embed-resource = "3"
 
 [dev-dependencies]
+http = "1"
 # The package profile probe reads the on-disk format independently of the player.
 redb = "5"
