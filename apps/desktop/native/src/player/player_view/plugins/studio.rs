@@ -1433,7 +1433,7 @@ pub(in crate::player::player_view) async fn probe_studio(
         }
         if !speech {
             let before = window.update(cx, |v, _, cx| {
-                v.send("studio", json!(["dual", ""]), cx);
+                v.send("studio", json!(["dual", "translated"]), cx);
                 v.playback(Cmd::TogglePlayback, cx);
                 v.plugins.studio.serial
             })?;
@@ -1455,7 +1455,7 @@ pub(in crate::player::player_view) async fn probe_studio(
                     "Translation-only display or pause continuity failed"
                 );
                 v.playback(Cmd::TogglePlayback, cx);
-                v.send("studio", json!(["dual", ""]), cx);
+                v.send("studio", json!(["dual", "both"]), cx);
                 Ok(())
             })??;
             delay(cx).await;
