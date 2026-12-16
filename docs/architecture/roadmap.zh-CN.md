@@ -4,7 +4,7 @@
 
 OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，用户启用相应功能时才加载 AI 模型、计算运行库或独立服务。2.x 继续使用 Rust、GPUI Fast 和 libmpv，保持原生界面。libmpv 是唯一播放内核。
 
-**[OpenPlayer 2.2.0](../releases/v2.2.0.md) 已发布。[2.3.0](../releases/v2.3.0.md) 正在进行 Windows x64 验收。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
+**[2.3.2](../releases/v2.3.2.md) 已发布。[2.4.0](../releases/v2.4.0.md) 正在进行本地验收。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
 
 ## 从哪里出发
 

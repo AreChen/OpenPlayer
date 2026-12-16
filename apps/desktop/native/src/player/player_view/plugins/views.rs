@@ -19,12 +19,14 @@ use std::{
     time::Duration,
 };
 pub(super) mod controls;
+mod feed;
 mod panel;
 #[cfg(all(test, windows))]
 mod probe;
+mod wall;
 mod window;
 #[cfg(all(test, windows))]
-pub(in crate::player::player_view) use probe::{probe_extensions, probe_views};
+pub(in crate::player::player_view) use probe::{probe_240, probe_extensions, probe_views};
 
 #[derive(Default)]
 struct Work {
@@ -34,6 +36,7 @@ struct Work {
 
 pub(in crate::player::player_view) struct Session {
     pub(super) plugin: String,
+    pub(super) reads_captions: bool,
     action: String,
     approval: String,
     title: String,
@@ -48,6 +51,17 @@ pub(in crate::player::player_view) struct Session {
     identity: Arc<()>,
     notice: Option<String>,
     entrance: Entrance<()>,
+    wall: wall::Wall,
+    collapsed: bool,
+    width: f32,
+    resizing: bool,
+    sessions_allowed: bool,
+}
+
+impl Session {
+    fn sidebar_width(&self, viewport: f32) -> f32 {
+        self.width.clamp(284., 640.).min((viewport - 24.).max(120.))
+    }
 }
 
 impl Drop for Session {
@@ -59,6 +73,35 @@ impl Drop for Session {
 }
 
 impl PlayerView {
+    pub(in crate::player::player_view) fn drag_sidebar(
+        &mut self,
+        x: f32,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(s) = self.plugins.view.as_mut().filter(|v| v.resizing) else {
+            return false;
+        };
+        let next = (width - x - 8.)
+            .round()
+            .clamp(284., 640_f32.min(width - 24.).max(284.));
+        if s.width != next {
+            s.width = next;
+            cx.notify();
+        }
+        true
+    }
+
+    pub(in crate::player::player_view) fn finish_sidebar(&mut self) {
+        if let Some(s) = &mut self.plugins.view
+            && std::mem::take(&mut s.resizing)
+            && !self.controller.private_session()
+        {
+            self.controller
+                .save_plugin_preference(&format!("sidebar:{}", s.plugin), s.width.to_string());
+        }
+    }
+
     pub(super) fn open_guest_view(
         &mut self,
         plugin: String,
@@ -73,6 +116,9 @@ impl PlayerView {
         let Some(manifest) = registry.plugin(&plugin) else {
             return;
         };
+        let reads_captions = manifest
+            .permissions
+            .contains(&openplayer_plugin_sdk::Permission::SubtitleRead);
         let title = manifest
             .name
             .get(locale::resolve_language(&self.ui.language) == "zh-CN")
@@ -80,10 +126,21 @@ impl PlayerView {
         let Some(approval) = registry.approval_key(&plugin).map(str::to_owned) else {
             return;
         };
+        let sessions_allowed = manifest
+            .permissions
+            .contains(&openplayer_plugin_sdk::Permission::VideoSessions);
+        let width = self
+            .controller
+            .plugin_preference(&format!("sidebar:{plugin}"))
+            .and_then(|s| s.parse::<u16>().ok())
+            .map(f32::from)
+            .unwrap_or(348.)
+            .clamp(284., 640.);
         self.close_playback_control_popup();
         self.send("closeSettings", serde_json::Value::Null, cx);
         self.send("closePanels", serde_json::Value::Null, cx);
         self.plugins.view = Some(Session {
+            reads_captions,
             plugin,
             action,
             approval,
@@ -99,6 +156,11 @@ impl PlayerView {
             identity: Arc::new(()),
             notice: None,
             entrance: Entrance::default(),
+            wall: Default::default(),
+            collapsed: false,
+            width,
+            resizing: false,
+            sessions_allowed,
         });
         self.open_guest_window(cx);
         self.guest_event(first_event, cx);
@@ -213,10 +275,7 @@ impl PlayerView {
         };
         let identity = view.identity.clone();
         let plugin = view.plugin.clone();
-        let source = self
-            .controller
-            .plugin_local_video()
-            .map(|(_, s)| s.to_owned());
+        let source = self.controller.plugin_media().map(|(_, s)| s.to_owned());
         view.working = true;
         let task = cx
             .background_executor()
@@ -280,7 +339,9 @@ impl PlayerView {
                 let _ = view.update(cx, |this, cx| this.refresh_compute_adapters(cx));
             });
         }
-        if let Some(data) = response.save {
+        if let Some(data) = response.save
+            && !self.controller.private_session()
+        {
             self.controller.save_plugin_preference(&view.approval, data);
         }
         let Some(command) = response.command else {
@@ -289,6 +350,34 @@ impl PlayerView {
         let work = Arc::new(Work::default());
         let exported = matches!(command, ViewCommand::Export { .. });
         let task = match command {
+            ViewCommand::Sessions { command } => return self.session_command(command, cx),
+            ViewCommand::Seek { milliseconds } => {
+                ensure!(
+                    self.ui.loaded
+                        && self.controller.plugin_media().map(|(_, s)| s) == source.as_deref(),
+                    "The video changed"
+                );
+                self.playback(
+                    openplayer_core::PlaybackCommand::SeekTo(milliseconds as f64 / 1000.),
+                    cx,
+                );
+                return Ok(());
+            }
+            ViewCommand::Transcript => {
+                ensure!(
+                    self.controller
+                        .plugin_local_video()
+                        .is_some_and(|(_, s)| Some(s) == source.as_deref()),
+                    "The video changed"
+                );
+                let input = self.plugins.studio.transcript_input(
+                    &self.controller,
+                    self.ui.subtitle_delay,
+                    self.ui.label("plugins.noTranscript").to_string(),
+                )?;
+                cx.background_executor()
+                    .spawn(async move { Ok(serde_json::to_string(&input.lines()?)?) })
+            }
             ViewCommand::PlayStream { url } => {
                 network::http_url(&url)?;
                 self.send("submitStream", serde_json::Value::String(url), cx);

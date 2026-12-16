@@ -15,6 +15,8 @@ mod media_info;
 mod motion;
 mod panels;
 mod player_view;
+#[cfg(windows)]
+mod remote_gpu;
 mod search;
 mod settings;
 mod subtitle_style;
@@ -121,6 +123,8 @@ fn run_player() -> Result<()> {
     let launch_error = Rc::new(RefCell::new(None));
     let result = launch_error.clone();
 
+    #[cfg(windows)]
+    let preference = remote_gpu::Preference::for_remote_session();
     let platform = gpui_platform::current_platform(false);
     let app = gpui::Application::with_platform(platform.clone()).with_assets(theme::Assets);
     #[cfg(target_os = "macos")]
@@ -183,6 +187,8 @@ fn run_player() -> Result<()> {
 
         cx.spawn(async move |cx| {
             let window = window.await;
+            #[cfg(windows)]
+            drop(preference);
             if let Err(error) = window {
                 *result.borrow_mut() = Some(error);
                 cx.update(|app| app.quit());

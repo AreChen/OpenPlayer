@@ -8,9 +8,7 @@ mod d3d11;
 pub use cadence::Cadence;
 #[cfg(windows)]
 pub use d3d11::{FrameInfo, create_device};
-#[cfg(unix)]
 mod software;
-#[cfg(unix)]
 pub use software::SoftwareRenderer;
 
 use anyhow::{Context, Result, anyhow};
@@ -56,6 +54,26 @@ impl RenderContext {
         let flags = unsafe { sys::mpv_render_context_update(self.raw.as_ptr()) };
         flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
     }
+    pub fn skip_frame(&self) -> Result<()> {
+        let mut enabled = 1_i32;
+        let mut block_for_target_time = 0_i32;
+        let mut params = [
+            render_param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
+                &mut enabled,
+            ),
+            render_param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                &mut block_for_target_time,
+            ),
+            param_end(),
+        ];
+        let raw = self.raw.as_ptr();
+        mpv_result(unsafe { sys::mpv_render_context_render(raw, params.as_mut_ptr()) })?;
+        unsafe { sys::mpv_render_context_report_swap(raw) };
+        Ok(())
+    }
+
     pub fn report_swap(&self) {
         unsafe { sys::mpv_render_context_report_swap(self.raw.as_ptr()) }
     }

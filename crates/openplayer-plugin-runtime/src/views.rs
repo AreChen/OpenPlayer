@@ -118,6 +118,13 @@ impl PluginRegistry {
                 "unauthorized browser selection"
             );
         }
+        if let ViewEvent::Sessions { sessions } = &request.event {
+            ensure!(
+                manifest.permissions.contains(&Permission::VideoSessions)
+                    && sessions.len() <= openplayer_plugin_sdk::MAX_VIDEO_SESSIONS,
+                "unauthorized session event"
+            );
+        }
         if let ViewEvent::Playback { event } = &request.event {
             ensure!(view.events.contains(event), "event not subscribed");
         }
@@ -132,6 +139,22 @@ impl PluginRegistry {
         response
             .validate(&request, &manifest.permissions)
             .map_err(anyhow::Error::msg)?;
+        if matches!(
+            response.command,
+            Some(openplayer_plugin_sdk::ViewCommand::Transcript)
+        ) || response.components.iter().any(|c| {
+            matches!(
+                c,
+                openplayer_plugin_sdk::Component::Tabs { .. }
+                    | openplayer_plugin_sdk::Component::TextBlock { .. }
+            )
+        }) {
+            ensure!(
+                semver::Version::parse(&view.minimum_host_version)?
+                    >= semver::Version::new(2, 4, 0),
+                "extended view components and transcripts require host 2.4"
+            );
+        }
         Ok(response)
     }
 }

@@ -156,6 +156,7 @@ pub(super) struct Studio {
     styled_track: caption::Track,
     cues: BTreeMap<u64, Cue>,
     active: Option<u64>,
+    history_page: Option<usize>,
     pub(super) notice: String,
     job: Option<gpui::Task<()>>,
     serial: u64,
@@ -167,7 +168,62 @@ pub(super) struct Studio {
     cuda: bool,
     private: bool,
 }
+
+pub(super) struct TranscriptInput {
+    external: Option<String>,
+    delay: f64,
+    cues: Vec<Cue>,
+    missing: String,
+}
+impl TranscriptInput {
+    pub(super) fn lines(self) -> Result<Vec<openplayer_plugin_sdk::TranscriptLine>> {
+        let cues = self
+            .external
+            .as_deref()
+            .and_then(|path| read_srt(path, self.delay))
+            .filter(|v| !v.is_empty())
+            .unwrap_or(self.cues);
+        let mut bytes = 0;
+        let mut lines = Vec::new();
+        for c in cues {
+            let text = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                continue;
+            }
+            bytes += text.len() + 84;
+            if bytes > 420_000 {
+                break;
+            }
+            lines.push(openplayer_plugin_sdk::TranscriptLine {
+                start_ms: c.start_ms,
+                end_ms: c.end_ms,
+                text,
+            });
+        }
+        ensure!(!lines.is_empty(), "{}", self.missing);
+        Ok(lines)
+    }
+}
 impl Studio {
+    pub(super) fn transcript_input(
+        &self,
+        controller: &crate::player::controller::Controller,
+        delay: f64,
+        missing: String,
+    ) -> Result<TranscriptInput> {
+        let (mpv, _) = controller.plugin_local_video().context(missing.clone())?;
+        let external = mpv
+            .get_property::<String>("current-tracks/sub/external-filename")
+            .ok()
+            .filter(|s| Path::new(s).is_absolute());
+        Ok(TranscriptInput {
+            external,
+            delay,
+            cues: self.cues.values().take(20000).cloned().collect(),
+            missing,
+        })
+    }
+
     fn runtime(&self) -> Asset {
         if self.config.device == "cpu" {
             Asset::Cpu
@@ -193,6 +249,7 @@ impl Studio {
         self.active = None;
         if clear || self.private {
             self.cues.clear();
+            self.history_page = None;
             self.notice.clear();
         }
     }
@@ -245,25 +302,46 @@ fn display(c: &Cue, alternate: bool) -> (&str, &str) {
     (&c.text, &c.translation)
 }
 
-fn export(cues: &BTreeMap<u64, Cue>, dual: bool, clean: bool) -> Result<PathBuf> {
+fn export(cues: &BTreeMap<u64, Cue>, dual: bool, clean: bool, vtt: bool) -> Result<PathBuf> {
     ensure!(!cues.is_empty(), "No captions");
     let root = crate::player::capture::capture_directory(None)?;
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis();
-    let path = root.join(format!("OpenPlayer-{t}.srt"));
+    let ext = if vtt { "vtt" } else { "srt" };
+    let path = root.join(format!("OpenPlayer-{t}.{ext}"));
     let mut out = tempfile::NamedTempFile::new_in(&root)?;
-    write_srt(&mut out, cues, dual, clean)?;
+    write_captions(&mut out, cues, dual, clean, vtt)?;
     out.persist_noclobber(&path)?;
     Ok(path)
 }
 
-fn write_srt(
+fn write_captions(
     mut out: impl Write,
     cues: &BTreeMap<u64, Cue>,
     dual: bool,
     clean: bool,
+    vtt: bool,
 ) -> Result<()> {
+    if vtt {
+        writeln!(out, "WEBVTT\n")?;
+    }
+    let time = |ms| {
+        if vtt {
+            time_srt(ms).replace(',', ".")
+        } else {
+            time_srt(ms)
+        }
+    };
+    let escape = |text: &str| {
+        if vtt {
+            text.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        } else {
+            text.to_owned()
+        }
+    };
     let mut index = 0;
     for c in cues.values() {
         let (text, translation) = display(c, clean);
@@ -275,14 +353,14 @@ fn write_srt(
             out,
             "{}\n{} --> {}",
             index,
-            time_srt(c.start_ms),
-            time_srt(c.end_ms)
+            time(c.start_ms),
+            time(c.end_ms)
         )?;
         if !text.is_empty() && (translation.is_empty() || dual) {
-            writeln!(out, "{text}")?;
+            writeln!(out, "{}", escape(text))?;
         }
         if !translation.is_empty() {
-            writeln!(out, "{translation}")?;
+            writeln!(out, "{}", escape(translation))?;
         }
         writeln!(out)?;
     }
@@ -295,7 +373,15 @@ fn parse_srt(data: &str, delay: f64) -> Vec<Cue> {
             .trim()
             .split([':', ',', '.'])
             .map(|n| n.parse::<u64>().ok());
-        let (h, m, s, ms) = (i.next()??, i.next()??, i.next()??, i.next()??);
+        let (a, b, c) = (i.next()??, i.next()??, i.next()??);
+        let (h, m, s, ms) = match i.next() {
+            Some(value) => (a, b, c, value?),
+            None if s.contains('.') => (0, a, b, c),
+            _ => return None,
+        };
+        if i.next().is_some() {
+            return None;
+        }
         if h >= 100 || m >= 60 || s >= 60 || ms >= 1000 {
             return None;
         }
@@ -305,11 +391,16 @@ fn parse_srt(data: &str, delay: f64) -> Vec<Cue> {
         .replace("\r\n", "\n")
         .split("\n\n")
         .filter_map(|block| {
-            let (_, rest) = block.trim().split_once('\n')?;
+            let (first, rest) = block.trim().split_once('\n')?;
+            let rest = if first.contains("-->") {
+                block.trim()
+            } else {
+                rest
+            };
             let (range, text) = rest.split_once('\n')?;
             let (a, b) = range.split_once("-->")?;
             let start_ms = time(a, delay)?;
-            let end_ms = time(b, delay)?;
+            let end_ms = time(b.split_whitespace().next()?, delay)?;
             let text = text.trim();
             (end_ms > start_ms
                 && end_ms - start_ms <= 120_000
@@ -330,7 +421,11 @@ fn parse_srt(data: &str, delay: f64) -> Vec<Cue> {
 fn read_srt(file: &str, delay: f64) -> Option<Vec<Cue>> {
     use std::io::Read;
     let path = Path::new(file);
-    if !path.extension()?.to_str()?.eq_ignore_ascii_case("srt") || !path.is_file() {
+    if !matches!(
+        path.extension()?.to_str()?.to_ascii_lowercase().as_str(),
+        "srt" | "vtt"
+    ) || !path.is_file()
+    {
         return None;
     }
     let mut text = String::new();
@@ -447,6 +542,17 @@ impl PlayerView {
         state: &crate::player::ui_state::UiState,
     ) {
         let studio = &mut self.plugins.studio;
+        if (!state.loaded && self.ui.loaded
+            || state.queue_index != self.ui.queue_index
+            || state.media.as_ref().map(|m| &m.name) != self.ui.media.as_ref().map(|m| &m.name))
+            && self
+                .plugins
+                .view
+                .as_ref()
+                .is_some_and(|view| view.reads_captions)
+        {
+            self.plugins.view = None;
+        }
         if state.settings.as_deref() != Some("plugins") {
             studio.close_panel();
         }
@@ -666,7 +772,28 @@ impl PlayerView {
                     self.send("closeSettings", Value::Null, cx);
                 }
             }
-            "export" => {
+            "history" => {
+                s.history_page = if s.history_page.is_some() {
+                    None
+                } else {
+                    Some(0)
+                };
+            }
+            "historyPage" => s.history_page = val.parse().ok(),
+            "jumpCue" => {
+                if let Ok(ms) = val.parse::<u64>()
+                    && s.cues.contains_key(&ms)
+                    && self.ui.loaded
+                {
+                    self.playback(
+                        openplayer_core::PlaybackCommand::SeekTo(ms as f64 / 1000.),
+                        cx,
+                    );
+                    self.send("closeSettings", Value::Null, cx);
+                }
+                return;
+            }
+            "export" | "exportVtt" => {
                 if !self.controller.private_session()
                     && !s.private
                     && self
@@ -676,7 +803,12 @@ impl PlayerView {
                         .and_then(|r| r.plugin(&id))
                         .is_some_and(|m| m.permissions.contains(&Permission::Export))
                 {
-                    match export(&s.cues, s.config.bilingual, s.config.alternate) {
+                    match export(
+                        &s.cues,
+                        s.config.bilingual,
+                        s.config.alternate,
+                        key == "exportVtt",
+                    ) {
                         Ok(path) => cx.reveal_path(&path),
                         Err(e) => s.notice = e.to_string(),
                     }
@@ -2200,8 +2332,66 @@ impl PlayerView {
                             tr("export"),
                             false,
                             !s.cues.is_empty() && !s.private && !self.controller.private_session(),
+                        ))
+                        .child(button(
+                            "exportVtt",
+                            "",
+                            ui.label("plugins.exportVtt").into(),
+                            false,
+                            !s.cues.is_empty() && !s.private && !self.controller.private_session(),
+                        ))
+                        .child(button(
+                            "history",
+                            "",
+                            ui.label("plugins.captionHistory").into(),
+                            s.history_page.is_some(),
+                            !s.cues.is_empty(),
                         )),
                 )
+                .when_some(s.history_page, |mut page, index| {
+                    let pages = s.cues.len().div_ceil(12).max(1);
+                    let index = index.min(pages - 1);
+                    if pages > 1 {
+                        page = page.child(
+                            row()
+                                .child(button(
+                                    "historyPage",
+                                    &index.saturating_sub(1).to_string(),
+                                    "‹".into(),
+                                    false,
+                                    index > 0,
+                                ))
+                                .child(note(format!("{} / {pages}", index + 1)))
+                                .child(button(
+                                    "historyPage",
+                                    &(index + 1).to_string(),
+                                    "›".into(),
+                                    false,
+                                    index + 1 < pages,
+                                )),
+                        );
+                    }
+                    for c in s.cues.values().rev().skip(index * 12).take(12) {
+                        let (text, translation) = display(c, cfg.alternate);
+                        page = page.child(
+                            row()
+                                .child(button(
+                                    "jumpCue",
+                                    &c.start_ms.to_string(),
+                                    time_srt(c.start_ms)[..8].into(),
+                                    false,
+                                    ui.loaded,
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(note(format!("{text} {translation}"))),
+                                ),
+                        );
+                    }
+                    page
+                })
                 .when(!running && !ui.loaded, |d| d.child(note(tr("openMedia"))))
                 .when(!local_ready, |d| d.child(note(tr("missingModel"))))
                 .when(self.controller.private_session(), |d| {
@@ -3229,7 +3419,7 @@ mod tests {
             },
         )]);
         let mut buf = vec![];
-        write_srt(&mut buf, &cues, true, true).unwrap();
+        write_captions(&mut buf, &cues, true, true, false).unwrap();
         assert!(String::from_utf8(buf).unwrap().ends_with("Edited\n译\n\n"));
         assert_eq!(display(&cues[&10], false), ("Raw!", "源。"));
     }
@@ -3248,13 +3438,35 @@ mod tests {
         );
         for (dual, caption) in [(true, "Moon\n月亮"), (false, "月亮")] {
             let mut bytes = vec![];
-            write_srt(&mut bytes, &cues, dual, false).unwrap();
+            write_captions(&mut bytes, &cues, dual, false, false).unwrap();
             assert_eq!(
                 String::from_utf8(bytes).unwrap(),
                 format!("1\n00:00:00,001 --> 00:00:01,100\n{caption}\n\n")
             );
         }
     }
+    #[test]
+    fn webvtt_headers_optional_ids_and_cue_settings() {
+        let cues = parse_srt(
+            "WEBVTT\n\n00:00:01.500 --> 00:00:02.000 line:90%\nA & B\n",
+            0.,
+        );
+        assert_eq!(cues.len(), 1);
+        let mut out = Vec::new();
+        write_captions(
+            &mut out,
+            &BTreeMap::from([(1500, cues[0].clone())]),
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "WEBVTT\n\n1\n00:00:01.500 --> 00:00:02.000\nA &amp; B\n\n"
+        );
+    }
+
     #[test]
     fn times_and_multiline() {
         let cues = parse_srt(

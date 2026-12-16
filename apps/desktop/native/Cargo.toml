@@ -53,6 +53,7 @@ objc2 = "0.6"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
 openplayer-video-effects = { path = "../../../crates/openplayer-video-effects" }
 gpui-platform = { package = "gpui-fast-platform", version = "=0.1.23", default-features = false, features = ["windows-manifest-provided-by-host"] }

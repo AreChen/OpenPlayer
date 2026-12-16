@@ -18,6 +18,10 @@ mod controls;
 #[cfg(feature = "manifest")]
 pub use controls::*;
 #[cfg(feature = "manifest")]
+mod sessions;
+#[cfg(feature = "manifest")]
+pub use sessions::*;
+#[cfg(feature = "manifest")]
 mod view;
 #[cfg(feature = "manifest")]
 pub use view::*;

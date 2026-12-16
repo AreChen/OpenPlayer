@@ -16,6 +16,33 @@ Discover requests the latest release's `catalog-v2.json` and displays a complete
 | XeMFG | Open the player's CUDA XeMFG settings on Windows x64. |
 | DLSS NR | Open the player's neural rendering settings on Windows x64. |
 
+## Session and caption views in 2.4
+
+Set `minimumHostVersion` to `2.4.0` on an API 2 Wasm view. The [typed commands](../../crates/openplayer-plugin-sdk/src/view.rs) and [session types](../../crates/openplayer-plugin-sdk/src/sessions.rs) use the existing view buffer and event exports. A sidebar can collapse without losing its active view. Drag its left edge to resize it. The host remembers width per plugin outside private sessions. Keep `state` ephemeral and use `save` only for non-sensitive preferences.
+
+| Permission | Request | Behaviour |
+|---|---|---|
+| `nativeView`, `videoSessions` | `ViewCommand::Sessions` | Only a sidebar can own viewports. `PickFiles` opens a native picker and never shares paths with the guest. The limit is 16 active sources per view. |
+| Also `openStream` | `SessionCommand::Add` | Accepts HTTP(S), RTSP(S) and RTMP(S) addresses. Use a space-separated list in the official wall. |
+| `playbackRead`, `playbackSeek` | `Seek` | Seek the current media in milliseconds within its duration. |
+| `subtitleRead` | `Transcript` | Returns a JSON array of `TranscriptLine` in `Completed.text` for local video. Select an external SRT/VTT or use current live cues. |
+
+`Layout` with 0 (automatic) or 1–4 columns can run on open. `Configure` may also run on open with the same columns, plus the booleans `gapless`, `statistics` and `subscribe`. Other commands require a click. For example, a click can return the following command.
+
+```json
+{"type":"sessions","command":{"op":"add","urls":["https://example.org/live.m3u8"]}}
+```
+
+Use `Subscribe` to receive `ViewEvent::Sessions` with IDs, states, selected audio, position, dimensions, source FPS, video bitrate and buffered milliseconds. A regular snapshot is coalesced to at most once per second. Changes to membership or ordering may trigger an immediate refresh. Treat unavailable metadata as zero. No filenames, URLs, headers or keys are included. Use IDs only for the current view. A null ID on Focus mutes all, on Zoom restores the grid, and on Pause, Seek or Close applies to the group. Group seeking skips streams. Swap takes two IDs. Retry restarts a single source. Statistics toggles native labels.
+
+The 2.4 view protocol adds three optional components.
+
+- `Tabs { items, active }` pins a single row of two to five localized tabs above the scroll area. Each item is a pair of click ID and label. The active index is zero-based. Return the next tab and its body in response to the click.
+- `TextBlock { id, text }` displays up to 16 KiB of text with line breaks and a native copy button. Only the user can initiate a copy.
+- `SessionRow { id, session, detail }` requires `videoSessions`. Pass a current session ID and localized status. The host renders the audio indicator, display name, resolution and time, and returns only the click ID. Guest code must handle a session closing before a click arrives.
+
+Closing a view, disabling its plugin or entering or leaving private playback ends its sessions.
+
 ## Build and install a plugin
 
 Use the [Rust CLI](../../tools/plugin-cli/README.md) to create a project, build it, run guest tests, validate a package and generate release checksums.

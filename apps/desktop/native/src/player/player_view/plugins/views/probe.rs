@@ -60,11 +60,13 @@ async fn open(window: Handle, cx: &mut AsyncApp, id: &'static str) -> Result<()>
 }
 
 async fn click(window: Handle, cx: &mut AsyncApp, id: &'static str) -> Result<()> {
+    wait(window, cx, "interactive", ready).await?;
     window.update(cx, |v, _, cx| {
         let view = v.plugins.view.as_ref().unwrap();
         ensure!(
             view.components.iter().any(
                 |c| matches!(c,Component::Button{id:key,..}|Component::Row{id:key,..} if key==id)
+                    || matches!(c,Component::Tabs{items,..} if items.iter().any(|(key,_)|key==id))
             ),
             "missing {id}"
         );
@@ -280,5 +282,501 @@ pub(in crate::player::player_view) async fn probe_extensions(
         .await;
     ensure!(cx.update(|cx| cx.windows().len()) == 1, "orphaned child");
     eprintln!("CADENCE end extensions");
+    Ok(())
+}
+
+// Verify the native window position, not just the press that arms a drag.
+async fn check_wall_pointer(window: Handle, cx: &mut AsyncApp) -> Result<()> {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+    let main = window.update(cx, |_, w, _| gpui::Window::window_handle(w))?;
+    let press = |cx: &mut AsyncApp, button, position, shift| {
+        main.update(cx, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    modifiers: gpui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+    };
+    let release = |cx: &mut AsyncApp, button, position, shift| {
+        main.update(cx, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    modifiers: gpui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                }),
+                cx,
+            );
+        })
+    };
+    let handle = window.update(cx, |_, w, _| crate::player::hwnd(w))??;
+    let bounds = || -> Result<_> {
+        use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
+        let mut rect = RECT::default();
+        ensure!(unsafe { GetWindowRect(handle as _, &mut rect) } != 0);
+        Ok((rect.left, rect.top))
+    };
+    let tile = point(px(150.), px(140.));
+    for origin in [point(px(160.), px(22.)), tile] {
+        press(cx, MouseButton::Left, origin, false)?;
+        ensure!(
+            window.update(cx, |v, _, _| v.drag_origin == Some(origin))?,
+            "missing window drag at {origin:?}"
+        );
+        for delta in [point(px(18.), px(9.)), point(px(-2.), px(1.))] {
+            let before = bounds()?;
+            let scale = main.update(cx, |_, w, cx| {
+                w.dispatch_event(
+                    PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: origin + delta,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+                w.scale_factor()
+            })?;
+            let expected = (
+                before.0 + (f32::from(delta.x) * scale).round() as i32,
+                before.1 + (f32::from(delta.y) * scale).round() as i32,
+            );
+            for _ in 0..40 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+                if bounds()? == expected {
+                    break;
+                }
+            }
+            let after = bounds()?;
+            eprintln!("CADENCE drag at {origin:?}: {before:?} -> {after:?}");
+            ensure!(
+                after == expected,
+                "expected OS window at {expected:?}, got {after:?}"
+            );
+        }
+        release(cx, MouseButton::Left, origin, false)?;
+        ensure!(
+            window.update(cx, |v, _, _| v.drag_origin.is_none())?,
+            "window drag not released"
+        );
+    }
+    press(cx, MouseButton::Left, tile, true)?;
+    ensure!(
+        window.update(cx, |v, _, _| v.drag_origin.is_none())?,
+        "swap started a window drag"
+    );
+    release(cx, MouseButton::Left, tile, true)?;
+    for expected in [true, false] {
+        press(cx, MouseButton::Middle, tile, false)?;
+        release(cx, MouseButton::Middle, tile, false)?;
+        for _ in 0..40 {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            if window.update(cx, |_, w, _| w.is_fullscreen() == expected)? {
+                break;
+            }
+        }
+        ensure!(
+            window.update(cx, |_, w, _| w.is_fullscreen() == expected)?,
+            "middle-click fullscreen {expected}"
+        );
+    }
+    eprintln!("CADENCE title and tile drag routing / middle-click fullscreen ok");
+    Ok(())
+}
+
+/// Run only with the isolated cadence fixture, the 2.4 wall and a silent video.
+pub(in crate::player::player_view) async fn probe_240(
+    window: Handle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    use openplayer_plugin_sdk::{SessionCommand as Cmd, VideoState};
+    const WALL: &str = "dev.openplayer.multi.stream.wall";
+    window.update(cx, |v, _, cx| {
+        v.send("openPlugins", serde_json::Value::Null, cx)
+    })?;
+    wait(window, cx, "2.4 discovery", |v| {
+        !v.plugins.busy && v.plugins.registry.is_some()
+    })
+    .await?;
+    window.update(cx, |v, _, cx| -> Result<()> {
+        {
+            let id = WALL;
+            let registry = v.plugins.registry.as_ref().unwrap();
+            ensure!(
+                registry.plugin(id).is_some(),
+                "missing {id} from {:?}",
+                v.controller.plugin_directory()
+            );
+            if !v.is_plugin_enabled(registry, id) {
+                v.toggle_plugin(id, cx);
+            }
+        }
+        Ok(())
+    })??;
+    open(window, cx, WALL).await?;
+    let src = std::env::var("OPENPLAYER_BENCH_MEDIA")?;
+    if let Ok(path) = std::env::var("OPENPLAYER_WALL_BENCH") {
+        window.update(cx, |v, _, cx| v.add_sources(vec![path; 4], false, cx))??;
+        wait(window, cx, "four active streams", |v| {
+            v.plugins
+                .view
+                .as_ref()
+                .unwrap()
+                .wall
+                .feeds
+                .iter()
+                .all(|f| f.snapshot().position_ms > 1500)
+        })
+        .await?;
+        fn cpu() -> f64 {
+            use windows::Win32::{
+                Foundation::FILETIME,
+                System::Threading::{GetCurrentProcess, GetProcessTimes},
+            };
+            let mut k = FILETIME::default();
+            let mut u = FILETIME::default();
+            unsafe {
+                GetProcessTimes(
+                    GetCurrentProcess(),
+                    &mut FILETIME::default(),
+                    &mut FILETIME::default(),
+                    &mut k,
+                    &mut u,
+                )
+                .unwrap();
+            }
+            let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+            (ticks(k) + ticks(u)) as f64 / 1e7
+        }
+        let counters =
+            |v: &mut PlayerView, _: &mut gpui::Window, _: &mut gpui::Context<PlayerView>| {
+                v.plugins
+                    .view
+                    .as_ref()
+                    .unwrap()
+                    .wall
+                    .feeds
+                    .iter()
+                    .map(|f| (f.snapshot().position_ms, f.drawn()))
+                    .collect::<Vec<_>>()
+            };
+        let before = window.update(cx, counters)?;
+        let start = Instant::now();
+        let initial = cpu();
+        let mut gaps = vec![];
+        let seconds = std::env::var("OPENPLAYER_WALL_SECONDS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(12)
+            .clamp(4, 3600);
+        while start.elapsed() < Duration::from_secs(seconds) {
+            let t = Instant::now();
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            gaps.push(t.elapsed().as_micros());
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        let cores = (cpu() - initial) / elapsed;
+        gaps.sort_unstable();
+        let after = window.update(cx, counters)?;
+        let rates = after
+            .iter()
+            .zip(&before)
+            .map(|((t, b), (t0, a))| {
+                (
+                    t.saturating_sub(*t0),
+                    ((b - a) as f64 / elapsed * 10.).round() / 10.,
+                )
+            })
+            .collect::<Vec<_>>();
+        eprintln!(
+            "WALL CPU {:.2} cores {:.1}% UI timer p95 {}us max {}us (position delta ms, submitted fps) {rates:?}",
+            cores,
+            100. * cores / std::thread::available_parallelism()?.get() as f64,
+            gaps[gaps.len() * 95 / 100],
+            gaps.last().unwrap()
+        );
+        ensure!(
+            rates.len() == 4 && rates.iter().all(|&(dt, fps)| dt > 0 && fps > 0.),
+            "no frames or progress"
+        );
+        click(window, cx, "controls").await?;
+        click(window, cx, "close-all").await?;
+        click(window, cx, "stop").await?;
+        return Ok(());
+    }
+    let preview = std::env::var_os("OPENPLAYER_WALL_PREVIEW").is_some();
+    for n in [2, 4, 9, 16] {
+        window.update(cx, |v, _, cx| {
+            let count = v.plugins.view.as_ref().unwrap().wall.feeds.len();
+            v.add_sources(vec![src.clone(); n - count], false, cx)
+        })??;
+        wait(window, cx, &format!("{n} distinct visible frames"), |v| {
+            let wall = &v.plugins.view.as_ref().unwrap().wall;
+            v.guest_surfaces.len() + v.guest_frames.len() == n
+                && wall.feeds.iter().all(|f| {
+                    f.snapshot().position_ms > 100
+                        && ((f.bright() && v.guest_surfaces.contains_key(&f.id))
+                            || v.guest_frames
+                                .get(&f.id)
+                                .and_then(|i| i.as_bytes(0))
+                                .is_some_and(|bytes| {
+                                    bytes
+                                        .as_chunks::<4>()
+                                        .0
+                                        .iter()
+                                        .step_by(79)
+                                        .any(|p| p[1] > 64)
+                                }))
+                })
+        })
+        .await?;
+        if n == 4 {
+            wait(window, cx, "D3D11 submission statistics", |v| {
+                v.plugins
+                    .view
+                    .as_ref()
+                    .unwrap()
+                    .wall
+                    .feeds
+                    .iter()
+                    .all(|f| f.stats().submitted > 0.)
+            })
+            .await?;
+        }
+        if n == 4 && preview {
+            for tab in ["watch", "layout", "controls", "watch"] {
+                click(window, cx, tab).await?;
+                eprintln!("PREVIEW {tab}");
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+            }
+        }
+        if n == 4 {
+            check_wall_pointer(window, cx).await?;
+            window.update(cx, |v, w, cx| v.check_wall_gestures(w, cx))??;
+            wait(window, cx, "layout after closing", |v| {
+                v.guest_surfaces.len() + v.guest_frames.len() == 2
+            })
+            .await?;
+        }
+    }
+    click(window, cx, "controls").await?;
+    click(window, cx, "pause").await?;
+    wait(window, cx, "all paused", |v| {
+        v.plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .wall
+            .feeds
+            .iter()
+            .all(|f| f.snapshot().state == VideoState::Paused)
+    })
+    .await?;
+    window.update(cx, |v, _, cx| -> Result<()> {
+        let second = v.plugins.view.as_ref().unwrap().wall.feeds[1].id;
+        v.session_command(Cmd::Focus { id: Some(second) }, cx)?;
+        v.session_command(Cmd::Zoom { id: Some(second) }, cx)?;
+        let feeds = &v.plugins.view.as_ref().unwrap().wall.feeds;
+        ensure!(
+            feeds.iter().filter(|f| f.snapshot().audible).count() == 1
+                && feeds[1].snapshot().audible,
+            "focus"
+        );
+        ensure!(
+            v.add_sources(vec![src], false, cx).is_err(),
+            "17th session accepted"
+        );
+        v.session_command(
+            Cmd::Seek {
+                id: None,
+                milliseconds: 3200,
+            },
+            cx,
+        )
+    })??;
+    wait(window, cx, "synchronous seek", |v| {
+        v.plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .wall
+            .feeds
+            .iter()
+            .all(|f| f.snapshot().position_ms.abs_diff(3200) < 150)
+    })
+    .await?;
+    let main = window.update(cx, |v, w, cx| {
+        w.focus(&v.focus, cx);
+        gpui::Window::window_handle(w)
+    })?;
+    for (key, target) in [("right", 8200), ("left", 3200)] {
+        main.update(cx, |_, w, cx| {
+            w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx)
+        })?;
+        wait(window, cx, &format!("seek selected view {key}"), |v| {
+            let feeds = &v.plugins.view.as_ref().unwrap().wall.feeds;
+            feeds[1].snapshot().audible
+                && feeds.iter().enumerate().all(|(i, f)| {
+                    f.snapshot()
+                        .position_ms
+                        .abs_diff(if i == 1 { target } else { 3200 })
+                        < 150
+                })
+        })
+        .await?;
+    }
+    wait(window, cx, "zoom detaches hidden surfaces", |v| {
+        v.guest_surfaces.len() <= 1
+    })
+    .await?;
+    window.update(cx, |v, _, cx| v.session_command(Cmd::Zoom { id: None }, cx))??;
+    wait(window, cx, "restore paused tiles", |v| {
+        v.guest_surfaces.len() + v.guest_frames.len() == 16
+    })
+    .await?;
+    click(window, cx, "play").await?;
+    click(window, cx, "watch").await?;
+    wait(window, cx, "subscription", |v| {
+        v.plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .components
+            .iter()
+            .filter(|c| matches!(c, Component::SessionRow { .. }))
+            .count()
+            == 16
+    })
+    .await?;
+    let workers = window.update(cx, |v, _, _| {
+        v.plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .wall
+            .feeds
+            .iter()
+            .map(|f| f.lifetime())
+            .collect::<Vec<_>>()
+    })?;
+    click(window, cx, "controls").await?;
+    click(window, cx, "close-all").await?;
+    click(window, cx, "stop").await?;
+    wait(window, cx, "textures and decoders released", |v| {
+        v.guest_surfaces.is_empty()
+            && v.guest_frames.is_empty()
+            && workers.iter().all(|alive| !alive())
+    })
+    .await?;
+    click(window, cx, "network").await?;
+    window.update(cx, |v, _, cx| {
+        v.plugins.view.as_mut().unwrap().inputs.insert(
+            "sources".into(),
+            cx.new(|cx| AddressInput::new("http://127.0.0.1:1/missing".into(), cx)),
+        );
+    })?;
+    click(window, cx, "add").await?;
+    wait(window, cx, "network retry", |v| {
+        v.plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .wall
+            .feeds
+            .first()
+            .is_some_and(|f| f.snapshot().state == VideoState::Reconnecting)
+    })
+    .await?;
+    window.update(cx, |v, _, cx| {
+        v.add_sources(vec![std::env::var("OPENPLAYER_BENCH_MEDIA")?], false, cx)
+    })??;
+    wait(window, cx, "local survives broken stream", |v| {
+        v.plugins.view.as_ref().unwrap().wall.feeds[1]
+            .snapshot()
+            .position_ms
+            > 150
+    })
+    .await?;
+    if let Ok(url) = std::env::var("OPENPLAYER_BENCH_STREAM") {
+        ensure!(
+            url.starts_with("http://127.0.0.1:"),
+            "Use a local HTTP fixture"
+        );
+        wait(window, cx, "ready for HTTP", ready).await?;
+        click(window, cx, "network").await?;
+        window.update(cx, |v, _, cx| {
+            v.plugins
+                .view
+                .as_mut()
+                .unwrap()
+                .inputs
+                .insert("sources".into(), cx.new(|cx| AddressInput::new(url, cx)));
+        })?;
+        click(window, cx, "add").await?;
+        wait(window, cx, "HTTP playback", |v| {
+            let feeds = &v.plugins.view.as_ref().unwrap().wall.feeds;
+            feeds.len() == 3
+                && feeds[2].snapshot().position_ms > 100
+                && (v.guest_surfaces.contains_key(&feeds[2].id)
+                    || v.guest_frames.contains_key(&feeds[2].id))
+        })
+        .await?;
+    }
+    window.update(cx, |v, _, cx| {
+        let id = v.plugins.view.as_ref().unwrap().wall.feeds[1].id;
+        v.session_command(
+            Cmd::Seek {
+                id: Some(id),
+                milliseconds: 8000,
+            },
+            cx,
+        )
+    })??;
+    wait(window, cx, "progress before fallback", |v| {
+        v.plugins.view.as_ref().unwrap().wall.feeds[1]
+            .snapshot()
+            .position_ms
+            >= 7900
+    })
+    .await?;
+    window.update(cx, |v, _, _| {
+        let feed = &v.plugins.view.as_ref().unwrap().wall.feeds[1];
+        feed.tx.send_modify(|s| {
+            s.software = true;
+            s.retry += 1;
+        });
+    })?;
+    wait(window, cx, "software fallback", |v| {
+        let feed = &v.plugins.view.as_ref().unwrap().wall.feeds[1];
+        !v.guest_surfaces.contains_key(&feed.id)
+            && v.guest_frames.contains_key(&feed.id)
+            && feed.snapshot().position_ms >= 7900
+            && feed.stats().submitted > 0.
+            && !feed.stats().gpu
+    })
+    .await?;
+    window.update(cx, |v, _, cx| v.toggle_plugin(WALL, cx))?;
+    wait(window, cx, "disabled", |v| {
+        v.plugins.view.is_none() && v.guest_surfaces.is_empty() && v.guest_frames.is_empty()
+    })
+    .await?;
     Ok(())
 }

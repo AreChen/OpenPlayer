@@ -18,7 +18,7 @@ impl PlayerView {
             .as_ref()
             .is_some_and(|v| v.spec.placement != Placement::Window)
     }
-    fn matches_guest(&self, identity: &Arc<()>) -> bool {
+    pub(super) fn matches_guest(&self, identity: &Arc<()>) -> bool {
         self.plugins
             .view
             .as_ref()

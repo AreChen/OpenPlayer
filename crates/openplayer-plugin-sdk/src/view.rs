@@ -50,6 +50,17 @@ impl View {
         {
             return Err("quick panels, overlays and windows require host 2.2".into());
         }
+        if permissions
+            .iter()
+            .any(|p| matches!(p, Permission::VideoSessions | Permission::PlaybackSeek))
+            && version.minor < 4
+        {
+            return Err("sessions and seek require host 2.4".into());
+        }
+        if permissions.contains(&Permission::VideoSessions) && self.placement != Placement::Sidebar
+        {
+            return Err("video sessions require a sidebar".into());
+        }
         if !self.events.is_empty() && !permissions.contains(&Permission::PlaybackRead) {
             return Err("playback events require playbackRead".into());
         }
@@ -78,6 +89,9 @@ pub enum ViewEvent {
     Completed {
         text: String,
     },
+    Sessions {
+        sessions: Vec<crate::VideoSession>,
+    },
     Failed,
     Cancelled,
 }
@@ -99,6 +113,21 @@ pub struct ViewRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Component {
+    /// Each pair is a click ID and its localized label.
+    Tabs {
+        items: Vec<(String, String)>,
+        active: usize,
+    },
+    TextBlock {
+        id: String,
+        text: String,
+    },
+    /// Local labels are resolved only by the host. The guest receives the ID.
+    SessionRow {
+        id: String,
+        session: u32,
+        detail: String,
+    },
     Control(Control),
     Label {
         text: String,
@@ -136,6 +165,13 @@ pub enum ViewCommand {
     PlayStream {
         url: String,
     },
+    Sessions {
+        command: crate::SessionCommand,
+    },
+    Seek {
+        milliseconds: u64,
+    },
+    Transcript,
     Export {
         start_ms: u64,
         end_ms: u64,
@@ -189,12 +225,49 @@ impl ViewResponse {
         let mut ids = HashSet::new();
         let valid = |s: &str| s.len() <= 512 && !s.chars().any(char::is_control);
         let mut inputs = 0;
+        let mut has_tabs = false;
         for component in &self.components {
             let (id, label) = match component {
+                Component::Tabs { items, active } => {
+                    if std::mem::replace(&mut has_tabs, true)
+                        || !(2..=5).contains(&items.len())
+                        || *active >= items.len()
+                        || items.iter().any(|(id, label)| {
+                            !crate::manifest::identifier(id)
+                                || !ids.insert(id)
+                                || !valid(label)
+                                || label.trim().is_empty()
+                                || label.chars().count() > 32
+                        })
+                    {
+                        return Err("invalid tabs".into());
+                    }
+                    continue;
+                }
+                Component::TextBlock { id, text }
+                    if !text.trim().is_empty()
+                        && text.len() <= 16384
+                        && !text
+                            .chars()
+                            .any(|c| c.is_control() && c != '\n' && c != '\t') =>
+                {
+                    if !crate::manifest::identifier(id) || !ids.insert(id) {
+                        return Err("invalid text block".into());
+                    }
+                    continue;
+                }
                 Component::Control(control) if control.valid() => (&control.id, &control.label),
                 Component::Label { text } if valid(text) => continue,
                 Component::Button { id, label, .. } => (id, label),
                 Component::Row { id, label, detail } if valid(detail) => (id, label),
+                Component::SessionRow {
+                    id,
+                    session,
+                    detail,
+                } if *session > 0 => {
+                    require(Permission::VideoSessions)?;
+                    (id, detail)
+                }
                 Component::Input { id, label, value }
                     if value.len() <= 4096 && !value.chars().any(char::is_control) =>
                 {
@@ -212,7 +285,15 @@ impl ViewResponse {
                 return Err("invalid or duplicate control".into());
             }
         }
-        if (self.command.is_some() || self.save.is_some())
+        let initial_layout = matches!(request.event, ViewEvent::Open)
+            && matches!(
+                self.command,
+                Some(ViewCommand::Sessions {
+                    command: crate::SessionCommand::Layout { .. }
+                        | crate::SessionCommand::Configure { .. }
+                })
+            );
+        if (self.command.is_some() && !initial_layout || self.save.is_some())
             && !matches!(request.event, ViewEvent::Click { .. })
         {
             return Err("action requires a user gesture".into());
@@ -239,6 +320,24 @@ impl ViewResponse {
                     return Err("expected HTTP(S) stream".into());
                 }
             }
+            Some(ViewCommand::Sessions { command }) => {
+                require(Permission::VideoSessions)?;
+                if matches!(command, crate::SessionCommand::Add { .. }) {
+                    require(Permission::OpenStream)?;
+                }
+                command.validate()?;
+            }
+            Some(ViewCommand::Seek { milliseconds }) => {
+                require(Permission::PlaybackSeek)?;
+                require(Permission::PlaybackRead)?;
+                if !request
+                    .playback
+                    .is_some_and(|p| p.loaded && *milliseconds <= p.duration_ms)
+                {
+                    return Err("invalid seek position".into());
+                }
+            }
+            Some(ViewCommand::Transcript) => require(Permission::SubtitleRead)?,
             Some(ViewCommand::Export {
                 start_ms, end_ms, ..
             }) => {

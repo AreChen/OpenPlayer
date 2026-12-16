@@ -79,6 +79,8 @@ pub(super) enum EditTarget {
 pub(super) struct PlayerView {
     #[cfg(windows)]
     monitor: bool,
+    #[cfg(windows)]
+    decode_stats: Option<(Instant, String, i64)>,
     renderer: Option<VideoRenderer>,
     #[cfg(windows)]
     retry_paint: Option<Task<()>>,
@@ -132,6 +134,9 @@ pub(super) struct PlayerView {
     restore_quick_focus: bool,
     pub(super) seek_preview: Option<f64>,
     topmost: bool,
+    #[cfg(windows)]
+    guest_surfaces: std::collections::BTreeMap<u32, super::video::ViewportSurface>,
+    guest_frames: std::collections::BTreeMap<u32, std::sync::Arc<gpui::RenderImage>>,
     video_error: Option<String>,
     pub(super) edit: Option<(EditTarget, String)>,
     pub(super) show_history: bool,
@@ -172,10 +177,11 @@ impl PlayerView {
             })
             .detach();
         }
-        #[cfg(windows)]
-        cx.observe_window_visibility(window, |_, visibility, _, cx| {
+        cx.observe_window_visibility(window, |view, visibility, _, cx| {
             if visibility.is_visible() {
                 cx.notify();
+            } else {
+                view.suspend_wall_surfaces();
             }
         })
         .detach();
@@ -218,6 +224,8 @@ impl PlayerView {
         let mut view = Self {
             #[cfg(windows)]
             monitor: false,
+            #[cfg(windows)]
+            decode_stats: None,
             renderer: None,
             #[cfg(windows)]
             retry_paint: None,
@@ -274,6 +282,9 @@ impl PlayerView {
             restore_quick_focus: false,
             seek_preview: None,
             topmost: false,
+            #[cfg(windows)]
+            guest_surfaces: Default::default(),
+            guest_frames: Default::default(),
             video_error: None,
             edit: None,
             show_history: false,
@@ -353,10 +364,17 @@ impl PlayerView {
                 }
                 return;
             }
-            if !_window.is_window_active() && renderer.plain_video() {
+            // With chrome hidden, DirectComposition can present a plain frame
+            // without rebuilding GPUI's element tree for every video update.
+            let plain_frame = !self.chrome_visible
+                && !self.monitor
+                && !self.ui.audio_only
+                && !self.controller.subtitle_style().needs_overlay()
+                && self.plugins.view.is_none();
+            if (!_window.is_window_active() || plain_frame) && renderer.plain_video() {
                 if let Err(e) = renderer.draw(_window) {
                     self.video_error = Some(e.to_string());
-                } else if !self.chrome_visible && !self.monitor && !self.ui.audio_only {
+                } else if plain_frame {
                     return;
                 }
             }
@@ -403,6 +421,9 @@ impl PlayerView {
     }
 
     fn apply(&mut self, state: Arc<UiState>, cx: &mut Context<Self>, from_command: bool) {
+        if state.incognito != self.ui.incognito {
+            self.plugins.view = None;
+        }
         let transition = self.ui.timeline_generation != state.timeline_generation
             || self.ui.loaded != state.loaded
             || self.ui.loading != state.loading
@@ -542,6 +563,9 @@ impl PlayerView {
                 .is_some_and(|e| e.eq_ignore_ascii_case("opplugin"))
         {
             self.preview_package(path.clone(), cx);
+            return;
+        }
+        if self.drop_wall_files(&paths.0, cx) {
             return;
         }
         if !self.accept_quick_drop(&paths.0, cx) {
@@ -1264,6 +1288,9 @@ impl Render for PlayerView {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx: &mut App| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = release_view.update(cx, |view, cx| {
+                            view.drag_origin = None;
+                            view.finish_sidebar();
+                            view.finish_wall_drag(event.position, cx);
                             view.finish_volume_drag(event.position.y, cx);
                         });
                     }
@@ -1292,11 +1319,38 @@ impl Render for PlayerView {
         if let Some(frame) = self.renderer.as_ref().and_then(VideoRenderer::frame) {
             overlay = overlay.child(gpui::img(frame).absolute().inset_0().size_full());
         }
-        overlay = overlay
-            .child(self.stage(window, cx))
-            .children(self.service_caption(show_chrome));
+        let grid = self.video_grid(window, cx);
+        let wall_open = grid.is_some();
+        if let Some(grid) = grid {
+            overlay = overlay.child(grid);
+        } else {
+            overlay = overlay
+                .child(self.stage(window, cx))
+                .children(self.service_caption(show_chrome));
+        }
         #[cfg(windows)]
-        if self.monitor {
+        if self.monitor && !wall_open {
+            if self
+                .decode_stats
+                .as_ref()
+                .is_none_or(|(t, _, _)| t.elapsed() >= Duration::from_millis(800))
+            {
+                self.decode_stats = self.controller.plugin_media().map(|(mpv, _)| {
+                    let hw = mpv
+                        .get_property::<String>("hwdec-current")
+                        .unwrap_or_default();
+                    let hw = if hw == "no" || hw.is_empty() {
+                        "CPU".to_string()
+                    } else {
+                        hw.to_uppercase()
+                    };
+                    let drops = mpv.get_property::<i64>("frame-drop-count").unwrap_or(0)
+                        + mpv
+                            .get_property::<i64>("decoder-frame-drop-count")
+                            .unwrap_or(0);
+                    (Instant::now(), hw, drops)
+                });
+            }
             let zh = super::locale::resolve_language(&self.ui.language) == "zh-CN";
             let mut meter = div()
                 .absolute()
@@ -1321,6 +1375,12 @@ impl Render for PlayerView {
                             self.ui.fps.unwrap_or_default()
                         )),
                 );
+            if let Some((_, hw, drops)) = &self.decode_stats {
+                meter = meter.child(format!(
+                    "{hw}   ·   {} {drops}",
+                    self.ui.label("plugins.drops")
+                ));
+            }
             if self.ui.advancing
                 && let Some(report) = self.renderer.as_ref().and_then(VideoRenderer::report)
             {
@@ -1357,7 +1417,9 @@ impl Render for PlayerView {
                 .when(!window.is_fullscreen(), |el| {
                     el.child(self.titlebar(window, cx))
                 })
-                .child(self.transport(target.y_px(), volume_allowed, window, cx));
+                .when(!wall_open, |el| {
+                    el.child(self.transport(target.y_px(), volume_allowed, window, cx))
+                });
             overlay = overlay.child(controls);
         }
         if let Some(popup) = self.playback_control_popup(playback_popup_motion, window, cx) {

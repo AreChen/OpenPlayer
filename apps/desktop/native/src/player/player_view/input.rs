@@ -9,11 +9,12 @@ use serde_json::{Value, json};
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::POINT,
+    Graphics::Gdi::ClientToScreen,
     UI::{
         Input::KeyboardAndMouse::ReleaseCapture,
         WindowsAndMessaging::{
-            GetCursorPos, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, PostMessageW, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_NCLBUTTONDOWN,
+            HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, PostMessageW, SC_MOVE, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_SYSCOMMAND,
         },
     },
 };
@@ -76,6 +77,19 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.pressed_button == Some(MouseButton::Left)
+            && self.drag_sidebar(
+                f32::from(event.position.x),
+                f32::from(window.viewport_size().width),
+                cx,
+            )
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if event.pressed_button.is_none() {
+            self.finish_sidebar();
+        }
         if self.move_volume_drag(event.position.y, event.pressed_button, cx) {
             cx.stop_propagation();
             return;
@@ -86,10 +100,16 @@ impl PlayerView {
         }
         if let Some(origin) = self.drag_origin {
             let delta = event.position - origin;
-            if f32::from(delta.x).hypot(f32::from(delta.y)) >= DRAG_THRESHOLD {
+            let crossed = f32::from(delta.x).hypot(f32::from(delta.y)) >= DRAG_THRESHOLD;
+            #[cfg(windows)]
+            if self.move_wall_window(window, delta, crossed, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            if crossed {
                 self.drag_origin = None;
                 self.last_stage_click = None;
-                begin_native_move(window);
+                begin_native_move(window, event);
                 cx.stop_propagation();
             }
         }
@@ -113,6 +133,14 @@ impl PlayerView {
             self.change_volume(VOLUME_STEP * f64::from(vertical.signum()), true, cx);
             cx.stop_propagation();
         }
+    }
+
+    fn shortcut_action(&self, event: &KeyDownEvent) -> Option<String> {
+        let chord = shortcut_chord(&event.keystroke)?;
+        self.ui
+            .shortcut_bindings
+            .iter()
+            .find_map(|(action, binding)| (binding == &chord).then(|| action.clone()))
     }
 
     pub(super) fn keyboard(
@@ -151,12 +179,36 @@ impl PlayerView {
             return;
         }
         if self.has_inline_guest() {
-            if key == "escape" {
-                self.plugins.view = None;
-                cx.notify();
+            let action = self.shortcut_action(event);
+            if self.wall_key(event, action.as_deref(), window, cx) {
+                cx.stop_propagation();
+                return;
             }
-            cx.stop_propagation();
-            return;
+            // An empty wall leaves the original player visible and interactive.
+            if !self.empty_wall()
+                || !matches!(
+                    action.as_deref(),
+                    Some(
+                        "volumeDown"
+                            | "volumeUp"
+                            | "seekBackward"
+                            | "seekForward"
+                            | "togglePlayback"
+                            | "toggleFullscreen"
+                    )
+                )
+            {
+                if key == "f11" && !event.is_held {
+                    self.toggle_fullscreen(window, cx);
+                }
+                if key == "escape" {
+                    self.plugins.view = None;
+                    self.focus.focus(window, cx);
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
         }
         if let Some(action) = self.ui.recording_shortcut.clone() {
             cx.stop_propagation();
@@ -196,15 +248,7 @@ impl PlayerView {
         if self.ui.context.is_some() || self.ui.settings.is_some() || self.ui.stream.is_some() {
             return;
         }
-        let Some(chord) = shortcut_chord(&event.keystroke) else {
-            return;
-        };
-        let Some(action) = self
-            .ui
-            .shortcut_bindings
-            .iter()
-            .find_map(|(action, binding)| (binding == &chord).then(|| action.clone()))
-        else {
+        let Some(action) = self.shortcut_action(event) else {
             return;
         };
         cx.stop_propagation();
@@ -263,6 +307,11 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A focused switch in the sidebar disappears in immersive mode.
+        // Keep Escape and F11 routed to the player after the panel unmounts.
+        if self.has_inline_guest() {
+            self.focus.focus(window, cx);
+        }
         window.toggle_fullscreen();
         self.activity(cx);
         cx.notify();
@@ -322,23 +371,33 @@ impl PlayerView {
 }
 
 #[cfg(unix)]
-fn begin_native_move(window: &Window) {
+fn begin_native_move(window: &Window, _: &MouseMoveEvent) {
     window.start_window_move();
 }
 
 #[cfg(windows)]
-fn begin_native_move(window: &Window) {
+fn begin_native_move(window: &Window, event: &MouseMoveEvent) {
     let Ok(hwnd) = hwnd(window) else { return };
-    let mut cursor = POINT::default();
+    let scale = window.scale_factor();
+    let mut cursor = POINT {
+        x: (f32::from(event.position.x) * scale).round() as i32,
+        y: (f32::from(event.position.y) * scale).round() as i32,
+    };
     unsafe {
-        if GetCursorPos(&mut cursor) == 0 {
+        if ClientToScreen(hwnd as _, &mut cursor) == 0 {
             return;
         }
-        // GPUI Fast's Win32 backend delegates caption dragging to DefWindowProc.
-        // Post instead of sending so the native moving loop starts after GPUI returns.
+        // GPUI translates WM_NCLBUTTONDOWN back into a second mouse press.
+        // A wall tile can consume that press before DefWindowProc starts moving.
+        // Queue the move command itself so the native loop runs outside GPUI.
         ReleaseCapture();
         let packed = (u32::from(cursor.x as u16) | u32::from(cursor.y as u16) << 16) as isize;
-        PostMessageW(hwnd as _, WM_NCLBUTTONDOWN, HTCAPTION as usize, packed);
+        PostMessageW(
+            hwnd as _,
+            WM_SYSCOMMAND,
+            (SC_MOVE | HTCAPTION) as usize,
+            packed,
+        );
     }
 }
 

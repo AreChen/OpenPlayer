@@ -29,6 +29,59 @@ pub fn create_player() -> libmpv2::Result<Mpv> {
     Ok(mpv)
 }
 
+/// Independent video viewports do not share the primary media queue or preferences.
+/// Start with copy-back for software rendering. A Windows viewport switches to
+/// direct decoding once its dedicated D3D11 render context is available.
+pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
+    Mpv::with_initializer(|init| {
+        for (key, value) in [
+            ("vo", "libmpv"),
+            ("config", "no"),
+            ("terminal", "no"),
+            ("osc", "no"),
+            ("load-scripts", "no"),
+            ("ytdl", "no"),
+            ("autoload-files", "no"),
+            // HLS must be able to fetch media segments. Network inputs keep
+            // libmpv's safe origin rules and the protocol restriction below.
+            ("access-references", if network { "yes" } else { "no" }),
+            ("audio-display", "no"),
+            ("sid", "no"),
+            ("hwdec", "auto-copy"),
+            ("vd-lavc-threads", "2"),
+            ("mute", "yes"),
+            ("network-timeout", "8"),
+            ("demuxer-max-bytes", "12MiB"),
+            ("demuxer-max-back-bytes", "1MiB"),
+            ("keep-open", if network { "no" } else { "yes" }),
+        ] {
+            init.set_option(key, value)?;
+        }
+        let _ = init.set_option("audio-fallback-to-null", true);
+        if network {
+            // mpv parses comma-separated key/value pairs. Keep the complete
+            // libavformat protocol list in a single value, including HLS over TLS.
+            let protocols =
+                "protocol_whitelist=[http,https,rtsp,rtsps,rtmp,rtmps,rtp,tcp,tls,udp,crypto]";
+            init.set_option("demuxer-lavf-o", protocols)?;
+            init.set_option("stream-lavf-o", protocols)?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn network_and_local_viewports_accept_their_full_option_sets() {
+    for network in [true, false] {
+        let mpv = create_viewport(network).unwrap();
+        assert!(mpv.get_property::<bool>("mute").unwrap());
+        assert_eq!(
+            mpv.get_property::<bool>("access-references").unwrap(),
+            network
+        );
+    }
+}
+
 pub fn loadfile_has_playlist_index() -> bool {
     // mpv 0.38 (client API 2.3) inserted the playlist index before file-local options.
     // SAFETY: this version query takes no pointers and needs no initialized handle.

@@ -1,6 +1,8 @@
 mod captions;
 mod frame_generation;
 mod metrics;
+mod viewport;
+pub(super) use viewport::{Viewport, ViewportSurface};
 
 use anyhow::{Context, Result, anyhow};
 use gpui::{Bounds, DevicePixels, Window, WindowCompositionSurface, point, px};
@@ -60,9 +62,24 @@ struct VideoSurface {
 impl VideoSurface {
     fn new(window: &Window, device: &ID3D11Device, alpha: DXGI_ALPHA_MODE) -> Result<Self> {
         let bounds = device_bounds(window);
+        let chain = Self::chain(
+            device,
+            alpha,
+            bounds.size.width.0.max(1) as u32,
+            bounds.size.height.0.max(1) as u32,
+        )?;
+        Self::attach(window, chain, bounds)
+    }
+
+    fn chain(
+        device: &ID3D11Device,
+        alpha: DXGI_ALPHA_MODE,
+        width: u32,
+        height: u32,
+    ) -> Result<IDXGISwapChain1> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: bounds.size.width.0.max(1) as u32,
-            Height: bounds.size.height.0.max(1) as u32,
+            Width: width,
+            Height: height,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
@@ -80,6 +97,14 @@ impl VideoSurface {
             let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
             factory.CreateSwapChainForComposition(device, &desc, None)?
         };
+        Ok(swap_chain)
+    }
+
+    fn attach(
+        window: &Window,
+        swap_chain: IDXGISwapChain1,
+        bounds: Bounds<DevicePixels>,
+    ) -> Result<Self> {
         let composition = window.enable_window_composition()?;
         let portal = composition.create_native_surface()?;
         let visible_chain = Rc::new(RefCell::new(swap_chain.clone()));

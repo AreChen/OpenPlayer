@@ -314,6 +314,9 @@ impl Controls<'_> {
                 p,
                 selected,
             )
+            .when(matches!(c.widget, Widget::SegmentedControl { .. }), |e| {
+                e.flex_1().min_w(px(34.)).px_1()
+            })
             .when(!busy, |el| {
                 el.cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {

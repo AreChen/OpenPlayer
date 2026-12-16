@@ -33,7 +33,14 @@ impl SoftwareRenderer {
 
     pub fn draw(&mut self, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
         let updated = self.render.updated();
-        if width == 0 || height == 0 || (self.dimensions == (width, height) && !updated) {
+        if width == 0 || height == 0 {
+            if updated {
+                self.render.skip_frame()?;
+            }
+            self.dimensions = (0, 0);
+            return Ok(None);
+        }
+        if self.dimensions == (width, height) && !updated {
             return Ok(None);
         }
 

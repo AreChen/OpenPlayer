@@ -48,6 +48,8 @@ pub enum Permission {
     MediaInfo,
     NativeView,
     PlaybackRead,
+    PlaybackSeek,
+    VideoSessions,
     BrowserSelection,
     Network,
     Storage,

@@ -158,24 +158,4 @@ impl RenderContext {
         })
         .context("render video into the DXGI back buffer")
     }
-
-    pub fn skip_frame(&self) -> Result<()> {
-        let mut enabled = 1_i32;
-        let mut block_for_target_time = 0_i32;
-        let mut params = [
-            render_param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
-                &mut enabled,
-            ),
-            render_param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                &mut block_for_target_time,
-            ),
-            param_end(),
-        ];
-        let raw = self.raw.as_ptr();
-        mpv_result(unsafe { sys::mpv_render_context_render(raw, params.as_mut_ptr()) })?;
-        unsafe { sys::mpv_render_context_report_swap(raw) };
-        Ok(())
-    }
 }

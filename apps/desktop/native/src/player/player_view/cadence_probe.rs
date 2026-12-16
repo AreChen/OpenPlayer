@@ -75,6 +75,7 @@ fn probe_xemfg_cadence() -> Result<()> {
             "Use a quiet synthetic meter fixture"
         );
     }
+    let _preference = crate::player::remote_gpu::Preference::for_remote_session();
     let platform = gpui_platform::current_platform(false);
     let app = Application::with_platform(platform.clone()).with_assets(theme::Assets);
     let outcome = Rc::new(RefCell::new(None));
@@ -408,6 +409,9 @@ async fn exercise(
         );
         eprintln!("CADENCE end native {last:?}");
         return Ok(());
+    }
+    if variant == "views240" {
+        return super::plugins::probe_240(window, cx).await;
     }
     if variant == "studio" {
         return super::plugins::probe_studio(window, cx).await;

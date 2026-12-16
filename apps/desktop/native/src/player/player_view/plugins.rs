@@ -16,7 +16,7 @@ mod tracks;
 mod updates;
 mod views;
 #[cfg(all(test, windows))]
-pub(super) use views::{probe_extensions, probe_views};
+pub(super) use views::{probe_240, probe_extensions, probe_views};
 
 #[cfg(windows)]
 pub(super) use frame_generation::EffectChoice;
@@ -212,6 +212,9 @@ impl PlayerView {
         }
         if enabled && self.plugins.view.as_ref().is_some_and(|v| v.plugin == id) {
             self.plugins.view = None;
+            // All frame wakeups end with the session. Schedule the last draw to
+            // release the GPUI textures even if the main player is paused.
+            cx.notify();
         }
         if enabled && self.controller.recording_plugin() == Some(id) {
             self.controller.stop_capture_recording();
