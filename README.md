@@ -7,6 +7,8 @@
 
 Open a film and the window fits its frame, including portrait footage. Move the pointer out of the picture and the controls disappear. Bring it back to scrub, switch tracks or step through individual frames.
 
+On Windows, open **Settings → Picture** while watching to adjust brightness, contrast, saturation, hue, gamma and sharpening. HDR output follows the display by default. You can also choose SDR only. Press **Ctrl+Shift+P** to compare the source format with the player’s output.
+
 ![OpenPlayer playing Arctic Passage with its compact transport and elapsed-time display](docs/assets/readme/playback.webp)
 
 ## Browse
@@ -31,15 +33,15 @@ Right-click the player to open Capture Tools. In **Settings → Shortcuts**, ass
 
 Build your own tools with the [Rust SDK 2.4](docs/plugins/native-sdk.md), [plugin CLI](tools/plugin-cli/README.md) and [official examples](https://github.com/AreChen/openplayer-plugins/tree/main/native).
 
-## Get OpenPlayer 2.4.0
+## Get OpenPlayer 2.5.0
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.4.0/OpenPlayer_2.4.0_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.4.0/OpenPlayer_2.4.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.4.0/OpenPlayer_2.4.0_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.4.0/OpenPlayer_2.4.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.4.0/OpenPlayer_2.4.0_amd64.AppImage) |
+| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_amd64.AppImage) |
 
-In **Settings → About**, choose **Update and restart** to download the next stable 2.x release. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.4.0)
+In **Settings → About**, choose **Update and restart** to download the next stable 2.x release. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.5.0)
 
 ## Play from source
 
