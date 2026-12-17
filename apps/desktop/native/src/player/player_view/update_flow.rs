@@ -72,6 +72,7 @@ impl PlayerView {
         if !self.update_status.can_check() {
             return;
         }
+        self.major_upgrade = None;
         self.update_status = UpdateStatus::Checking;
         cx.notify();
         let check = cx.background_executor().spawn(async { updates::check() });
@@ -79,7 +80,10 @@ impl PlayerView {
             let result = check.await;
             let _ = view.update(cx, |view, cx| {
                 let smoke = view.update_smoke.as_ref();
-                view.update_status = match result {
+                view.update_status = match result.map(|offers| {
+                    view.major_upgrade = offers.upgrade;
+                    offers.regular
+                }) {
                     Ok(Some(update)) => {
                         if let Some(smoke) = smoke {
                             smoke.record(&format!("available:{}", update.version));

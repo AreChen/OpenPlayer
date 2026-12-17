@@ -14,9 +14,9 @@ use windows_sys::Win32::System::Registry::{
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenPlayer";
 const PLAYER_EXE: &str = "openplayer-desktop.exe";
 
-pub(in crate::player) fn check() -> Result<Option<Update>> {
+pub(in crate::player) fn check() -> Result<updater::Offers> {
     installed_executable()?;
-    updater::check(Target::WindowsNsis)
+    updater::check_offers(Target::WindowsNsis)
 }
 
 pub(in crate::player) fn download(

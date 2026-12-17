@@ -59,7 +59,15 @@ fn windows_updates_require_a_verified_full_fallback_and_the_exact_runtime() {
     let full_names = names("2.3.1", target, "x86_64");
     let lite_names = vec![asset(&lite, 10), asset(&format!("{lite}.sha256"), 100)];
     let select = |assets| {
-        latest_update([list(assets)], [2, 3, 0], target, "x86_64", &Source::GitHub).map(|(_, v)| v)
+        latest_update(
+            &[list(assets)],
+            [2, 3, 0],
+            2,
+            target,
+            "x86_64",
+            &Source::GitHub,
+        )
+        .map(|(_, v)| v)
     };
     assert!(select(lite_names.clone()).is_none());
     let full = select(full_names.clone()).unwrap();
@@ -117,7 +125,15 @@ fn chooses_the_newest_complete_stable_package_for_the_target() {
     .into_iter()
     .map(|value| serde_json::from_value::<Release>(value).unwrap());
 
-    let (_, update) = latest_update(releases, [2, 0, 0], target, arch, &Source::GitHub).unwrap();
+    let (_, update) = latest_update(
+        &releases.collect::<Vec<_>>(),
+        [2, 0, 0],
+        2,
+        target,
+        arch,
+        &Source::GitHub,
+    )
+    .unwrap();
     assert_eq!(update.version, "2.0.4");
     assert_eq!(update.name, "OpenPlayer_2.0.4_amd64.deb");
 }
@@ -257,18 +273,27 @@ fn available(source: Source) -> Update {
 }
 
 fn serve_package(bytes: &'static [u8], content_length: usize) -> (Source, thread::JoinHandle<()>) {
+    serve_version("2.0.1", INSTALLER_NAME, bytes, content_length)
+}
+
+fn serve_version(
+    version: &'static str,
+    name: &'static str,
+    bytes: &'static [u8],
+    content_length: usize,
+) -> (Source, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let source = Source::local(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
     let thread = thread::spawn(move || {
         let digest = hex::encode(Sha256::digest(INSTALLER));
-        let checksum = format!("{digest}  {INSTALLER_NAME}\n");
-        let checksum_name = format!("{INSTALLER_NAME}.sha256");
+        let checksum = format!("{digest}  {name}\n");
+        let checksum_name = format!("{name}.sha256");
         let release_list = serde_json::to_vec(&vec![release(
-            "v2.0.1",
+            &format!("v{version}"),
             false,
             false,
             vec![
-                asset(INSTALLER_NAME, INSTALLER.len()),
+                asset(name, INSTALLER.len()),
                 asset(&checksum_name, checksum.len()),
             ],
         )])
@@ -280,12 +305,12 @@ fn serve_package(bytes: &'static [u8], content_length: usize) -> (Source, thread
                 release_list.len(),
             ),
             (
-                format!("/{DOWNLOAD_PATH}/v2.0.1/{checksum_name}"),
+                format!("/{DOWNLOAD_PATH}/v{version}/{checksum_name}"),
                 checksum.as_bytes(),
                 checksum.len(),
             ),
             (
-                format!("/{DOWNLOAD_PATH}/v2.0.1/{INSTALLER_NAME}"),
+                format!("/{DOWNLOAD_PATH}/v{version}/{name}"),
                 bytes,
                 content_length,
             ),
@@ -315,4 +340,71 @@ fn serve_package(bytes: &'static [u8], content_length: usize) -> (Source, thread
         }
     });
     (source, thread)
+}
+
+#[test]
+fn major_offer_is_separate_and_never_uses_a_lite_update() {
+    let target = Target::WindowsNsis;
+    let arch = "x86_64";
+    let list = |version: &str, draft, pre, valid: bool| {
+        let mut files = names(version, target, arch);
+        if !valid {
+            files.pop();
+        }
+        serde_json::from_value::<Release>(release(&format!("v{version}"), draft, pre, files))
+            .unwrap()
+    };
+    let options = |current| {
+        let mut offers = Candidates::default();
+        offers.include(
+            &[
+                list("3.0.2", false, false, true),
+                list("2.5.2", false, false, true),
+                list("3.1.0", true, false, true),
+                list("3.5.0", false, true, true),
+            ],
+            current,
+            target,
+            arch,
+            &Source::GitHub,
+        );
+        offers.include(
+            &[
+                list("3.0.0", false, false, true),
+                list("3.0.4", false, false, false),
+                list("4.0.0", false, false, true),
+            ],
+            current,
+            target,
+            arch,
+            &Source::GitHub,
+        );
+        offers.finish()
+    };
+    let bridge = options([2, 5, 1]);
+    assert_eq!(bridge.regular.unwrap().version, "2.5.2");
+    let major = bridge.upgrade.unwrap();
+    assert_eq!(major.version, "3.0.2");
+    assert!(!major.is_lightweight());
+    assert!(options([2, 5, 0]).upgrade.is_none());
+    let newer = options([3, 0, 0]);
+    assert_eq!(newer.regular.unwrap().version, "3.0.2");
+    assert!(newer.upgrade.is_none());
+}
+
+#[test]
+fn opt_in_upgrade_uses_the_verified_package_path() {
+    let (source, server) = serve_version(
+        "3.0.0",
+        "OpenPlayer_3.0.0_amd64.AppImage",
+        INSTALLER,
+        INSTALLER.len(),
+    );
+    let offers = offers_from([2, 5, 1], Target::LinuxAppImage, "x86_64", source).unwrap();
+    assert!(offers.regular.is_none());
+    let cache = tempfile::tempdir().unwrap();
+    let downloaded = download(&offers.upgrade.unwrap(), cache.path()).unwrap();
+    server.join().unwrap();
+    downloaded.verify(downloaded.path()).unwrap();
+    downloaded.remove().unwrap();
 }

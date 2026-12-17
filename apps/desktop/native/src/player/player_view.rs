@@ -143,6 +143,7 @@ pub(super) struct PlayerView {
     pub(super) edit: Option<(EditTarget, String)>,
     pub(super) show_history: bool,
     pub(super) update_status: UpdateStatus,
+    pub(super) major_upgrade: Option<crate::updater::Update>,
     update_smoke: Option<UpdateSmoke>,
     smoke_playing: bool,
     #[cfg(unix)]
@@ -301,6 +302,7 @@ impl PlayerView {
             edit: None,
             show_history: false,
             update_status: UpdateStatus::default(),
+            major_upgrade: None,
             update_smoke,
             smoke_playing: false,
             #[cfg(unix)]
@@ -862,6 +864,15 @@ impl PlayerView {
             }
             "checkForUpdates" => {
                 self.check_for_updates(cx);
+                return;
+            }
+            "upgradeMajor" => {
+                if self.update_status.can_check()
+                    && let Some(offer) = self.major_upgrade.take()
+                {
+                    self.update_status = UpdateStatus::Available(offer, None);
+                    self.download_update(cx);
+                }
                 return;
             }
             "downloadUpdate" => {

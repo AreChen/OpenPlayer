@@ -159,9 +159,19 @@ impl Release {
 
 type Version = [u32; 3];
 
+#[derive(Default)]
+pub struct Offers {
+    pub regular: Option<Update>,
+    pub upgrade: Option<Update>,
+}
+
 pub fn check(target: Target) -> Result<Option<Update>> {
+    Ok(check_offers(target)?.regular)
+}
+
+pub fn check_offers(target: Target) -> Result<Offers> {
     let current = stable_version(env!("CARGO_PKG_VERSION")).context("unsupported app version")?;
-    check_from(
+    offers_from(
         current,
         target,
         std::env::consts::ARCH,
@@ -173,18 +183,23 @@ pub fn test_updates_enabled() -> bool {
     matches!(Source::configured(), Ok(Source::Local(_)))
 }
 
+#[cfg(test)]
 fn check_from(
     current: Version,
     target: Target,
     arch: &str,
     source: Source,
 ) -> Result<Option<Update>> {
-    if current[0] != 2 || target.asset_name("", arch).is_none() {
-        return Ok(None);
+    Ok(offers_from(current, target, arch, source)?.regular)
+}
+
+fn offers_from(current: Version, target: Target, arch: &str, source: Source) -> Result<Offers> {
+    if !matches!(current[0], 2 | 3) || target.asset_name("", arch).is_none() {
+        return Ok(Offers::default());
     }
     let client = source.client()?;
     let deadline = Instant::now() + CHECK_TIMEOUT;
-    let mut newest = None;
+    let mut offers = Candidates::default();
     for page in 1.. {
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(!remaining.is_zero(), "update check timed out");
@@ -202,18 +217,12 @@ fn check_from(
         let releases: Vec<Release> =
             serde_json::from_slice(&body).context("invalid update release list")?;
         let last_page = releases.len() < PAGE_SIZE;
-        if let Some(candidate) = latest_update(releases, current, target, arch, &source)
-            && newest
-                .as_ref()
-                .is_none_or(|(version, _)| candidate.0 > *version)
-        {
-            newest = Some(candidate);
-        }
+        offers.include(&releases, current, target, arch, &source);
         if last_page {
             break;
         }
     }
-    Ok(newest.map(|(_, update)| update))
+    Ok(offers.finish())
 }
 
 #[cfg(any(windows, test))]
@@ -235,9 +244,46 @@ fn runtime_digest(path: &Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
+#[derive(Default)]
+struct Candidates {
+    regular: Option<(Version, Update)>,
+    upgrade: Option<(Version, Update)>,
+}
+
+impl Candidates {
+    fn include(
+        &mut self,
+        page: &[Release],
+        current: Version,
+        target: Target,
+        arch: &str,
+        source: &Source,
+    ) {
+        let consider = |slot: &mut Option<(Version, Update)>, major| {
+            if let Some(item) = latest_update(page, current, major, target, arch, source)
+                && slot.as_ref().is_none_or(|old| old.0 < item.0)
+            {
+                *slot = Some(item);
+            }
+        };
+        consider(&mut self.regular, current[0]);
+        if current[0] == 2 && current >= [2, 5, 1] {
+            consider(&mut self.upgrade, 3);
+        }
+    }
+
+    fn finish(self) -> Offers {
+        Offers {
+            regular: self.regular.map(|(_, update)| update),
+            upgrade: self.upgrade.map(|(_, update)| update),
+        }
+    }
+}
+
 fn latest_update(
-    releases: impl IntoIterator<Item = Release>,
+    releases: &[Release],
     current: Version,
+    major: u32,
     target: Target,
     arch: &str,
     source: &Source,
@@ -245,11 +291,11 @@ fn latest_update(
     #[cfg(any(windows, test))]
     let digest = std::sync::OnceLock::new();
     releases
-        .into_iter()
+        .iter()
         .filter(|release| !release.draft && !release.prerelease)
         .filter_map(|release| {
             let version = stable_version(release.tag_name.strip_prefix('v')?)?;
-            if version[0] != current[0] || version <= current {
+            if version[0] != major || version <= current {
                 return None;
             }
             let [major, minor, patch] = version;
@@ -268,7 +314,8 @@ fn latest_update(
                 source: source.clone(),
             };
             #[cfg(any(windows, test))]
-            if matches!(target, Target::WindowsNsis)
+            if major == current[0]
+                && matches!(target, Target::WindowsNsis)
                 && release
                     .assets
                     .iter()
@@ -277,7 +324,7 @@ fn latest_update(
                     runtime_digest(&std::env::current_exe().ok()?.with_file_name("libmpv-2.dll"))
                 })
             {
-                return Some((version, full.prefer_lite(&release, hash)));
+                return Some((version, full.prefer_lite(release, hash)));
             }
             Some((version, full))
         })

@@ -17,8 +17,8 @@ fn package() -> Result<&'static InstalledPackage> {
         .context("updates require an installed OpenPlayer package")
 }
 
-pub(in crate::player) fn check() -> Result<Option<Update>> {
-    updater::check(package()?.target())
+pub(in crate::player) fn check() -> Result<updater::Offers> {
+    updater::check_offers(package()?.target())
 }
 
 pub(in crate::player) fn download(

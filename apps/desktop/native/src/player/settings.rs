@@ -905,6 +905,34 @@ impl PlayerView {
                         )),
                 )
                 .child(self.release_settings(cx))
+                .when_some(
+                    self.major_upgrade
+                        .as_ref()
+                        .filter(|_| self.update_status.can_check()),
+                    |body, offer| {
+                        body.child(
+                            card(palette)
+                                .child(heading(
+                                    ui.label("settings.about.upgradeTitle")
+                                        .replace("{version}", &offer.version),
+                                    palette,
+                                ))
+                                .child(
+                                    div()
+                                        .text_color(palette.muted)
+                                        .child(ui.label("settings.about.upgradeDetails")),
+                                )
+                                .child(self.setting_button(
+                                    "upgrade-major",
+                                    "settings.about.upgradeAction",
+                                    "upgradeMajor",
+                                    Value::Null,
+                                    true,
+                                    cx,
+                                )),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .flex()
