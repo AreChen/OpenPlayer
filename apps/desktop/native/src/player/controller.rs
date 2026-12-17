@@ -67,6 +67,8 @@ pub(super) struct Controller {
     hidden_native_playback_controls:
         std::collections::BTreeSet<super::toolbar::NativePlaybackControl>,
     capture: capture::Capture,
+    #[cfg(windows)]
+    pub(super) picture: super::picture::Picture,
     subtitle_style: SubtitleStyle,
     #[cfg(windows)]
     frame_generation_resolution: FrameGenerationResolution,
@@ -109,6 +111,8 @@ impl Controller {
             plugin_playback_controls: BTreeMap::new(),
             hidden_native_playback_controls: Default::default(),
             capture: capture::Capture::default(),
+            #[cfg(windows)]
+            picture: Default::default(),
             subtitle_style: SubtitleStyle::default(),
             #[cfg(windows)]
             frame_generation_resolution: FrameGenerationResolution::default(),
@@ -146,6 +150,10 @@ impl Controller {
         let resume = self.pending_resume.context("no pending playback request")?;
         mpv.set_property("speed", self.playback.playback_speed)?;
         mpv.set_property("hwdec", self.hardware_decode())?;
+        #[cfg(windows)]
+        if let Err(err) = self.picture.apply_changes(&mpv, Default::default()) {
+            eprintln!("Restore video adjustments: {err}");
+        }
         mpv.set_property("mute", self.ui.muted)?;
         if self.subtitle_style != SubtitleStyle::default() {
             self.subtitle_style.apply(&mpv)?;
@@ -635,6 +643,21 @@ impl Controller {
         self.ui.video_fill = self.playback.video_fill;
         self.ui.time_display_frames = self.playback.time_display_mode == "frames";
         self.ui.software_decode = self.playback.hwdec_mode == "software";
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn adjust_picture(&mut self, next: super::picture::Picture) -> Result<()> {
+        if next == self.picture {
+            return Ok(());
+        }
+        if let Some(mpv) = &self.mpv {
+            next.apply_changes(mpv, self.picture)?;
+        }
+        self.picture = next;
+        self.preferences
+            .set(preferences::PICTURE, Some(serde_json::to_string(&next)?));
+        self.schedule_settings();
         Ok(())
     }
 

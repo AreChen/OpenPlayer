@@ -73,7 +73,7 @@ pub(super) struct FitRequest {
 #[cfg(windows)]
 impl FitRequest {
     pub(super) fn new(window: &Window, aspect: f64, _cx: &gpui::App) -> Option<Self> {
-        if window.is_fullscreen() || window.is_maximized() {
+        if window.is_fullscreen() || window.is_maximized() || !aspect.is_finite() || aspect <= 0. {
             return None;
         }
         let handle = hwnd(window).ok()? as HWND;
@@ -128,15 +128,21 @@ fn fit_window(handle: HWND, aspect: f64, scale: f32) {
         (MIN_HEIGHT * scale).ceil() as i32,
     );
     let (width, height) = fit_client(aspect, client.bottom, min, available);
-    if width == client.right && height == client.bottom {
-        return;
-    }
     let width = width + frame_width;
     let height = height + frame_height;
     let x = (current.left + (current.right - current.left - width) / 2)
         .clamp(work.left, work.right - width);
     let y = (current.top + (current.bottom - current.top - height) / 2)
         .clamp(work.top, work.bottom - height);
+    // Reposition even when client dimensions match if a DPI or work-area
+    // change left part of the window off screen.
+    if x == current.left
+        && y == current.top
+        && width == current.right - current.left
+        && height == current.bottom - current.top
+    {
+        return;
+    }
     unsafe {
         SetWindowPos(
             handle,
@@ -184,6 +190,9 @@ impl FitRequest {
             f32::from(available.width) as i32,
             f32::from(available.height) as i32,
         );
+        if max.0 <= 0 || max.1 <= 0 {
+            return None;
+        }
         let (w, h) = fit_client(
             aspect,
             f32::from(bounds.height) as i32,
@@ -205,6 +214,14 @@ mod tests {
 
     #[test]
     fn fits_portrait_and_landscape_within_monitor_work_area() {
+        assert_eq!(
+            fit_client(16. / 9., 540, (680, 720), (640, 480)),
+            (640, 480)
+        );
+        assert_eq!(
+            fit_client(16. / 9., 1080, (510, 540), (1536, 840)),
+            (1493, 840)
+        );
         let min = (340, 360);
         assert_eq!(fit_client(9. / 16., 720, min, (1920, 1000)), (405, 720));
         assert_eq!(fit_client(16. / 9., 720, min, (1920, 1000)), (1280, 720));

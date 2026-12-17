@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Animation, AnimationExt, Context, Div, FontWeight, div, prelude::*, px, relative};
 use openplayer_plugin_runtime::catalog::{self, Listing};
-use openplayer_plugin_sdk::{HostAction, PluginManifest, Runtime};
+use openplayer_plugin_sdk::{PluginManifest, Runtime};
 use serde_json::{Value, json};
 
 const OFFICIAL: &str = "AreChen/openplayer-plugins";
@@ -528,6 +528,7 @@ impl PlayerView {
                         m.version
                     ))
                     .child(div().text_sm().text_color(p.muted).child(m.id.clone()))
+                    .child(div().text_sm().text_color(p.muted).child(compatibility(m)))
                     .child(div().text_sm().child(perms))
                     .child(
                         div()
@@ -919,24 +920,9 @@ fn can_purge(reg: &PluginRegistry, id: &str) -> bool {
         .eq([id])
 }
 fn compatibility(m: &PluginManifest) -> String {
-    let version = m
-        .actions
-        .iter()
-        .filter_map(|a| match &a.command {
-            HostAction::OpenView { view } => Some(view.minimum_host_version.as_str()),
-            HostAction::OpenService {
-                minimum_host_version,
-            } => Some(minimum_host_version.as_str()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(
-            if m.runtime == Some(Runtime::Native) || m.icon_path.is_some() {
-                "2.2.0"
-            } else {
-                "2.0.0"
-            },
-        );
+    let version = openplayer_plugin_runtime::PluginRegistry::minimum_host_version(m)
+        .map(|v| v.to_string())
+        .unwrap_or_else(|_| "—".into());
     let engine = match m.runtime {
         Some(Runtime::Wasm) => "Wasm",
         Some(Runtime::Native) => "Native · Win64",

@@ -1,4 +1,5 @@
 mod captions;
+mod color;
 mod frame_generation;
 mod metrics;
 mod viewport;
@@ -39,6 +40,7 @@ pub(super) use openplayer_video_effects::{
 pub(super) struct VideoRenderer {
     // The render context must be freed before its owner Mpv is dropped.
     render: RenderContext,
+    color: color::ColorState,
     device: ID3D11Device,
     immediate: ID3D11DeviceContext,
     surface: Option<VideoSurface>,
@@ -77,10 +79,19 @@ impl VideoSurface {
         width: u32,
         height: u32,
     ) -> Result<IDXGISwapChain1> {
+        Self::chain_for(device, alpha, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)
+    }
+    fn chain_for(
+        device: &ID3D11Device,
+        alpha: DXGI_ALPHA_MODE,
+        width: u32,
+        height: u32,
+        format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    ) -> Result<IDXGISwapChain1> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
             Height: height,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -148,7 +159,7 @@ impl VideoSurface {
                     0,
                     bounds.size.width.0 as u32,
                     bounds.size.height.0 as u32,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN,
                     DXGI_SWAP_CHAIN_FLAG(0),
                 )?;
             }
@@ -189,10 +200,11 @@ impl VideoSurface {
 impl VideoRenderer {
     pub(super) fn new(mpv: Arc<Mpv>, adapter: Option<u32>) -> Result<(Self, Receiver<()>)> {
         let (device, immediate) = create_device(adapter)?;
-        let (render, updates) = RenderContext::new(mpv, &device)?;
+        let (render, updates) = RenderContext::new(mpv.clone(), &device)?;
         Ok((
             Self {
                 render,
+                color: color::ColorState::new(mpv),
                 device,
                 immediate,
                 surface: None,
@@ -249,6 +261,16 @@ impl VideoRenderer {
         self.hold_enhancement_frame()
     }
     pub(super) fn draw(&mut self, window: &Window) -> Result<()> {
+        if let Err(error) = self.draw_primary(window) {
+            if !self.fallback_color(window)? {
+                return Err(error);
+            }
+            eprintln!("Retrying video on 8-bit output: {error:#}");
+            self.draw_primary(window)?;
+        }
+        Ok(())
+    }
+    fn draw_primary(&mut self, window: &Window) -> Result<()> {
         let surface = self
             .surface
             .as_mut()

@@ -118,6 +118,7 @@ pub(super) struct PlayerView {
     reduced_motion: bool,
     sample_task: Option<Task<()>>,
     sample_until: Instant,
+    transport_tick: Option<Task<()>>,
     idle_task: Option<Task<()>>,
     feedback_task: Option<Task<()>>,
     indicator: Option<(&'static str, SharedString)>,
@@ -132,6 +133,7 @@ pub(super) struct PlayerView {
     media_properties: Option<MediaProperties>,
     media_properties_task: Option<Task<()>>,
     restore_quick_focus: bool,
+    pub(super) slider_drag: Option<super::widgets::SliderDrag>,
     pub(super) seek_preview: Option<f64>,
     topmost: bool,
     #[cfg(windows)]
@@ -181,6 +183,8 @@ impl PlayerView {
             if visibility.is_visible() {
                 cx.notify();
             } else {
+                view.slider_drag = None;
+                view.seek_preview = None;
                 view.suspend_wall_surfaces();
             }
         })
@@ -195,6 +199,9 @@ impl PlayerView {
                 if view.ui.settings.as_deref() == Some("playback") {
                     view.refresh_default_app_status(cx);
                 }
+            } else {
+                view.slider_drag = None;
+                view.seek_preview = None;
             }
             cx.notify();
         })
@@ -212,7 +219,10 @@ impl PlayerView {
                 }
                 view.last_window_size = current;
             }
-            let _ = window;
+            #[cfg(windows)]
+            if let Some(renderer) = &mut view.renderer {
+                renderer.display_changed(window);
+            }
             view.schedule_window_fit(cx)
         })
         .detach();
@@ -266,6 +276,7 @@ impl PlayerView {
             reduced_motion: cx.reduce_motion(),
             sample_task: None,
             sample_until: now + SETTLE_TIME,
+            transport_tick: None,
             idle_task: None,
             feedback_task: None,
             indicator: None,
@@ -280,6 +291,7 @@ impl PlayerView {
             media_properties: None,
             media_properties_task: None,
             restore_quick_focus: false,
+            slider_drag: None,
             seek_preview: None,
             topmost: false,
             #[cfg(windows)]
@@ -364,14 +376,17 @@ impl PlayerView {
                 }
                 return;
             }
-            // With chrome hidden, DirectComposition can present a plain frame
-            // without rebuilding GPUI's element tree for every video update.
-            let plain_frame = !self.chrome_visible
+            // DirectComposition presents independently of the transport clock.
+            let plain_frame = self.ui.loaded
                 && !self.monitor
                 && !self.ui.audio_only
                 && !self.controller.subtitle_style().needs_overlay()
                 && self.plugins.view.is_none();
             if (!_window.is_window_active() || plain_frame) && renderer.plain_video() {
+                if renderer.sync_color(_window, self.controller.picture.sdr_only) {
+                    self.plugins.reset_enhancement_support();
+                    cx.notify();
+                }
                 if let Err(e) = renderer.draw(_window) {
                     self.video_error = Some(e.to_string());
                 } else if plain_frame {
@@ -386,6 +401,9 @@ impl PlayerView {
         #[cfg(windows)]
         if let Some(renderer) = &mut self.renderer {
             renderer.monitor(self.monitor);
+            if renderer.sync_color(window, self.controller.picture.sdr_only) {
+                self.plugins.reset_enhancement_support();
+            }
         }
         #[cfg(windows)]
         {
@@ -424,6 +442,13 @@ impl PlayerView {
         if state.incognito != self.ui.incognito {
             self.plugins.view = None;
         }
+        if self.ui.loaded != state.loaded
+            || self.ui.loading != state.loading
+            || self.ui.settings != state.settings
+        {
+            self.slider_drag = None;
+            self.seek_preview = None;
+        }
         let transition = self.ui.timeline_generation != state.timeline_generation
             || self.ui.loaded != state.loaded
             || self.ui.loading != state.loading
@@ -449,6 +474,10 @@ impl PlayerView {
                 || selected_video_track(&self.ui) != selected_video_track(&state)
             {
                 self.plugins.reset_enhancement_support();
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.invalidate_color();
+                }
+                self.decode_stats = None;
             }
             if (!state.loaded && !state.loading && (self.ui.loaded || self.ui.loading))
                 || (!self.ui.audio_only && state.audio_only)
@@ -525,6 +554,26 @@ impl PlayerView {
             }
         })
         .detach();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn picture(&self) -> super::picture::Picture {
+        self.controller.picture
+    }
+    #[cfg(windows)]
+    pub(super) fn picture_output(&self) -> Option<&'static str> {
+        self.renderer.as_ref().and_then(VideoRenderer::output_label)
+    }
+    #[cfg(windows)]
+    pub(super) fn change_picture(&mut self, next: super::picture::Picture, cx: &mut Context<Self>) {
+        if next == self.controller.picture {
+            return;
+        }
+        if let Err(e) = self.controller.adjust_picture(next) {
+            eprintln!("Apply picture: {e}");
+        }
+        self.schedule_samples(cx);
+        cx.notify();
     }
 
     fn schedule_samples(&mut self, cx: &Context<Self>) {
@@ -634,6 +683,16 @@ impl PlayerView {
     }
 
     pub(super) fn send(&mut self, kind: &'static str, value: Value, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if let Some(i) = super::picture::CHANNELS.iter().position(|&key| key == kind) {
+            if let Some(level) = value.as_f64().filter(|v| v.is_finite()) {
+                let mut picture = self.controller.picture;
+                let min = super::picture::Picture::min(i);
+                picture.levels[i] = (level.round() as i32).clamp(0, 100 - min) + min;
+                self.change_picture(picture, cx);
+            }
+            return;
+        }
         if kind == "settingsSection" && !self.settings_search.query.is_empty() {
             self.settings_search = search_box::SearchBox::new(false, cx);
             cx.notify();
@@ -1289,6 +1348,11 @@ impl Render for PlayerView {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = release_view.update(cx, |view, cx| {
                             view.drag_origin = None;
+                            if view.slider_drag.is_some() {
+                                view.release_slider(event.position.x, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
                             view.finish_sidebar();
                             view.finish_wall_drag(event.position, cx);
                             view.finish_volume_drag(event.position.y, cx);
@@ -1381,6 +1445,17 @@ impl Render for PlayerView {
                     self.ui.label("plugins.drops")
                 ));
             }
+            if let Some(r) = &self.renderer {
+                if let Some(source) = r.source_label() {
+                    meter = meter.child(source);
+                }
+                if let Some(output) = r.output_label() {
+                    meter = meter.child(format!(
+                        "{}   ·   {output}",
+                        self.ui.label("settings.picture.output")
+                    ));
+                }
+            }
             if self.ui.advancing
                 && let Some(report) = self.renderer.as_ref().and_then(VideoRenderer::report)
             {
@@ -1405,9 +1480,23 @@ impl Render for PlayerView {
             if show_chrome
                 && self.ui.advancing
                 && self.ui.duration > 0.
+                && self.seek_preview.is_none()
                 && window.visibility().is_visible()
+                && self.transport_tick.is_none()
             {
-                window.request_animation_frame();
+                // The marker and time labels don't need a full layout on every
+                // monitor refresh. This timer never gates presentation or input.
+                self.transport_tick = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(33))
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.transport_tick = None;
+                        if view.chrome_visible && view.ui.advancing {
+                            cx.notify();
+                        }
+                    });
+                }));
             }
             let target = chrome.target();
             let controls = div()

@@ -368,6 +368,113 @@ async fn exercise(
         );
         return Ok(());
     }
+    if variant == "presentation250" {
+        window.update(cx, |v, _, cx| {
+            v.monitor = true;
+            cx.notify();
+        })?;
+        for _ in 0..4 {
+            cx.background_executor()
+                .timer(Duration::from_millis(1400))
+                .await;
+            window.update(cx, |v, _, _| -> Result<()> {
+                let (mpv, _) = v.controller.plugin_media().context("no media")?;
+                let renderer = v.renderer.as_ref().context("renderer")?;
+                let report = renderer.report().context("missing submissions")?;
+                eprintln!(
+                    "CADENCE {:?} -> {:?}, decoder={:?}, drops={:?}/{:?}",
+                    renderer.source_label(),
+                    renderer.output_label(),
+                    mpv.get_property::<String>("hwdec-current"),
+                    mpv.get_property::<i64>("frame-drop-count"),
+                    mpv.get_property::<i64>("decoder-frame-drop-count")
+                );
+                for line in report.lines(false).into_iter().take(2) {
+                    eprintln!("CADENCE {line}");
+                }
+                Ok(())
+            })??;
+        }
+        eprintln!("CADENCE end {variant}");
+        return Ok(());
+    }
+    if variant == "picture250" {
+        command(window, cx, "settingsSection", json!("picture"))?;
+        window.update(cx, |v, _, cx| {
+            let mut pic = v.controller.picture;
+            pic.sdr_only = true;
+            v.change_picture(pic, cx);
+        })?;
+        let measure = |cx: &mut AsyncApp| {
+            window.update(cx, |v, _, _| -> Result<_> {
+                let r = v.renderer.as_ref().context("missing renderer")?;
+                eprintln!(
+                    "CADENCE color {:?} -> {:?}",
+                    r.source_label(),
+                    r.output_label()
+                );
+                ensure!(
+                    r.output_label() == Some("SDR · 10-bit"),
+                    "SDR fallback failed"
+                );
+                r.probe_gradient()
+            })
+        };
+        cx.background_executor()
+            .timer(Duration::from_millis(550))
+            .await;
+        let (levels, base) = measure(cx)??;
+        command(window, cx, "brightness", json!(125))?;
+        cx.background_executor()
+            .timer(Duration::from_millis(550))
+            .await;
+        let (_, brighter) = measure(cx)??;
+        eprintln!("CADENCE gradient {levels} levels, brightness sums {base} -> {brighter}");
+        ensure!(
+            levels > 256 && brighter > base,
+            "expected a 10-bit gradient and brighter image"
+        );
+        window.update(cx, |v, _, cx| v.change_picture(Default::default(), cx))?;
+        command(window, cx, "closeSettings", Value::Null)?;
+        // A resize must preserve the back buffer format and the new dimensions.
+        window.update(cx, |_, w, _| w.resize(size(px(940.), px(530.))))?;
+        cx.background_executor()
+            .timer(Duration::from_millis(550))
+            .await;
+        ensure!(measure(cx)??.0 > 256, "lost color depth on resize");
+        if let Ok(sdr) = std::env::var("OPENPLAYER_BENCH_SDR") {
+            let hdr = std::env::var("OPENPLAYER_BENCH_MEDIA")?;
+            for path in [&sdr, &hdr, &sdr, &hdr] {
+                window.update(cx, |v, _, cx| {
+                    v.playback(
+                        openplayer_core::PlaybackCommand::Open(vec![path.clone()]),
+                        cx,
+                    )
+                })?;
+                let start = Instant::now();
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    if window.update(cx, |v, _, _| {
+                        v.ui.loaded
+                            && v.ui.position > 0.15
+                            && v.picture_output()
+                                .is_some_and(|out| out.contains("8-bit") == (*path == sdr))
+                    })? {
+                        break;
+                    }
+                    ensure!(
+                        start.elapsed() < Duration::from_secs(8),
+                        "stale output after file change"
+                    );
+                }
+            }
+            eprintln!("CADENCE SDR and HDR switches passed");
+        }
+        eprintln!("CADENCE end {variant}");
+        return Ok(());
+    }
     if variant == "high-depth" {
         let supported = window.update(cx, |v, _, _| {
             let (mpv, _) = v.controller.plugin_local_video()?;
@@ -376,6 +483,7 @@ async fn exercise(
                 "video-params/plane-depth",
                 "video-params/hw-pixelformat",
                 "video-params/gamma",
+                "video-params/primaries",
                 "video-out-params/gamma",
             ] {
                 eprintln!("CADENCE {key} {:?}", mpv.get_property::<String>(key));

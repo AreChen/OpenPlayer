@@ -8,6 +8,22 @@ Run the Rust tests and Clippy on each target. Use a disposable OS account or pro
 - **Window.** Play portrait and landscape footage, drag-resize, then press Ctrl+H to resume fitting. Check dragging from the stage, fullscreen, titlebar actions, focus and keyboard input. On Linux verify both X11 and Wayland. On macOS also open a file from Finder with the application already running.
 - **Update.** Exercise the installed package on an isolated release feed. Verify the original package survives a failed download, bad checksum or cancellation. Install the next fixture and confirm playback, favorites and history after relaunch. Windows uses NSIS, macOS opens the downloaded DMG, and Linux tests both apt and AppImage replacement. [Harness](../../apps/desktop/scripts/run-upgrade-smoke.mjs)
 
+## Windows picture and presentation
+
+- Start with a 10-bit grayscale ramp tagged BT.2020 and PQ. Run the isolated cadence case `picture250` with a quiet, static ramp at least ten seconds long. It checks the RGB10A2 buffer, distinct green-channel codes, SDR mapping and the response to brightness. Use `high-depth` to confirm enhancement stays off for 10-bit material.
+- On a physical HDR display, enable Windows HDR and play PQ and HLG clips. Compare the Ctrl+Shift+P source and output lines with the monitor signal. Check near-black levels, highlights, subtitles, SDR-only mode and tone mapping. Move the window to an SDR monitor and back. Repeat paused, resized and fullscreen. Switch to 8-bit SDR and check that settings reset and enhancement eligibility return when requested.
+- At 100%, 150% and 200% scaling, drag a slider across other controls and release outside its track. Confirm one seek, unchanged neighboring controls and no stranded drag on focus loss. Test the picture panel during playback and restore saved settings after restarting.
+
+From the repository root, create a reproducible input with a 10-bit x265 build of FFmpeg and run the isolated check in PowerShell 7.
+
+```powershell
+New-Item -ItemType Directory -Force target/benchmarks | Out-Null
+ffmpeg -v error -f lavfi -i "nullsrc=size=1280x720:rate=30,format=yuv420p10le,geq=lum='64+876*X/W':cb=512:cr=512" -t 12 -c:v libx265 -preset ultrafast -x265-params "pools=5:log-level=error:lossless=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc" target/benchmarks/ramp250.mkv
+./tools/benchmarks/windows-effects.ps1 -Cases picture250 -Media target/benchmarks/ramp250.mkv
+```
+
+Optionally set `OPENPLAYER_BENCH_SDR` to the absolute path of an 8-bit SDR file before running `picture250` to exercise two round trips between files. For motion tests, run `-Cases presentation250` with a moving clip of at least ten seconds. It records four samples 1.4 seconds apart. Compare decoder and presentation drop counts across samples to distinguish startup drops from sustained losses. Check submission and DXGI rates separately.
+
 ## Performance comparisons
 
 For the Windows video wall, run the isolated `views240` cadence probe in release mode with the wall plugin and a silent primary clip. Set `OPENPLAYER_WALL_BENCH` to the absolute path of a quiet local MKV lasting at least 30 seconds to measure four independent sessions of the same file. Use OPENPLAYER_WALL_SECONDS to override the duration (4 to 3600 seconds) with a sufficiently long fixture. After warmup the default probe reports 12 seconds of process CPU time, UI timer intervals, media position deltas and submitted frames per second. Compare identical fixtures, display scaling and window sizes on the same PC. Submitted frames do not measure monitor scanout. No performance number gates releases.

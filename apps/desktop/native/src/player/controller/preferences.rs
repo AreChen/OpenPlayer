@@ -19,6 +19,7 @@ pub(super) const PLUGIN_ENABLEMENT: &str = "nativePluginEnablement";
 pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls";
 pub(super) const NATIVE_PLAYBACK_CONTROLS: &str = "hiddenNativePlaybackControls";
 pub(super) const CAPTURE_OPTIONS: &str = "nativeCaptureOptions";
+pub(super) const PICTURE: &str = "nativePicture";
 pub(super) const SUBTITLE_STYLE: &str = "nativeSubtitleStyle";
 pub(super) const FRAME_GENERATION_RESOLUTION: &str = "nativeFrameGenerationResolution";
 pub(super) const NEURAL_RENDERING: &str = "nativeNeuralRendering";
@@ -148,6 +149,7 @@ impl Preferences {
                 PLUGIN_PLAYBACK_CONTROLS,
                 NATIVE_PLAYBACK_CONTROLS,
                 CAPTURE_OPTIONS,
+                PICTURE,
                 SUBTITLE_STYLE,
                 FRAME_GENERATION_RESOLUTION,
                 NEURAL_RENDERING,

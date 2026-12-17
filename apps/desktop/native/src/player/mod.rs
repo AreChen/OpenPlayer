@@ -14,6 +14,8 @@ mod locale;
 mod media_info;
 mod motion;
 mod panels;
+#[cfg(windows)]
+mod picture;
 mod player_view;
 #[cfg(windows)]
 mod remote_gpu;

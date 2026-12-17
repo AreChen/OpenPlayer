@@ -73,13 +73,27 @@ impl VideoRenderer {
     }
 }
 
-// Read back only in the isolated dark-frame regression test, never in production.
+// Read back only in isolated regression tests, never in production.
 #[cfg(test)]
 pub(super) fn count_bright(
     device: &ID3D11Device,
     ctx: &ID3D11DeviceContext,
     source: &ID3D11Texture2D,
 ) -> Result<usize> {
+    let mut bright = 0;
+    inspect_pixels(device, ctx, source, |pixel| {
+        bright += usize::from(pixel[1] > 170)
+    })?;
+    Ok(bright)
+}
+
+#[cfg(test)]
+pub(super) fn inspect_pixels(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    source: &ID3D11Texture2D,
+    mut inspect: impl FnMut([u8; 4]),
+) -> Result<()> {
     use windows::Win32::Graphics::Direct3D11::*;
     // SAFETY: both textures use the same device and format. The CPU read is
     // limited to the mapped texture's row pitch and ends before Unmap.
@@ -105,18 +119,12 @@ pub(super) fn count_bright(
         let stride = mapped.RowPitch as usize;
         let data =
             std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * desc.Height as usize);
-        let n = data
-            .chunks_exact(stride)
-            .map(|row| {
-                row[..desc.Width as usize * 4]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|p| p[1] > 170)
-                    .count()
-            })
-            .sum();
+        for row in data.chunks_exact(stride) {
+            for pixel in row[..desc.Width as usize * 4].as_chunks::<4>().0 {
+                inspect(*pixel);
+            }
+        }
         ctx.Unmap(&staging, 0);
-        Ok(n)
+        Ok(())
     }
 }

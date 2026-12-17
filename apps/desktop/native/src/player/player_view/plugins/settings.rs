@@ -189,7 +189,7 @@ impl PlayerView {
                     div()
                         .text_size(px(12.))
                         .text_color(palette.accent)
-                        .child(message.clone()),
+                        .child(plugin_diagnostic(&ui.language, message)),
                 )
             });
         let Some(registry) = &self.plugins.registry else {
@@ -241,7 +241,7 @@ impl PlayerView {
                 div()
                     .text_size(px(12.))
                     .text_color(palette.danger)
-                    .child(message.clone())
+                    .child(plugin_diagnostic(&ui.language, message))
             }))
     }
 
@@ -576,4 +576,49 @@ pub(super) fn permission_label(permission: Permission) -> &'static str {
         Permission::FrameGeneration => "plugins.frameGeneration",
         Permission::NeuralRendering => "plugins.neuralRendering",
     }
+}
+
+fn plugin_diagnostic(language: &str, message: &str) -> String {
+    let label = |key| crate::player::locale::label(language, key);
+    if let Some((prefix, detail)) = message.split_once("requires OpenPlayer ")
+        && let Some(version) = detail.strip_suffix(" or newer")
+    {
+        return format!(
+            "{prefix}{}",
+            label("center.requiresHost")
+                .replace("{version}", version)
+                .replace("{current}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+    // Keep the package and the unsupported field. Serde's full list of valid
+    // variants can otherwise take up most of a compact settings window.
+    if let Some((prefix, detail)) = message.split_once("unknown variant ")
+        && let Some((key, _)) = detail.split_once(", expected ")
+    {
+        return format!(
+            "{prefix}{}",
+            label("center.unknownFeature").replace("{feature}", key)
+        );
+    }
+    if message == "This runtime requires Windows x64" {
+        return label("center.requiresWindows").into();
+    }
+    message.into()
+}
+
+#[test]
+fn actionable_plugin_diagnostics_keep_file_and_field() {
+    let msg = plugin_diagnostic(
+        "zh-CN",
+        "wall.json: unknown variant `captionAnalysis`, expected one of `audio`, `video`",
+    );
+    assert!(
+        msg.contains("wall.json") && msg.contains("captionAnalysis") && !msg.contains("expected")
+    );
+    let msg = plugin_diagnostic("en-US", "demo: requires OpenPlayer 2.10.0 or newer");
+    assert!(msg.contains("2.10.0") && msg.contains(env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        plugin_diagnostic("en-US", "digest mismatch"),
+        "digest mismatch"
+    );
 }

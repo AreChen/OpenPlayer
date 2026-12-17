@@ -7,29 +7,39 @@ use wasmi::{ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 
-pub(super) fn check_host(manifest: &PluginManifest) -> Result<bool, String> {
-    let mut found = false;
-    for action in &manifest.actions {
-        if let HostAction::OpenService {
-            minimum_host_version,
-        } = &action.command
+impl PluginRegistry {
+    /// Use the same numeric version ordering in the marketplace and the loader.
+    pub fn minimum_host_version(manifest: &PluginManifest) -> Result<semver::Version, String> {
+        let mut required = if manifest.runtime == Some(openplayer_plugin_sdk::Runtime::Native)
+            || manifest.icon_path.is_some()
         {
-            let minimum =
-                semver::Version::parse(minimum_host_version).map_err(|e| e.to_string())?;
-            if minimum > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
-                return Err(format!("requires OpenPlayer {minimum} or newer"));
-            }
+            semver::Version::new(2, 2, 0)
+        } else {
+            semver::Version::new(2, 0, 0)
+        };
+        for action in &manifest.actions {
+            let minimum = match &action.command {
+                HostAction::OpenService {
+                    minimum_host_version,
+                } => minimum_host_version,
+                HostAction::OpenView { view } => &view.minimum_host_version,
+                _ => continue,
+            };
+            required = required.max(semver::Version::parse(minimum).map_err(|e| e.to_string())?);
         }
-        if let HostAction::OpenView { view } = &action.command {
-            let minimum =
-                semver::Version::parse(&view.minimum_host_version).map_err(|e| e.to_string())?;
-            if minimum > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
-                return Err(format!("requires OpenPlayer {minimum} or newer"));
-            }
-            found = true;
-        }
+        Ok(required)
     }
-    Ok(found)
+}
+
+pub(super) fn check_host(manifest: &PluginManifest) -> Result<bool, String> {
+    let minimum = PluginRegistry::minimum_host_version(manifest)?;
+    if minimum > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
+        return Err(format!("requires OpenPlayer {minimum} or newer"));
+    }
+    Ok(manifest
+        .actions
+        .iter()
+        .any(|a| matches!(a.command, HostAction::OpenView { .. })))
 }
 
 pub(super) fn check_exports(module: &Module) -> Result<(), String> {

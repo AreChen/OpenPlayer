@@ -77,6 +77,16 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.slider_drag.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.move_slider(event.position.x, cx);
+                cx.stop_propagation();
+                return;
+            }
+            self.slider_drag = None;
+            self.seek_preview = None;
+            cx.notify();
+        }
         if event.pressed_button == Some(MouseButton::Left)
             && self.drag_sidebar(
                 f32::from(event.position.x),
@@ -235,7 +245,7 @@ impl PlayerView {
             } else if self.has_playback_control_popup() {
                 self.close_playback_control_popup();
             } else if !self.close_track_plugin(cx) && window.is_fullscreen() {
-                window.toggle_fullscreen();
+                self.toggle_fullscreen(window, cx);
             }
             self.activity(cx);
             cx.notify();
@@ -312,6 +322,9 @@ impl PlayerView {
         if self.has_inline_guest() {
             self.focus.focus(window, cx);
         }
+        self.slider_drag = None;
+        self.seek_preview = None;
+        self.drag_origin = None;
         window.toggle_fullscreen();
         self.activity(cx);
         cx.notify();

@@ -113,6 +113,11 @@ impl Controller {
             .flatten()
             .filter_map(|action| NativePlaybackControl::from_action(&action))
             .collect();
+        #[cfg(windows)]
+        {
+            self.picture =
+                super::super::picture::Picture::restore(stored.get(super::preferences::PICTURE));
+        }
         self.restore_capture_options(stored.get(super::preferences::CAPTURE_OPTIONS));
         self.subtitle_style = stored
             .get(super::preferences::SUBTITLE_STYLE)

@@ -12,6 +12,9 @@
     "tools": "实用工具"
   },
   "center": {
+    "requiresHost": "需要 OpenPlayer {version} 或更高版本，当前为 {current}。请更新播放器或选择兼容的插件版本。",
+    "unknownFeature": "无法识别插件字段值 {feature}。请检查插件版本，或联系作者确认兼容性。",
+    "requiresWindows": "此插件需要 Windows x64。",
     "purge": "卸载并清理官方运行库和模型",
     "keep": "仅卸载插件",
     "import": "安装本地包",
@@ -398,7 +401,30 @@
   },
   "settings": {
     "title": "设置",
+    "picture": {
+      "brightness": "亮度",
+      "contrast": "对比度",
+      "saturation": "饱和度",
+      "hue": "色相",
+      "gamma": "伽马",
+      "sharpen": "锐化",
+      "hdr": "HDR 输出",
+      "hdrAuto": "跟随显示器",
+      "sdr": "仅 SDR",
+      "mapping": "色调映射",
+      "auto": "自动",
+      "standard": "标准",
+      "vivid": "鲜艳",
+      "soft": "柔和",
+      "reset": "重置",
+      "done": "完成",
+      "output": "当前输出",
+      "description": "仅调整主视频。显示器未开启 HDR 时，HDR 视频会映射到 SDR。",
+      "reinhard": "Reinhard",
+      "hable": "Hable"
+    },
     "nav": {
+      "picture": "画面",
       "plugins": "插件",
       "appearance": "外观",
       "playback": "播放",

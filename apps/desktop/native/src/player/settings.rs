@@ -1,5 +1,7 @@
 #[cfg(windows)]
 mod explorer;
+#[cfg(windows)]
+mod picture;
 
 use gpui::{
     Context, Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, Window, div,
@@ -99,6 +101,20 @@ impl PlayerView {
                     "language",
                 ][..],
             ),
+            #[cfg(windows)]
+            (
+                "picture",
+                &[
+                    "hdr",
+                    "mapping",
+                    "brightness",
+                    "contrast",
+                    "saturation",
+                    "hue",
+                    "gamma",
+                    "sharpen",
+                ],
+            ),
             ("playback", &["incognito", "quietKeyboard", "clearHistory"]),
             ("toolbar", &["native", "plugins"]),
             (
@@ -186,6 +202,8 @@ impl PlayerView {
         let nav = [
             ("appearance", "palette"),
             ("playback", "play"),
+            #[cfg(windows)]
+            ("picture", "tracks"),
             ("toolbar", "mediaTracks"),
             ("shortcuts", "settings"),
             ("plugins", "plugin"),
@@ -202,6 +220,8 @@ impl PlayerView {
         } else {
             match section {
                 "playback" => self.playback_settings(cx),
+                #[cfg(windows)]
+                "picture" => self.picture_settings(cx),
                 "toolbar" => self.toolbar_settings(cx),
                 "shortcuts" => self.shortcut_settings(cx),
                 "plugins" => {
@@ -234,6 +254,66 @@ impl PlayerView {
         let content = content.when(!searching && section == "plugins", |content| {
             content.track_scroll(&self.plugin_settings_scroll)
         });
+        // Leave the video unobscured while adjusting a playing or paused picture.
+        #[cfg(windows)]
+        if section == "picture" && !searching && self.ui.loaded && !self.ui.audio_only {
+            return div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_end()
+                .p_2()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.send("closeSettings", Value::Null, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(px(326.).min(size.width - px(16.)))
+                        .h_full()
+                        .rounded(px(14.))
+                        .bg(palette.surface)
+                        .border_1()
+                        .border_color(palette.line)
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .p_2()
+                                .child(command(
+                                    text_button(
+                                        "picture-back",
+                                        ui.label("settings.title"),
+                                        palette,
+                                        false,
+                                    ),
+                                    "settingsSection",
+                                    json!("playback"),
+                                    true,
+                                    cx,
+                                ))
+                                .child(command(
+                                    text_button(
+                                        "picture-done",
+                                        ui.label("settings.picture.done"),
+                                        palette,
+                                        true,
+                                    ),
+                                    "closeSettings",
+                                    Value::Null,
+                                    true,
+                                    cx,
+                                )),
+                        )
+                        .child(content),
+                );
+        }
         div()
             .absolute()
             .inset_0()

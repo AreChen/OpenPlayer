@@ -18,6 +18,18 @@ use tokio::sync::{mpsc, watch};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
 
+// Render notifications and control changes wake the owning viewport thread.
+// An occasional timeout drains mpv events even if no video frames arrive.
+struct WorkerWake(std::thread::Thread);
+impl std::task::Wake for WorkerWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Desired {
     #[cfg(windows)]
@@ -279,6 +291,8 @@ impl Worker {
         if resume > 0 {
             active.seek = self.rx.borrow().seek;
         }
+        #[cfg(windows)]
+        let mut attached = false;
         let mut submitted = 0_u32;
         let mut period = Instant::now();
         let mut rate = 0.;
@@ -289,6 +303,8 @@ impl Worker {
         let mut loaded = false;
         let mut last_sample = None;
         let mut redraw = true;
+        let waker = std::task::Waker::from(Arc::new(WorkerWake(std::thread::current())));
+        let mut context = std::task::Context::from_waker(&waker);
         loop {
             if self.rx.has_changed().is_err() {
                 return Ok(());
@@ -325,12 +341,21 @@ impl Worker {
             if !loaded && resume == 0 {
                 active.seek = None;
             }
-            let wait = if active.paused && loaded {
-                0.030
-            } else {
-                0.010
-            };
-            match mpv.wait_event(wait) {
+            if !redraw {
+                if updates.poll_recv(&mut context).is_ready() {
+                    redraw = true;
+                } else {
+                    let mut changed = std::pin::pin!(self.rx.changed());
+                    if changed.as_mut().poll(&mut context).is_pending() {
+                        std::thread::park_timeout(Duration::from_millis(if loaded {
+                            50
+                        } else {
+                            10
+                        }));
+                    }
+                }
+            }
+            match mpv.wait_event(0.) {
                 Some(Ok(Event::FileLoaded)) => {
                     loaded = true;
                     if resume > 0 {
@@ -371,16 +396,19 @@ impl Worker {
                         })?;
                         if presented {
                             submitted += 1;
-                            let mut out = self.output.lock().unwrap();
-                            #[cfg(test)]
-                            {
-                                out.drawn += 1;
-                                out.bright = native.bright;
-                            }
-                            // Present runs independently of UI layout and controls.
-                            if out.chain.is_none() {
-                                out.chain = Some(native.chain());
-                                let _ = self.wake.try_send(());
+                            // Production does not lock the UI snapshot per frame.
+                            if !attached || cfg!(test) {
+                                let mut out = self.output.lock().unwrap();
+                                #[cfg(test)]
+                                {
+                                    out.drawn += 1;
+                                    out.bright = native.bright;
+                                }
+                                if !attached {
+                                    out.chain = Some(native.chain());
+                                    attached = true;
+                                    let _ = self.wake.try_send(());
+                                }
                             }
                         }
                     }

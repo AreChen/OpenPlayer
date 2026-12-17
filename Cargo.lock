@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-backend-mpv"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
@@ -3987,14 +3987,14 @@ dependencies = [
 
 [[package]]
 name = "openplayer-core"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "openplayer-media",
 ]
 
 [[package]]
 name = "openplayer-desktop"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4042,11 +4042,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-media"
-version = "2.4.0"
+version = "2.5.0"
 
 [[package]]
 name = "openplayer-plugin"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4059,7 +4059,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-runtime"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4089,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-renderer"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "libmpv2",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-storage"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "redb",
@@ -4110,7 +4110,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-updater"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4123,7 +4123,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-video-effects"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "hex",

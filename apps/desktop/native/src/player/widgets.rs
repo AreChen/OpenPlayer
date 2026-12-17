@@ -1,9 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, Rgba, SharedString, Stateful, Window, canvas, div, prelude::*,
-    px, relative, transparent_black,
+    Bounds, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent, Pixels, Render,
+    Rgba, SharedString, Stateful, Window, canvas, div, prelude::*, px, relative, transparent_black,
 };
 use openplayer_core::PlaybackCommand;
 use serde_json::Value;
@@ -267,66 +266,55 @@ pub(super) fn slider(
     if max <= 0. {
         return el;
     }
-    if kind == "seek" {
-        let drag_bounds = bounds.clone();
-        let commit_bounds = bounds.clone();
-        let release = cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-            if this.seek_preview.take().is_some() {
-                let position = slider_value(event.position.x, commit_bounds.get(), max);
-                this.playback(PlaybackCommand::SeekTo(position), cx);
-            }
-        });
-        return el
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.seek_preview = Some(slider_value(event.position.x, bounds.get(), max));
-                    cx.notify();
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                if this.seek_preview.is_some() && event.pressed_button == Some(MouseButton::Left) {
-                    this.seek_preview =
-                        Some(slider_value(event.position.x, drag_bounds.get(), max));
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, release)
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(position) = this.seek_preview.take() {
-                        this.playback(PlaybackCommand::SeekTo(position), cx);
-                    }
-                }),
-            );
+    el.cursor_pointer().on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            this.slider_drag = Some(SliderDrag {
+                kind,
+                max,
+                bounds: bounds.get(),
+                last: None,
+            });
+            this.move_slider(event.position.x, cx);
+            cx.stop_propagation();
+        }),
+    )
+}
+
+// Capture the original track until release. Crossing a neighboring slider must
+// never start another adjustment, and dragging outside clamps to the endpoint.
+pub(super) struct SliderDrag {
+    kind: &'static str,
+    max: f64,
+    bounds: Bounds<Pixels>,
+    last: Option<f64>,
+}
+
+impl PlayerView {
+    pub(super) fn move_slider(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.slider_drag else {
+            return;
+        };
+        let value = slider_value(x, drag.bounds, drag.max);
+        if drag.last == Some(value) {
+            return;
+        }
+        drag.last = Some(value);
+        if drag.kind == "seek" {
+            self.seek_preview = Some(value);
+            cx.notify();
+        } else {
+            let kind = drag.kind;
+            self.send(kind, Value::from(value), cx);
+        }
     }
-    {
-        let drag_bounds = bounds.clone();
-        el.cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.send(
-                        kind,
-                        Value::from(slider_value(event.position.x, bounds.get(), max)),
-                        cx,
-                    );
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left)
-                    && drag_bounds.get().contains(&event.position)
-                {
-                    this.send(
-                        kind,
-                        Value::from(slider_value(event.position.x, drag_bounds.get(), max)),
-                        cx,
-                    );
-                }
-            }))
+
+    pub(super) fn release_slider(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.move_slider(x, cx);
+        self.slider_drag = None;
+        if let Some(target) = self.seek_preview.take() {
+            self.playback(PlaybackCommand::SeekTo(target), cx);
+        }
     }
 }
 
@@ -345,4 +333,12 @@ pub(super) fn heading(label: impl Into<SharedString>, palette: Palette) -> impl 
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(palette.text)
         .child(label.into())
+}
+
+#[test]
+fn dragged_slider_keeps_original_range_and_clamps_to_track() {
+    let track = Bounds::new(gpui::point(px(25.), px(30.)), gpui::size(px(200.), px(18.)));
+    assert_eq!(slider_value(px(-3.), track, 60.), 0.);
+    assert_eq!(slider_value(px(125.), track, 60.), 30.);
+    assert_eq!(slider_value(px(226.), track, 60.), 60.);
 }

@@ -12,6 +12,9 @@
     "tools": "Utilities"
   },
   "center": {
+    "requiresHost": "Requires OpenPlayer {version} or later. You have {current}. Update the player or use a compatible plugin version.",
+    "unknownFeature": "Unknown plugin value {feature}. Check the plugin version or ask the author about compatibility.",
+    "requiresWindows": "This plugin requires Windows x64.",
     "purge": "Uninstall and remove official runtimes and models",
     "keep": "Uninstall only",
     "import": "Install local package",
@@ -398,7 +401,30 @@
   },
   "settings": {
     "title": "Settings",
+    "picture": {
+      "brightness": "Brightness",
+      "contrast": "Contrast",
+      "saturation": "Saturation",
+      "hue": "Hue",
+      "gamma": "Gamma",
+      "sharpen": "Sharpen",
+      "hdr": "HDR output",
+      "hdrAuto": "Auto",
+      "sdr": "SDR only",
+      "mapping": "Tone mapping",
+      "auto": "Auto",
+      "standard": "Standard",
+      "vivid": "Vivid",
+      "soft": "Soft",
+      "reset": "Reset",
+      "done": "Done",
+      "output": "Output",
+      "description": "Applies to the main video. HDR content is mapped to SDR when display HDR is off.",
+      "reinhard": "Reinhard",
+      "hable": "Hable"
+    },
     "nav": {
+      "picture": "Picture",
       "plugins": "Plugins",
       "appearance": "Appearance",
       "playback": "Playback",

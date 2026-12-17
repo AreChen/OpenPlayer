@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","extensions","disclosure","studio")
+$needsRuntime = $Cases -notin @("audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio")
 $studioEffects = $Cases -eq 'studio' -and $env:OPENPLAYER_TEST_SUBTITLE_LAYER
 $needsRuntime = $needsRuntime -or $studioEffects
 $runtimePath = if ($needsRuntime) { (Resolve-Path -LiteralPath $Runtimes).Path }

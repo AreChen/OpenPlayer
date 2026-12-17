@@ -4,7 +4,7 @@
 
 Opening a file should start playback with minimal overhead. OpenPlayer starts libmpv on demand. AI models, compute runtimes and separate services should load only when a feature needs them. OpenPlayer 2.x uses Rust and GPUI Fast for the native app. libmpv remains the sole playback engine.
 
-**[2.3.2](../releases/v2.3.2.md) has shipped. [2.4.0](../releases/v2.4.0.md) is in local acceptance testing.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
+**[2.4.0](../releases/v2.4.0.md) has shipped. [2.5.0](../releases/v2.5.0.md) combines playback refinements and Windows picture controls.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
 
 ## Starting point
 
@@ -18,7 +18,7 @@ The milestones and design below describe planned work. For shipping interfaces, 
 | **2.2.0** | GPU processing pipeline, Native plugins, device scheduling, independent NR and XeMFG packages. Evaluate GPU presentation, HDR and 10-bit output on Windows first | Keep playback and controls responsive during switches, seeks, loops and timeout recovery on one and two GPUs |
 | **2.3.0** | Service plugins, local models, live transcription and translation, plugin discovery and update center | Launch services on demand, cancel work, reclaim resources on exit and keep playing |
 | **2.4.0** | Multi-stream wall | Check concurrent decoding, focus, audio selection and teardown |
-| **2.5.0** | HDR and high bit depth presentation | Validate Windows output, colors and fallback |
+| **2.5.0** | Playback and wall responsiveness, slider capture, plugin diagnostics, Windows picture controls and 10-bit output | Check 4K and 8K playback, SDR mapping, HDR desktop changes and fallback. Verify the HDR signal on a physical HDR display |
 
 ## 2.1.0 implementation order
 

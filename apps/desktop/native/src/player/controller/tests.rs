@@ -493,3 +493,21 @@ fn private_playback_keeps_explicit_app_and_plugin_preferences() -> Result<()> {
     assert!(controller.plugin_preference("two@digest").is_none());
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn picture_preferences_commit_and_reset() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    let mut pic = controller.picture;
+    pic.levels[1] = 23;
+    pic.sdr_only = true;
+    controller.adjust_picture(pic)?;
+    drop(controller);
+    let mut restored = test_controller(profile.path())?;
+    assert_eq!(restored.picture, pic);
+    restored.adjust_picture(Default::default())?;
+    drop(restored);
+    assert_eq!(test_controller(profile.path())?.picture, Default::default());
+    Ok(())
+}
