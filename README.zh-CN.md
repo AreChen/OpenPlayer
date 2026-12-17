@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer 与紫色环形行星"></p>
 
 <p align="center"><strong>用 Rust 和 libmpv 构建的开源桌面影音播放器。</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/latest">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="docs/architecture/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">MIT 许可证</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.0.0">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="docs/architecture/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">MIT 许可证</a></p>
 
 ## 播放
 
@@ -23,29 +23,47 @@
 
 在**设置 → 插件中心 → 发现**中按名称搜索或按类别筛选。安装需要的工具，确认权限并启用。旧版随播放器附带的插件需要在这里安装一次。
 
-安装[多路播放墙](https://github.com/AreChen/openplayer-plugins/releases/tag/v2.4.2)后，可以同时观看最多 16 路本地视频和直播。单击画面切换收听，双击放大或还原。窗口模式下，拖动画面可移动窗口，按住 Shift 拖动可交换画面。左右键控制进度，上下键调节音量，中键或 F11 切换全屏。
+安装[多路播放墙](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0)后，可以同时观看最多 16 路本地视频和直播。单击画面切换收听，双击放大或还原。窗口模式下，拖动画面可移动窗口，按住 Shift 拖动可交换画面。左右键控制进度，上下键调节音量，中键或 F11 切换全屏。
 
-Windows x64 用户可以在 **AI 实时字幕**中填写自己的 Responses 兼容接口和模型，翻译已有的文字字幕。「保存到本机」将密钥存入 Windows 凭据管理器。「重置服务」可清除接口、模型名称和密钥。需要本地语音识别时，在字幕工作台选择 CPU 或 CUDA，再按需下载运行库和模型。音频始终留在本机。只翻译现有文字字幕时无需下载。升级播放器后，可在插件中心更新 [AI 实时字幕与字幕排版](https://github.com/AreChen/openplayer-plugins/releases/tag/v2.3.7)。
+Windows x64 用户可以在 **AI 实时字幕**中填写自己的 Responses 兼容接口和模型，翻译已有的文字字幕。「保存到本机」将密钥存入 Windows 凭据管理器。「重置服务」可清除接口、模型名称和密钥。需要本地语音识别时，在字幕工作台选择 CPU 或 CUDA，再按需下载运行库和模型。音频始终留在本机。只翻译现有文字字幕时无需下载。升级播放器后，可在插件中心更新 [AI 实时字幕与字幕排版](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0)。
 
 在**设置 → 插件**中打开片段导出，为本地视频标记起止点并保存为 MP4 或 MKV。IPTV 侧栏可以加载 M3U 地址，搜索频道，按分组浏览。再次选择同一频道即可切换播放源。两个工具都能通过**设置 → 播放栏**添加快捷按钮。
 
 右键单击播放画面即可打开截图录制工具。你可以在**设置 → 快捷键**中为保存 PNG 截图指定按键。Windows x64 用户还可以在播放时按 **Ctrl+Shift+P** 查看帧率和 GPU 耗时。
 
-想开发自己的工具，可以从 [Rust SDK 2.4](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
+想开发自己的工具，可以从 [Rust SDK 3](docs/plugins/native-sdk.md)、[插件 CLI](tools/plugin-cli/README.md) 和[官方插件源码](https://github.com/AreChen/openplayer-plugins/tree/main/native) 开始。
 
-## 下载 OpenPlayer 2.5.0
+## 使用 AI 助手
+
+在 **设置 → AI 接入** 中开启 AI，选择要接入的 Codex、Claude Code、OpenCode 或 Pi。AI 默认关闭，Pi 需要兼容的 MCP 适配器。开启后，已接入的助手可以控制播放器、读取本地媒体和历史、提取字幕与画面、安装插件并调用已启用的插件。客户端可能将内容发送给云端模型。
+
+可以让助手把一季课程整理成播放列表，或从 IPTV 中找到四个频道并用多路播放墙打开。安装媒体库插件后，还可以让助手根据字幕生成分集简介。查看[接入和使用示例](docs/architecture/control-3.zh-CN.md)及[官方 3.0.0 插件](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0)。
+
+## 下载 OpenPlayer 3.0.0
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_x64.dmg) |
-| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.0/OpenPlayer_2.5.0_amd64.AppImage) |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v3.0.0/OpenPlayer_3.0.0_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.0.0/OpenPlayer_3.0.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.0.0/OpenPlayer_3.0.0_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v3.0.0/OpenPlayer_3.0.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.0.0/OpenPlayer_3.0.0_amd64.AppImage) |
 
-在**设置 → 关于**中选择**更新并重启**，即可下载下一个 2.x 稳定版。播放器会显示下载进度和速度，校验 SHA-256 后再安装。从 2.3.0 起，Windows 版检测到本机 libmpv 与新版一致时，会自动下载轻量升级包。Linux 可能需要系统授权。若 macOS 无法替换应用，会打开磁盘映像供手动安装。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.5.0)
+3.0.0 和 2.5.1 的 macOS 安装包均使用临时签名，未经 Apple 公证。
+
+在 **设置 → 关于** 中，常规更新只提供同一主版本的新版本。2.5.1 用户可单独选择升级至 3.0.0，跨主版本使用完整安装包。播放器会显示下载进度和速度，校验 SHA-256 后再安装。从 2.3.0 起，Windows 版检测到本机 libmpv 与新版一致时，会自动下载轻量升级包。Linux 可能需要系统授权。若 macOS 无法替换应用，会打开磁盘映像供手动安装。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v3.0.0)
+
+## 下载 OpenPlayer 2.5.1
+
+| 平台 | 安装包 |
+| --- | --- |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_amd64.AppImage) |
+
+[OpenPlayer 2.5.1 安装包和校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v2.5.1) · 使用更早的 2.x 版本时，可先在播放器中更新到 2.5.1。
 
 ## 从源码运行
 
-3.0.0 源码新增[本地控制、助手接入和自动化](docs/architecture/control-3.zh-CN.md)，AI 接入默认关闭。调试版测试接入前，在仓库根目录执行 `cargo build --locked -p openplayer-control --bin openplayer-mcp` 构建配套程序。
+调试版测试接入前，在仓库根目录执行 `cargo build --locked -p openplayer-control --bin openplayer-mcp` 构建配套程序。
 
 `main` 上的 Windows、macOS 和 Linux 共用 Rust 编写的 GPUI Fast 界面。Windows 通过 D3D11 合成视频，macOS 和 Linux 使用 libmpv 软件渲染接口将视频帧放入 GPUI 窗口。
 
