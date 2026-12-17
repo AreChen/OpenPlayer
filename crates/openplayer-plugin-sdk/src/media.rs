@@ -78,6 +78,7 @@ pub struct RecordingEncoding {
 }
 
 /// A typed subtitle style change. Values use mpv's scaled units for text subtitles.
+/// OpenPlayer 3.0 applies individual edits and ignores the legacy API 2 `AssOverride` flag.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "property", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SubtitleStyleSetting {

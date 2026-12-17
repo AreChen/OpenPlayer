@@ -347,7 +347,6 @@
     "subtitleColor": "文字颜色",
     "subtitleOutline": "描边",
     "subtitleShadow": "阴影",
-    "subtitleOverrideAss": "覆盖 ASS 字幕样式",
     "subtitleOverrideHelp": "将排版设置应用到已有样式的 ASS/SSA 字幕。",
     "subtitleApply": "应用",
     "subtitleFontFormat": "请输入不超过 128 字节的字体名称。",

@@ -292,7 +292,9 @@ fn native_capture_and_typography_preferences_survive_restart() -> Result<()> {
     );
     assert!(restored.reveal);
     assert_eq!(controller.subtitle_style().font_size, 56.);
-    assert!(controller.subtitle_style().ass_override);
+    let mut expected = SubtitleStyle::default();
+    expected.set(SubtitleStyleSetting::FontSize { value: 56. })?;
+    assert_eq!(controller.subtitle_style(), &expected);
     controller.reset_subtitle_style()?;
     drop(controller);
 

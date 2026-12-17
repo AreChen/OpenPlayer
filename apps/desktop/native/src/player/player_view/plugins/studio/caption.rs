@@ -149,12 +149,13 @@ impl Caption {
     }
 }
 // Use the compositor for custom layouts and to isolate text from video effects.
-// Outside enhancement mode, preserve authored ASS unless explicitly overridden.
+// Always leave authored ASS events in libass, including positioned signs and drawings.
 #[derive(Default)]
 pub(super) struct Track {
     caption: Caption,
     hidden: Weak<Mpv>,
-    selected: Option<(Weak<Mpv>, i64, bool)>,
+    selected: Option<(Weak<Mpv>, i64)>,
+    authored_ass: bool,
     supported: bool,
 }
 impl Track {
@@ -164,8 +165,48 @@ impl Track {
             let _ = mpv.set_property("sub-visibility", true);
         }
         self.selected = None;
+        self.authored_ass = false;
         self.supported = false;
     }
+    pub(super) fn authored_ass(&mut self, mpv: &Arc<Mpv>, sid: i64) -> bool {
+        let session = Arc::downgrade(mpv);
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|(source, id)| !source.ptr_eq(&session) || *id != sid)
+        {
+            self.clear();
+            let codec = mpv
+                .get_property::<String>("current-tracks/sub/codec")
+                .unwrap_or_default();
+            if codec.is_empty() {
+                return false;
+            }
+            self.selected = Some((session, sid));
+            self.authored_ass = matches!(codec.as_str(), "ass" | "ssa");
+            self.supported = matches!(
+                codec.as_str(),
+                "subrip"
+                    | "srt"
+                    | "webvtt"
+                    | "text"
+                    | "mov_text"
+                    | "microdvd"
+                    | "sami"
+                    | "subviewer"
+                    | "subviewer1"
+                    | "mpl2"
+                    | "jacosub"
+                    | "realtext"
+                    | "vplayer"
+                    | "pjs"
+                    | "stl"
+                    | "ttml"
+            );
+        }
+        self.authored_ass
+    }
+
     pub(super) fn sync(
         &mut self,
         mpv: &Arc<Mpv>,
@@ -178,45 +219,7 @@ impl Track {
             self.clear();
             return;
         }
-        let session = Arc::downgrade(mpv);
-        let replace_ass = output.is_some() || style.ass_override;
-        if self
-            .selected
-            .as_ref()
-            .is_none_or(|(source, id, override_ass)| {
-                !source.ptr_eq(&session) || *id != sid || *override_ass != replace_ass
-            })
-        {
-            self.clear();
-            let codec = mpv
-                .get_property::<String>("current-tracks/sub/codec")
-                .unwrap_or_default();
-            if codec.is_empty() {
-                return;
-            }
-            self.selected = Some((session, sid, replace_ass));
-            self.supported = (replace_ass && matches!(codec.as_str(), "ass" | "ssa"))
-                || matches!(
-                    codec.as_str(),
-                    "subrip"
-                        | "srt"
-                        | "webvtt"
-                        | "text"
-                        | "mov_text"
-                        | "microdvd"
-                        | "sami"
-                        | "subviewer"
-                        | "subviewer1"
-                        | "mpl2"
-                        | "jacosub"
-                        | "realtext"
-                        | "vplayer"
-                        | "pjs"
-                        | "stl"
-                        | "ttml"
-                );
-        }
-        if !self.supported {
+        if self.authored_ass(mpv, sid) || !self.supported {
             return;
         }
         let text = mpv.get_property::<String>("sub-text").unwrap_or_default();

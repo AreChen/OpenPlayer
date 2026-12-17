@@ -37,7 +37,7 @@ use super::video::{
 };
 use super::{
     browser_options::BrowserOptions,
-    subtitle_style::{SubtitleStyle, apply_setting},
+    subtitle_style::SubtitleStyle,
     ui_state::{HistoryEntry, NamedItem, UiState},
 };
 
@@ -466,7 +466,7 @@ impl Controller {
         if style != self.subtitle_style
             && let Some(mpv) = &self.mpv
         {
-            apply_setting(mpv, &setting)?;
+            style.apply_change(mpv, &setting)?;
         }
         self.persist_subtitle_style(style)
     }

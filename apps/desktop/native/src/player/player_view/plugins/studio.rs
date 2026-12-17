@@ -463,7 +463,7 @@ impl PlayerView {
         };
         let sid = mpv.get_property::<i64>("sid").unwrap_or(0);
         let live = self.plugins.studio.live.is_some();
-        if !live && sid <= 0 {
+        if !live && (sid <= 0 || self.plugins.studio.styled_track.authored_ass(&mpv, sid)) {
             return self.restore_effect_subtitles(window);
         }
         let attaching = self.subtitle_output().is_none();
@@ -486,7 +486,11 @@ impl PlayerView {
             }
         }
         if let Some(l) = &mut self.plugins.studio.live {
-            if sid > 0 && l.hidden.is_none() && mpv.get_property::<bool>("sub-visibility")? {
+            if sid > 0
+                && !l.authored_ass
+                && l.hidden.is_none()
+                && mpv.get_property::<bool>("sub-visibility")?
+            {
                 mpv.set_property("sub-visibility", false)?;
                 l.hidden = Some(Arc::downgrade(&mpv));
             }
@@ -1361,17 +1365,9 @@ impl PlayerView {
             0.
         };
         let active = caption::current(&s.cues, position, delay);
-        // Do not leak the old embedded track into speech gaps.
-        let style = self.controller.subtitle_style();
-        // Keep the original above the translation in one block even when
-        // spacing passes through zero. Preserve native authored ASS effects
-        // when the user hasn't requested a host-rendered style.
-        let combine = output.is_some()
-            || !l.authored_ass
-            || style.ass_override
-            || cfg.alternate
-            || style.needs_overlay();
-        if output.is_some() || cfg.speech || ((!cfg.bilingual || combine) && active.is_some()) {
+        // An authored original keeps its native layout alongside a translation.
+        let combine = !l.authored_ass || cfg.alternate;
+        if cfg.speech || ((combine || !cfg.bilingual) && (output.is_some() || active.is_some())) {
             if l.hidden.is_none()
                 && mpv.get_property::<bool>("sub-visibility").unwrap_or(false)
                 && mpv.set_property("sub-visibility", false).is_ok()
@@ -1407,6 +1403,7 @@ impl PlayerView {
                 translation,
             );
         } else if let Some(output) = &output
+            && (combine || !cfg.bilingual)
             && !cfg.speech
             && !self.ui.audio_only
         {
@@ -1414,7 +1411,7 @@ impl PlayerView {
             let text = mpv.get_property::<String>("sub-text").unwrap_or_default();
             l.caption.show(
                 output,
-                style,
+                self.controller.subtitle_style(),
                 if self.chrome_visible { 134. } else { 34. },
                 &text,
                 "",

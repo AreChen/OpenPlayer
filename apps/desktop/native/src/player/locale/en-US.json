@@ -347,7 +347,6 @@
     "subtitleColor": "Text color",
     "subtitleOutline": "Outline",
     "subtitleShadow": "Shadow",
-    "subtitleOverrideAss": "Apply to ASS subtitles",
     "subtitleOverrideHelp": "Use these settings for styled ASS/SSA subtitles.",
     "subtitleApply": "Apply",
     "subtitleFontFormat": "Enter a font name up to 128 bytes.",

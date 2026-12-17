@@ -322,7 +322,9 @@ All style commands require the `subtitleStyle` permission. Use `setSubtitleStyle
 | `textColor` | Hex color as `#RRGGBB` |
 | `outline` | Outline thickness from 0 to 12 |
 | `shadow` | Shadow offset from 0 to 12 |
-| `assOverride` | Boolean that applies the player's typography preferences to ASS subtitles. The default preserves authored styles. |
+| `assOverride` | Legacy API 2 boolean. The 3.0 host accepts it for compatibility and ignores it. Omit it from new forms. |
+
+For ASS and SSA, send only the property the user edited. The player keeps the original script and changes only the selected style attributes. Explicit selections such as white or zero shadow are remembered even when they match the editor defaults. Inline tags still take precedence. Scale, position and line spacing use native playback controls. Enabling a background uses a rectangular libass box. Padding and corner radius apply to plain text and generated captions. Reset clears the saved edits and restores the script styles.
 
 `resetSubtitleStyle` restores the defaults. Existing `setSubtitleScale` commands accept a numeric `scale` from 0.25 to 4. Bitmap subtitles retain their encoded appearance. The host measures the shared text block with libass when drawing a background. Explicit line breaks include the boundary between the source and translated text. The AI caption panel can replace Unicode punctuation with spaces at display and export time. It keeps the original cues for translation and does not alter music symbols.
 

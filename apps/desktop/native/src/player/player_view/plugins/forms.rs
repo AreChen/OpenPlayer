@@ -95,12 +95,10 @@ fn legacy_style() -> Vec<Setting> {
         ("textColor", "Color", "颜色"),
         ("outline", "Outline", "描边"),
         ("shadow", "Shadow", "阴影"),
-        ("assOverride", "Override ASS", "覆盖 ASS 样式"),
     ] {
         let widget = match id {
             "font" => Widget::Font,
             "textColor" => Widget::Color { presets: vec![] },
-            "assOverride" => Widget::Toggle,
             _ => {
                 let (min, max, step) = match id {
                     "fontSize" => (12., 96., 1.),
@@ -257,6 +255,7 @@ impl PlayerView {
         match f.binding {
             Binding::SubtitleStyle
                 if active
+                    && id != "assOverride"
                     && m.permissions
                         .contains(&openplayer_plugin_sdk::Permission::SubtitleStyle) =>
             {
@@ -302,7 +301,20 @@ impl PlayerView {
             stored(&self.controller, &m.id)
         };
         let mut panel = div().flex().flex_col().gap_2();
+        let native_ass = style
+            && self.ui.tracks.iter().any(|track| {
+                track.kind == "sub"
+                    && track.selected
+                    && matches!(track.codec.as_deref(), Some("ass" | "ssa"))
+            });
         for f in fields.iter().filter(|f| f.binding == binding) {
+            // Older packages still declare the global switch. Native libass
+            // backgrounds have no separate padding or corner radius.
+            if (style && f.id == "assOverride")
+                || (native_ass && matches!(f.id.as_str(), "backgroundPadding" | "backgroundRadius"))
+            {
+                continue;
+            }
             if let Some(parent) = &f.when
                 && !values.get(parent).is_some_and(|s| s == "true")
             {
