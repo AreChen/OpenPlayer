@@ -290,6 +290,10 @@ mod tests {
             init.set_option("vo", "null")?;
             init.set_option("ao", "null")
         })?;
+        // libmpv 0.37 defaults to "yes", newer builds default to "scale".
+        // Editing a field and resetting must both leave this mode untouched.
+        let native_mode = mpv.get_property::<String>("sub-ass-override")?;
+        assert!(matches!(native_mode.as_str(), "yes" | "scale"));
         let mut style = SubtitleStyle::default();
         for setting in [
             SubtitleStyleSetting::Font {
@@ -319,7 +323,7 @@ mod tests {
         }
         assert_eq!(mpv.get_property::<String>("sub-font")?, "serif");
         assert_eq!(mpv.get_property::<String>("sub-color")?, "#FFF4D264");
-        assert_eq!(mpv.get_property::<String>("sub-ass-override")?, "scale");
+        assert_eq!(mpv.get_property::<String>("sub-ass-override")?, native_mode);
         assert_eq!(
             mpv.get_property::<String>("sub-ass-style-overrides")?,
             "FontName=serif,FontSize=54,Spacing=-1,PrimaryColour=&H0064D2F4,Outline=2.5,Shadow=1,BorderStyle=4,BackColour=&H8ACCBBAA"
@@ -337,7 +341,7 @@ mod tests {
         let restored = serde_json::from_str::<SubtitleStyle>(&serde_json::to_string(&style)?)?;
         assert_eq!(restored, style);
         SubtitleStyle::default().apply(&mpv)?;
-        assert_eq!(mpv.get_property::<String>("sub-ass-override")?, "scale");
+        assert_eq!(mpv.get_property::<String>("sub-ass-override")?, native_mode);
         assert_eq!(mpv.get_property::<String>("sub-ass-style-overrides")?, "");
         assert_eq!(mpv.get_property::<f64>("sub-ass-line-spacing")?, 0.);
         assert!((mpv.get_property::<f64>("sub-border-size")? - 1.65).abs() < 0.0001);
