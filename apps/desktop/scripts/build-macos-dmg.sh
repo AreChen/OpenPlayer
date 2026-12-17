@@ -39,7 +39,10 @@ node apps/desktop/scripts/bundle-macos-libmpv.mjs "$app"
 
 exe_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
 exe="$app/Contents/MacOS/$exe_name"
+test "$exe_name" = openplayer-desktop
+mcp="$app/Contents/MacOS/openplayer-mcp"
 lipo "$exe" -verify_arch "$machine_arch"
+lipo "$mcp" -verify_arch "$machine_arch"
 
 identity="-"
 sign_options=(--timestamp=none)
@@ -131,6 +134,8 @@ done
 rm -f "$probe"
 probe=""
 
+# Sign nested executables before sealing the containing app.
+sign_code "$mcp"
 sign_code "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
@@ -163,6 +168,7 @@ fi
 hdiutil verify "$dmg"
 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mountpoint"
 test "$(readlink "$mountpoint/Applications")" == /Applications
+codesign --verify --strict --verbose=2 "$mountpoint/OpenPlayer.app/Contents/MacOS/openplayer-mcp"
 codesign --verify --deep --strict --verbose=2 "$mountpoint/OpenPlayer.app"
 node apps/desktop/scripts/bundle-macos-libmpv.mjs --verify "$mountpoint/OpenPlayer.app"
 if [[ "$mode" == notarized ]]; then

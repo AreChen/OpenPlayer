@@ -41,19 +41,21 @@ function command(name, args) {
   return execFileSync(name, args, { encoding: "utf8" });
 }
 
-function appExecutable() {
-  if (!existsSync(executableDir)) {
-    fail(`missing executable directory: ${executableDir}`);
+function appExecutables() {
+  const names = ["openplayer-desktop", "openplayer-mcp"];
+  for (const entry of readdirSync(executableDir)) {
+    if (!entry.endsWith(".dSYM") && !names.includes(entry)) {
+      fail(`unexpected executable directory entry: ${entry}`);
+    }
   }
-
-  const candidates = readdirSync(executableDir)
-    .map((entry) => join(executableDir, entry))
-    .filter((path) => !path.endsWith(".dSYM"));
-  if (candidates.length !== 1) {
-    fail(`expected one app executable in ${executableDir}, found ${candidates.length}`);
-  }
-
-  return candidates[0];
+  return names.map((name) => {
+    const path = join(executableDir, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat?.isFile() || !isInspectableBinary(path, stat)) {
+      fail(`missing or invalid Mach-O executable: ${path}`);
+    }
+    return path;
+  });
 }
 
 function machoDescription(binary) {
@@ -223,10 +225,11 @@ function bundledDependency(path) {
   };
 }
 
-const executable = appExecutable();
+const executables = appExecutables();
+const [executable] = executables;
 
 function verifyBundle() {
-  const binaries = [executable, ...inspectableBinaries(frameworksDir)];
+  const binaries = [...executables, ...inspectableBinaries(frameworksDir)];
   const bundled = new Set(binaries.map((binary) => realpathSync(binary)));
   const app = machoDescription(executable);
   if (!app.dependencies.some((path) => /^@loader_path\/\.\.\/Frameworks\/libmpv[^/]*\.dylib$/.test(path))) {
@@ -315,7 +318,7 @@ function bundleDependencies() {
     return target;
   }
 
-  visit(executable, executable, []);
+  for (const binary of executables) visit(binary, binary, []);
   for (const { source, target, runpaths } of extraImages) visit(source, target, runpaths);
   for (const [target, args] of edits) command("install_name_tool", [...args, target]);
 }
