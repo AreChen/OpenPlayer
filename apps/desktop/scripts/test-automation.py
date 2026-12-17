@@ -132,8 +132,8 @@ def run(options, base):
             yield mcp
 
     with station() as (port, paths, snapshot, incomplete):
-        approvals = json.loads(prepare(f"--automation-port={port}"))
-        policy = {"enabled": True, "scopes": [], "roots": [], "plugins": approvals}
+        prepare(f"--automation-port={port}")
+        policy = {"enabled": True}
         (profile / "control.json").write_text(json.dumps(policy), encoding="utf-8")
         with session() as mcp:
             check(OPEN not in mcp.tools(), "Disabled provider is visible")
@@ -205,8 +205,8 @@ def run(options, base):
         profile = isolated / "dev.openplayer.gpui-smoke-automation" / "storage"
         profile.parent.mkdir(parents=True)
         env.update(APPDATA=str(isolated), LOCALAPPDATA=str(isolated))
-        approvals = json.loads(prepare(f"--scheduled-port={port}"))
-        policy = {"enabled": False, "plugins": approvals}
+        prepare(f"--scheduled-port={port}")
+        policy = {"enabled": False}
         (profile / "control.json").write_text(json.dumps(policy), encoding="utf-8")
         with control.desktop(app, env):
             control.wait_for("Scheduled wall did not start without an assistant",

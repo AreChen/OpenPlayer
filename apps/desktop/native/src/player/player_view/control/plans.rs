@@ -15,7 +15,9 @@ pub(in crate::player::player_view) struct Plans {
     active: BTreeMap<String, Arc<AtomicBool>>,
     title: Entity<AddressInput>,
     minutes: Entity<AddressInput>,
+    episodes: Entity<AddressInput>,
     custom: Entity<AddressInput>,
+    advanced_open: bool,
 }
 
 impl Plans {
@@ -35,7 +37,9 @@ impl Plans {
             timer: None,
             active: BTreeMap::new(),
             title: cx.new(|cx| AddressInput::new(String::new(), cx)),
+            episodes: cx.new(|cx| AddressInput::new("2".into(), cx)),
             minutes: cx.new(|cx| AddressInput::new("30".into(), cx)),
+            advanced_open: false,
             custom: cx.new(|cx| AddressInput::new(String::new(), cx)),
         };
         plans.refresh();
@@ -195,11 +199,10 @@ impl PlayerView {
             let active = self
                 .control_plugins()
                 .into_iter()
-                .filter(|(id, key, _)| policy.plugins.get(id) == Some(key))
                 .map(|(id, key, _)| (id, key))
                 .collect::<BTreeMap<_, _>>();
             hex::encode(Sha256::digest(
-                json!([policy.roots, policy.scopes, policy.providers, active]).to_string(),
+                json!([policy.providers, active]).to_string(),
             ))
         } else {
             String::new()
@@ -257,15 +260,57 @@ impl PlayerView {
     pub(in crate::player::player_view) fn plan_ui(&mut self, args: Value, cx: &mut Context<Self>) {
         self.plans.error = None;
         let action = args[0].as_str().unwrap_or_default();
-        let name = self.plans.title.read(cx).text().trim().to_owned();
-        let number = self
-            .plans
-            .minutes
+        if action == "advanced" {
+            self.plans.advanced_open = !self.plans.advanced_open;
+            cx.notify();
+            return;
+        }
+        let mut name = self.plans.title.read(cx).text().trim().to_owned();
+        let amount = if action == "episodes" {
+            &self.plans.episodes
+        } else {
+            &self.plans.minutes
+        };
+        let number = amount
             .read(cx)
             .text()
             .trim()
             .parse::<u64>()
             .unwrap_or_default();
+        if matches!(action, "sleep" | "episodes" | "later") {
+            let label = self.ui.label(&format!("settings.automation.{action}"));
+            name = if action == "later" {
+                format!("{label} · {}", args[1].as_str().unwrap_or_default())
+            } else {
+                let units = self.ui.label(if action == "episodes" {
+                    "settings.automation.episodeUnit"
+                } else {
+                    "settings.automation.minuteUnit"
+                });
+                format!("{label} · {number} {units}")
+            };
+        }
+        if matches!(action, "sleep" | "episodes" | "later") {
+            if number == 0 {
+                self.plans.error = Some(
+                    self.ui
+                        .label("settings.automation.invalidAmount")
+                        .to_string(),
+                );
+                cx.notify();
+                return;
+            }
+            let base = name.clone();
+            for i in 2..=130 {
+                if !self.plans.summary["plans"]
+                    .as_array()
+                    .is_some_and(|plans| plans.iter().any(|plan| plan["name"] == name))
+                {
+                    break;
+                }
+                name = format!("{base} ({i})");
+            }
+        }
         let make =
             |schedule: Value, step: Value| json!({"name":name,"schedule":schedule,"steps":[step]});
         let command = match action {
@@ -352,7 +397,7 @@ impl PlayerView {
                 .gap_2()
                 .p_3()
                 .rounded(px(12.))
-                .bg(p.strong)
+                .bg(p.control)
                 .border_1()
                 .border_color(p.line)
         };
@@ -370,6 +415,25 @@ impl PlayerView {
                 cx,
             )
         };
+        let field = |input: &Entity<AddressInput>, placeholder| {
+            div()
+                .flex()
+                .items_center()
+                .h(px(34.))
+                .flex_none()
+                .min_w_0()
+                .rounded(px(8.))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.line)
+                .child(input_field(input, placeholder, p, cx))
+        };
+        let timer_row = |input: &Entity<AddressInput>, unit, action| {
+            row()
+                .child(field(input, None).w(px(86.)))
+                .child(div().min_w_0().flex_1().child(t(unit)))
+                .child(button(action, "", false))
+        };
         let mut panel = div()
             .flex()
             .flex_col()
@@ -384,13 +448,22 @@ impl PlayerView {
                 .child(plan["name"].as_str().unwrap_or_default().to_owned())
                 .child(div().text_color(p.muted).child(timing(plan)));
             for (i, step) in plan["steps"].as_array().into_iter().flatten().enumerate() {
+                let description = match step["tool"].as_str().unwrap_or_default() {
+                    "exit" => t("exitAction").to_string(),
+                    "playback" if step["arguments"]["action"] == "stop" => t("sleep").to_string(),
+                    "playlist.play" => format!(
+                        "{} · {}",
+                        t("playlist_play"),
+                        step["arguments"]["name"].as_str().unwrap_or_default()
+                    ),
+                    other => format!("{}   {}", other, step["arguments"]),
+                };
                 draft = draft
-                    .child(div().text_size(px(13.)).child(format!(
-                        "{}. {}   {}",
-                        i + 1,
-                        step["tool"].as_str().unwrap_or_default(),
-                        step["arguments"]
-                    )))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .child(format!("{}. {description}", i + 1)),
+                    )
                     .when(!step["when"].is_null(), |el| {
                         el.child(div().text_color(p.muted).child(step["when"].to_string()))
                     });
@@ -406,28 +479,21 @@ impl PlayerView {
                 ),
             );
         }
-        panel = panel.child(
-            card()
-                .child(heading(t("new"), p))
-                .child(input_field(&self.plans.title, Some(t("name")), p, cx))
-                .child(
-                    row()
-                        .child(div().w(px(94.)).child(input_field(
-                            &self.plans.minutes,
-                            None,
-                            p,
-                            cx,
-                        )))
-                        .child(t("units")),
-                )
-                .child(
-                    row()
-                        .child(button("sleep", "", false))
-                        .child(button("episodes", "", false))
-                        .child(button("playlist", "", false)),
-                )
-                .child(div().text_color(p.muted).child(t("hint"))),
-        );
+        panel = panel
+            .child(
+                card()
+                    .child(heading(t("new"), p))
+                    .child(div().text_color(p.muted).child(t("hint")))
+                    .child(timer_row(&self.plans.minutes, "minuteUnit", "sleep"))
+                    .child(timer_row(&self.plans.episodes, "episodeUnit", "episodes")),
+            )
+            .child(
+                card()
+                    .child(heading(t("lists"), p))
+                    .child(div().text_color(p.muted).child(t("listHint")))
+                    .child(field(&self.plans.title, Some(t("name"))))
+                    .child(row().child(button("playlist", "", false))),
+            );
         for entry in self.plans.summary["playlists"]
             .as_array()
             .into_iter()
@@ -472,10 +538,13 @@ impl PlayerView {
         }
         panel.child(
             card()
-                .child(heading(t("advanced"), p))
-                .child(div().text_color(p.muted).child(t("advancedHint")))
-                .child(input_field(&self.plans.custom, Some(t("json")), p, cx))
-                .child(row().child(button("import", "", false))),
+                .child(row().child(button("advanced", "", self.plans.advanced_open)))
+                .when(self.plans.advanced_open, |panel| {
+                    panel
+                        .child(div().text_color(p.muted).child(t("advancedHint")))
+                        .child(field(&self.plans.custom, Some(t("json"))))
+                        .child(row().child(button("import", "", false)))
+                }),
         )
     }
 }

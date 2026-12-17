@@ -149,7 +149,7 @@ impl PlayerView {
         for (section, extra) in [
             (
                 "ai",
-                "MCP Skill Codex Claude Code OpenCode Pi 授权 字幕 抽帧 permissions",
+                "MCP Skill Codex Claude Code OpenCode Pi 安装 助手 assistants",
             ),
             (
                 "automation",
@@ -221,8 +221,8 @@ impl PlayerView {
             ("toolbar", "mediaTracks"),
             ("shortcuts", "settings"),
             ("plugins", "plugin"),
-            ("automation", "playlist"),
-            ("ai", "settings"),
+            ("automation", "schedule"),
+            ("ai", "sparkles"),
             ("about", "info"),
         ];
         let size = window.viewport_size();
@@ -427,11 +427,24 @@ impl PlayerView {
                                         command(
                                             row(id, palette, id == section)
                                                 .gap_2()
+                                                .flex_none()
                                                 .when(compact, |item| {
                                                     item.px_2().text_size(px(12.))
                                                 })
                                                 .when(!compact, |item| {
-                                                    item.child(icon(glyph, palette.accent, 17.))
+                                                    item.child(
+                                                        div()
+                                                            .size(px(18.))
+                                                            .flex_none()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(icon(
+                                                                glyph,
+                                                                palette.accent,
+                                                                17.,
+                                                            )),
+                                                    )
                                                 })
                                                 .child(div().min_w_0().truncate().child(
                                                     ui.label(&format!("settings.nav.{id}")),

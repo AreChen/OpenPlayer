@@ -12,7 +12,7 @@ use openplayer_plugin_runtime::catalog::{self, Listing};
 use openplayer_plugin_sdk::{PluginManifest, Runtime};
 use serde_json::{Value, json};
 
-const OFFICIAL: &str = "AreChen/openplayer-plugins";
+pub(super) const OFFICIAL: &str = "AreChen/openplayer-plugins";
 pub(super) const SOURCES: &str = "center:repositories";
 
 const CATEGORIES: [&str; 7] = [
@@ -105,7 +105,7 @@ pub(super) struct Center {
     pub(super) page: u8,
     category: usize,
     show_sources: bool,
-    sources: Vec<String>,
+    pub(super) sources: Vec<String>,
     entries: Vec<Listing>,
     confirm: Option<String>,
     local: Option<catalog::LocalPackage>,

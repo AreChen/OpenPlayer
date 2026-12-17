@@ -21,21 +21,6 @@ fn label(id: &str, tool: &str) -> String {
     .replace(['.', '-'], "_")
 }
 
-fn granted(policy: &Policy, tool: &ToolDeclaration) -> bool {
-    tool.permissions.iter().all(|p| match p {
-        Permission::SubtitleRead => policy.allows("subtitles"),
-        Permission::AudioRead => policy.allows("audio"),
-        Permission::FrameRead => policy.allows("frames"),
-        Permission::Export => policy.allows("export"),
-        Permission::Capture => match tool.id.as_str() {
-            "stop" => true,
-            "start" => policy.allows("record"),
-            _ => policy.allows("export"),
-        },
-        _ => true,
-    })
-}
-
 struct Selection {
     id: String,
     approval: String,
@@ -44,34 +29,13 @@ struct Selection {
 }
 
 impl PlayerView {
-    pub(in crate::player) fn provider_choices(&self) -> BTreeMap<String, Vec<(String, String)>> {
-        let mut options = BTreeMap::<String, Vec<(String, String)>>::new();
-        if let Some(registry) = self.plugins.registry.as_ref() {
-            for plugin in registry
-                .plugins()
-                .filter(|m| self.tool_access(registry, &m.id, false).is_ok())
-            {
-                for offer in &plugin.provides {
-                    options.entry(offer.capability.clone()).or_default().push((
-                        plugin.id.clone(),
-                        plugin.name.get(self.ui.language == "zh-CN").into(),
-                    ));
-                }
-            }
-        }
-        options.retain(|name, providers| {
-            providers.len() > 1 || self.control.policy.providers.contains_key(name)
-        });
-        options
-    }
-
     pub(super) fn list_plugin_tools(&self, list: &mut Vec<Value>) {
         let Some(registry) = self.plugins.registry.as_ref() else {
             return;
         };
         list.push(tool(
             "plugin_list",
-            "Discover authorized API 3 tools, versions and provider capabilities.",
+            "List installed plugins plus tools and capabilities for enabled API 3 plugins.",
             json!({}),
             &[],
         ));
@@ -82,16 +46,17 @@ impl PlayerView {
             &["plugin", "tool", "input"],
         ));
         list.push(tool("capability_call","Invoke a provider by capability. Optional caller must declare a compatible requirement.",json!({"capability":{"type":"string"},"caller":{"type":"string"},"provider":{"type":"string"},"input":{"type":"object"}}),&["capability","input"]));
+        list.push(tool("plugin_catalog", "Browse the official catalog or a configured source (owner/repository). Use path instead to inspect a local .opplugin. Returns IDs, versions, permissions and installed state.",
+            json!({"source":{"type":"string"},"path":{"type":"string"}}), &[]));
+        list.push(tool("plugin_install","Install a new plugin by id from the default or configured catalog, or with path to a local .opplugin. Pin version after inspection. Pass enable=true only when requested. Never replaces an installed plugin.",
+            json!({"id":{"type":"string"},"version":{"type":"string"},"source":{"type":"string"},"path":{"type":"string"},"enable":{"type":"boolean"}}), &["id"]));
         for m in registry
             .plugins()
             .filter(|m| self.tool_access(registry, &m.id, true).is_ok())
         {
             for t in &m.tools {
                 let name = label(&m.id, &t.id);
-                if granted(&self.control.policy, t)
-                    && name.len() <= 64
-                    && !list.iter().any(|v| v["name"] == name)
-                {
+                if name.len() <= 64 && !list.iter().any(|v| v["name"] == name) {
                     list.push(json!({"name":name,"description":t.description.en,"inputSchema":t.input_schema}));
                 }
             }
@@ -112,7 +77,6 @@ impl PlayerView {
                 .and_then(|m| m.ai.as_ref())
                 .is_some_and(|v| v.supported)
             || remote && !policy.enabled
-            || policy.plugins.get(id).map(String::as_str) != Some(key)
         {
             return Err("Plugin disabled, private or not authorized".into());
         }
@@ -202,9 +166,6 @@ impl PlayerView {
             .ok_or("Unknown plugin")?
             .validate_request(&request)?
             .clone();
-        if !granted(&self.control.policy, &declaration) {
-            return Err("Scope not authorized".into());
-        }
         Ok(Selection {
             id,
             approval,
@@ -224,12 +185,27 @@ impl PlayerView {
         let Some(registry) = self.plugins.registry.clone() else {
             return Task::ready(Err("Plugins are loading".into()));
         };
+        if matches!(name, "plugin_catalog" | "plugin_install") {
+            if !remote || !self.control.policy.enabled {
+                return Task::ready(Err(
+                    "Plugin management requires a live assistant request".into()
+                ));
+            }
+            return self.plugin_management(name, args, self.control.generation.clone(), cancel, cx);
+        }
         if name == "plugin_list" {
             let tools=registry.plugins().filter(|m|self.tool_access(&registry,&m.id,remote).is_ok()).map(|m|{
                 json!({"id":m.id,"version":m.version,"provides":m.provides,"requires":m.requires,
-                    "tools":m.tools.iter().filter(|t|granted(&self.control.policy,t)).collect::<Vec<_>>()})
+                    "tools":m.tools})
             }).collect::<Vec<_>>();
-            return Task::ready(Ok(json!({"plugins":tools})));
+            let installed = registry
+                .plugins()
+                .map(|m| {
+                    json!({"id":m.id,"version":m.version,
+                "enabled":self.is_plugin_enabled(&registry,&m.id)})
+                })
+                .collect::<Vec<_>>();
+            return Task::ready(Ok(json!({"plugins":tools,"installed":installed})));
         }
         let selection = match self.choose_tool(&registry, name, args, remote) {
             Ok(s) => s,

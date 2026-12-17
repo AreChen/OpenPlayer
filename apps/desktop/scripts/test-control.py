@@ -181,19 +181,20 @@ def exercise(mcp, root, outside, captures):
     expected = {"media_scan", "media_probe", "queue_open", "player_state", "playback",
                 "subtitle_tracks", "subtitle_read", "frame_read", "setting_set", "track_select"}
     tools = wait_for("Enabled MCP service unavailable", mcp.tools)
-    check(expected <= tools and "history_list" not in tools, "Tools do not match grants")
-    check(mcp.call("media_roots")["folders"] == [root], "Wrong media root")
-    mcp.call("history_list", denied=True)
-    mcp.call("media_probe", denied=True, path=outside)
-    mcp.call("media_scan", denied=True, path=root + "\\..")
-    mcp.call("queue_open", denied=True, paths=[outside])
+    check(expected | {"history_list", "plugin_catalog", "plugin_install"} <= tools,
+          "A single enabled flag must expose all built-in tools")
+    check(mcp.call("media_roots")["folders"], "Missing local media locations")
+    check("items" in mcp.call("history_list"), "History unavailable")
+    mcp.call("media_scan", denied=True, path=str(Path(root) / ".."))
+    mcp.call("media_probe", denied=True, path=outside + ".json")
+    mcp.call("queue_open", denied=True, paths=["relative.mp4"])
     listing = mcp.call("media_scan", path=root)
     files = {Path(item["path"]).suffix: item["path"] for item in listing["items"]}
     check(listing["total"] == 2 and set(files) == {".mkv", ".mp4"}, "Unexpected media listing")
     mkv, mp4 = files[".mkv"], files[".mp4"]
     media = mcp.call("media_probe", path=mkv)["media"]
     check(media["video"]["width"] == 320 and media["video"]["height"] == 180, "Probe size mismatch")
-    print("PASS authorized scan, media probe, denied paths and history", flush=True)
+    print("PASS single switch, local media, history and invalid path rejection", flush=True)
 
     for path in (mkv, mp4):
         tracks = mcp.call("subtitle_tracks", path=path)["tracks"]
@@ -368,13 +369,46 @@ def run(binaries, base, plugins):
         check(not (profile / "ai-session.json").exists(), "Disabled host started the IPC service")
     print("PASS disabled by default", flush=True)
 
+    if plugins:
+        fresh = base / "dev.openplayer.gpui-smoke-install" / "storage"
+        fresh.mkdir(parents=True)
+        (fresh / "control.json").write_text('{"enabled":true}', encoding="utf-8")
+        packages = ROOT.parent / "openplayer-plugins/native/target/openplayer-3.0.0"
+        isolated = dict(env, OPENPLAYER_WINDOWS_SMOKE_PROFILE="install")
+        with desktop(app, isolated), client(server, isolated, fresh) as mcp:
+            wait_for("Package tools unavailable", lambda: "plugin_install" in mcp.tools())
+            mcp.call("plugin_catalog", denied=True, source="unconfigured/example")
+            mcp.call("plugin_catalog", denied=True, path=str(fresh / "control.json"))
+            bad = fresh / "invalid.opplugin"
+            bad.write_bytes(b"invalid archive")
+            mcp.call("plugin_install", denied=True, path=str(bad), id="dev.invalid")
+            package = str(packages / "media-library.opplugin")
+            entry = mcp.call("plugin_catalog", path=package)["plugins"][0]
+            check(entry["id"] == "dev.openplayer.media.library" and entry["installed"] is None,
+                  "Unexpected package metadata")
+            mcp.call("plugin_install", denied=True, path=package, id="dev.invalid")
+            mcp.call("plugin_install", denied=True, path=package, id=entry["id"], version="1.0.1-invalid")
+            result = mcp.call("plugin_install", path=package, id=entry["id"],
+                              version=entry["version"], enable=True)
+            check(result["enabled"] and result["id"] == entry["id"], "Wrong installed state")
+            check("plugin_media_library_scan" in mcp.tools(), "Tool list did not refresh")
+            mcp.call("plugin_install", denied=True, path=package, id=entry["id"])
+            other = str(packages / "capture-tools.opplugin")
+            capture = mcp.call("plugin_catalog", path=other)["plugins"][0]
+            check(not mcp.call("plugin_install", path=other, id=capture["id"])["enabled"],
+                  "Installation silently enabled a plugin")
+        with desktop(app, isolated), client(server, isolated, fresh) as mcp:
+            wait_for("Installed tool lost after restart", lambda: "plugin_media_library_scan" in mcp.tools())
+            check(len(mcp.call("plugin_list")["installed"]) == 2, "Packages missing after restart")
+        print("PASS plugin inspection, install, explicit enable, persistence and invalid package rejection", flush=True)
+
     media = base / "media"
     fixture(media)
     outside = base / "other.mp4"
     outside.write_bytes((media / "second.mp4").read_bytes())
     # Match std::fs::canonicalize on Windows, including its extended path prefix.
     root = _getfinalpathname(str(media))
-    policy = {"enabled": True, "scopes": ["frames", "subtitles", "settings"], "roots": [root]}
+    policy = {"enabled": True}
     if plugins:
         profile = base / "dev.openplayer.gpui-smoke-plugins" / "storage"
         env["OPENPLAYER_WINDOWS_SMOKE_PROFILE"] = "plugins"
@@ -385,8 +419,7 @@ def run(binaries, base, plugins):
         profile.parent.mkdir()
         prepared = subprocess.run([helper, bundle, profile], env=env, check=True,
                                   stdout=subprocess.PIPE, timeout=90)
-        policy["plugins"] = json.loads(prepared.stdout)
-        policy["scopes"].extend(["record", "export"])
+        check(len(json.loads(prepared.stdout)) == 10, "Incomplete plugin fixture")
         check((profile / "captures").is_dir(), "Update the smoke fixture to isolate capture output")
     (profile / "control.json").write_text(json.dumps(policy), encoding="utf-8")
     with desktop(app, env), client(server, env, profile) as mcp:

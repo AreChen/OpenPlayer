@@ -1,6 +1,7 @@
 mod automation;
 mod capture;
 mod center;
+mod install;
 mod job;
 mod models;
 mod speech;

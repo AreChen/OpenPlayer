@@ -288,9 +288,8 @@ impl LibraryJob {
                     .as_ref()
                     .is_some_and(|r| Arc::ptr_eq(r, &self.registry))
                 && view.is_plugin_enabled(&self.registry, &self.id)
-                && policy.plugins.get(&self.id) == Some(&self.approval)
-                && policy.roots == self.policy.roots
-                && policy.scopes == self.policy.scopes,
+                && self.registry.approval_key(&self.id) == Some(self.approval.as_str())
+                && policy.roots == self.policy.roots,
             "Library access changed or cancelled"
         );
         ensure!(
@@ -353,9 +352,7 @@ impl LibraryJob {
                 }),
             ) => {
                 let folder = authorize(&folder, &self.policy.roots)?;
-                let history = if self.policy.scopes.contains("history")
-                    && tool.permissions.contains(&Permission::PlaybackRead)
-                {
+                let history = if tool.permissions.contains(&Permission::PlaybackRead) {
                     self.history.as_slice()
                 } else {
                     &[]
@@ -447,12 +444,12 @@ impl PlayerView {
         let job = LibraryJob {
             id: id.to_owned(),
             approval: self
-                .control
-                .policy
                 .plugins
-                .get(id)
-                .cloned()
-                .ok_or("Library access revoked")?,
+                .registry
+                .as_ref()
+                .and_then(|r| r.approval_key(id))
+                .ok_or("Library unavailable")?
+                .to_owned(),
             registry: self.plugins.registry.clone().ok_or("Missing registry")?,
             root: self.controller.plugin_directory(),
             policy: self.control.policy.clone(),

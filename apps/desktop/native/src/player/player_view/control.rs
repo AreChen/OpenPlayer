@@ -1,10 +1,10 @@
-//! The desktop owns permission checks. No IPC client chooses its own scopes.
+//! A single opt-in controls IPC. Plugin enablement and private playback remain host decisions.
 mod extensions;
 mod media;
 pub(super) mod plans;
 mod tools;
 use super::PlayerView;
-use gpui::{Context, PathPromptOptions};
+use gpui::Context;
 use openplayer_control::{Call, Request, Server};
 use openplayer_integration::{Harness, PluginGuide, Status, Target};
 use serde::{Deserialize, Serialize};
@@ -19,14 +19,22 @@ use std::{
     },
 };
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(in crate::player) struct Policy {
     pub enabled: bool,
-    pub scopes: BTreeSet<String>,
+    #[serde(skip, default = "media::local_roots")]
     pub roots: Vec<PathBuf>,
-    pub plugins: BTreeMap<String, String>,
     pub providers: BTreeMap<String, String>,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            roots: media::local_roots(),
+            providers: BTreeMap::new(),
+        }
+    }
 }
 impl Policy {
     fn save(&self, profile: &Path) -> io::Result<()> {
@@ -36,9 +44,6 @@ impl Policy {
         file.as_file().sync_all()?;
         file.persist(profile.join("control.json"))?;
         Ok(())
-    }
-    fn allows(&self, scope: &str) -> bool {
-        self.scopes.contains(scope)
     }
 }
 pub(in crate::player) struct Control {
@@ -221,7 +226,7 @@ impl PlayerView {
         registry
             .plugins()
             .filter_map(|m| {
-                let approved = self.control.policy.plugins.get(&m.id)?;
+                let approved = registry.approval_key(&m.id)?;
                 if !self.is_plugin_enabled(registry, &m.id) {
                     return None;
                 }
@@ -292,59 +297,6 @@ impl PlayerView {
         let arg = &value[1];
         match value[0].as_str().unwrap_or_default() {
             "enable" => policy.enabled = !policy.enabled,
-            "scope" => {
-                if let Some(scope) = arg.as_str()
-                    && !policy.scopes.remove(scope)
-                {
-                    policy.scopes.insert(scope.into());
-                }
-            }
-            "provider" => {
-                if let (Some(capability), Some(id)) = (arg.as_str(), value[2].as_str()) {
-                    policy.providers.insert(capability.into(), id.into());
-                }
-            }
-            "plugin" => {
-                if let Some(id) = arg.as_str()
-                    && let Some((_, key, _)) =
-                        self.control_plugins().into_iter().find(|v| v.0 == id)
-                {
-                    if policy.plugins.get(id) == Some(&key) {
-                        policy.plugins.remove(id);
-                    } else {
-                        policy.plugins.insert(id.into(), key);
-                    }
-                }
-            }
-            "removeRoot" => policy.roots.retain(|root| root.to_str() != arg.as_str()),
-            "root" => {
-                if let Ok(path) = serde_json::from_value::<PathBuf>(arg.clone())
-                    && let Ok(path) = path.canonicalize()
-                    && path.is_dir()
-                    && !policy.roots.contains(&path)
-                {
-                    policy.roots.push(path);
-                }
-            }
-            "pick" => {
-                let paths = cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: None,
-                });
-                cx.spawn(async move |view, cx| {
-                    if let Ok(Ok(Some(paths))) = paths.await
-                        && let Some(path) = paths.first()
-                    {
-                        let _ = view.update(cx, |view, cx| {
-                            view.control_action(json!(["root", path]), cx)
-                        });
-                    }
-                })
-                .detach();
-                return;
-            }
             "install" | "remove" => {
                 let client = arg
                     .as_u64()
