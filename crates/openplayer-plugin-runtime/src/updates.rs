@@ -13,13 +13,16 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{MAX_MANIFEST, PACKAGE_SUFFIX, Package, PluginRegistry, read_file};
+use super::{
+    MAX_MANIFEST, MAX_SKILL, PACKAGE_SUFFIX, Package, PluginRegistry, read_file,
+    tools::{check_skill, skill_path},
+};
 use openplayer_updater::{github_release_client, parse_checksum, small_body};
 
 const RELEASE_PAGE_SIZE: usize = 50;
 const RELEASE_LIST_LIMIT: usize = 4 * 1024 * 1024;
 const CHECKSUM_LIMIT: usize = 1024;
-const STORED_UPDATE_LIMIT: usize = 2 * (MAX_MANIFEST + super::MAX_SERVICE) + 1024;
+const STORED_UPDATE_LIMIT: usize = 2 * (MAX_MANIFEST + super::MAX_SERVICE + MAX_SKILL) + 1024;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Deserialize)]
@@ -45,6 +48,16 @@ struct ReleaseAsset {
 }
 
 impl Release {
+    fn skill(&self, manifest: &PluginManifest) -> Result<Option<ReleaseAsset>> {
+        let Some(name) = skill_asset_name(manifest) else {
+            return Ok(None);
+        };
+        self.asset(&name, MAX_SKILL)
+            .filter(catalog::verified)
+            .map(Some)
+            .context("Missing verified plugin guide")
+    }
+
     fn asset(&self, name: &str, limit: usize) -> Option<ReleaseAsset> {
         let find = |name: &str, limit| {
             self.assets
@@ -70,6 +83,39 @@ impl Release {
     }
 }
 
+fn skill_asset_name(manifest: &PluginManifest) -> Option<String> {
+    skill_path(manifest)?;
+    let stem = manifest
+        .repository
+        .as_ref()?
+        .manifest
+        .strip_suffix(PACKAGE_SUFFIX)?;
+    Some(format!("{stem}.SKILL.md"))
+}
+
+fn download_skill(
+    manifest: &PluginManifest,
+    tag: &str,
+    asset: Option<&ReleaseAsset>,
+) -> Result<Option<String>> {
+    let text = if let Some(asset) = asset {
+        let repo = manifest.repository.as_ref().context("Missing repository")?;
+        let bytes = download(
+            &github_release_client()?,
+            repo,
+            tag,
+            asset,
+            MAX_SKILL,
+            Instant::now() + NETWORK_TIMEOUT,
+        )?;
+        Some(String::from_utf8(bytes)?)
+    } else {
+        None
+    };
+    check_skill(manifest, text.as_deref()).map_err(anyhow::Error::msg)?;
+    Ok(text)
+}
+
 /// A candidate verified against the registered repository and the current package.
 #[derive(Clone, Debug)]
 pub struct PluginUpdate {
@@ -78,6 +124,7 @@ pub struct PluginUpdate {
     tag: String,
     manifest: PluginManifest,
     guest: Option<ReleaseAsset>,
+    skill: Option<ReleaseAsset>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -85,6 +132,8 @@ pub struct PluginUpdate {
 struct StoredUpdate {
     manifest: PluginManifest,
     guest_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skill: Option<String>,
 }
 
 impl PluginRegistry {
@@ -145,7 +194,8 @@ impl PluginRegistry {
         } else {
             None
         };
-        store(directory, update, guest, self.bundled)
+        let skill = download_skill(&update.manifest, &update.tag, update.skill.as_ref())?;
+        store(directory, update, guest, skill, self.bundled)
     }
 }
 
@@ -200,6 +250,7 @@ fn select_update(
                 None
             };
             Ok(PluginUpdate {
+                skill: release.skill(&manifest)?,
                 version: manifest.version.clone(),
                 previous_approval: package.approval_key.clone(),
                 tag: release.tag_name,
@@ -361,7 +412,7 @@ pub(super) fn load(directory: &Path, current: &Package) -> Result<Option<Package
     }
     // A downloaded override always has a content-bound approval. A locally
     // editable version record cannot inherit the bundled package's approval.
-    Package::new(cached.manifest, guest, false)
+    Package::new(cached.manifest, guest, cached.skill, false)
         .map(Some)
         .map_err(anyhow::Error::msg)
 }
@@ -370,8 +421,10 @@ fn store(
     directory: &Path,
     update: &PluginUpdate,
     guest: Option<Vec<u8>>,
+    skill: Option<String>,
     bundled: &'static [super::Builtin],
 ) -> Result<()> {
+    check_skill(&update.manifest, skill.as_deref()).map_err(anyhow::Error::msg)?;
     ensure!(
         update.manifest.runtime.is_some() == guest.is_some(),
         "Missing plugin runtime files"
@@ -384,6 +437,7 @@ fn store(
         super::check_module(&update.manifest, bytes).map_err(anyhow::Error::msg)?;
     }
     let snapshot = StoredUpdate {
+        skill,
         manifest: update.manifest.clone(),
         guest_hex: guest.map(hex::encode),
     };
@@ -475,7 +529,8 @@ mod tests {
     #[test]
     fn selects_the_newest_matching_stable_manifest_by_version() -> Result<()> {
         let (current, _) = sample(false)?;
-        let package = Package::new(current.clone(), None, false).map_err(anyhow::Error::msg)?;
+        let package =
+            Package::new(current.clone(), None, None, false).map_err(anyhow::Error::msg)?;
         let repo = current.repository.as_ref().unwrap();
         let files = [(repo.manifest.as_str(), 10)];
         let mut draft = released("3.0.0", &files);
@@ -543,9 +598,9 @@ mod tests {
             Ok(json.clone())
         })?
         .unwrap();
-        assert!(store(root.path(), &update, Some(vec![0]), &[]).is_err());
+        assert!(store(root.path(), &update, Some(vec![0]), None, &[]).is_err());
         assert!(!update_path(root.path(), &current.id).exists());
-        store(root.path(), &update, Some(guest.clone()), &[])?;
+        store(root.path(), &update, Some(guest.clone()), None, &[])?;
         let updated = PluginRegistry::load(root.path(), &[]);
         assert!(updated.diagnostics().is_empty());
         assert_eq!(updated.plugin(&current.id), Some(&next));
@@ -556,7 +611,7 @@ mod tests {
         assert!(!updated.is_bundled(&current.id));
         assert_eq!(fs::read(&base_guest)?, guest);
         assert_eq!(fs::read(&base_manifest)?, serde_json::to_vec(&current)?);
-        assert!(store(root.path(), &update, Some(guest), &[]).is_err());
+        assert!(store(root.path(), &update, Some(guest), None, &[]).is_err());
 
         let mut moved = current;
         moved.repository.as_mut().unwrap().name = "new-source".into();
@@ -572,10 +627,12 @@ mod tests {
     fn a_cached_override_does_not_inherit_bundled_approval() -> Result<()> {
         let root = tempfile::tempdir()?;
         let (current, _) = sample(false)?;
-        let bundled = Package::new(current.clone(), None, true).map_err(anyhow::Error::msg)?;
+        let bundled =
+            Package::new(current.clone(), None, None, true).map_err(anyhow::Error::msg)?;
         let mut replacement = current.clone();
         replacement.version = "1.3.0".into();
         let snapshot = StoredUpdate {
+            skill: None,
             manifest: replacement,
             guest_hex: None,
         };
@@ -602,6 +659,7 @@ mod tests {
             let mut next = m.clone();
             next.version = v.into();
             let update = PluginUpdate {
+                skill: None,
                 manifest: next,
                 version: v.into(),
                 guest: None,

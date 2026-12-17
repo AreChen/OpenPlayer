@@ -55,6 +55,9 @@ pub(super) struct Controller {
     pending_resume: Option<f64>,
     ui: UiState,
     queue: PlaybackQueue,
+    private_queue: bool,
+    media_generation: u64,
+    finished_episode: bool,
     current: Option<Media>,
     session: PlaybackSession,
     history: Arc<Vec<PlaybackHistoryEntry>>,
@@ -100,6 +103,9 @@ impl Controller {
             pending_resume: None,
             ui: UiState::default(),
             queue: PlaybackQueue::default(),
+            private_queue: false,
+            media_generation: 0,
+            finished_episode: false,
             current: None,
             session: PlaybackSession::default(),
             history: Arc::default(),
@@ -195,12 +201,62 @@ impl Controller {
         }
     }
 
-    fn execute(&mut self, command: PlaybackCommand) -> Result<()> {
+    pub(super) fn take_finished_episode(&mut self) -> bool {
+        std::mem::take(&mut self.finished_episode)
+    }
+
+    pub(super) fn queue_paths(&self) -> Vec<String> {
+        if self.control_blocked() {
+            return vec![];
+        }
+        self.queue
+            .entries()
+            .iter()
+            .filter(|m| !m.network)
+            .filter_map(|m| Path::new(&m.source).canonicalize().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    pub(super) fn control_blocked(&self) -> bool {
+        self.private_session() || self.private_queue
+    }
+
+    pub(super) fn media_generation(&self) -> u64 {
+        self.media_generation
+    }
+
+    pub(super) fn control_profile(&self) -> PathBuf {
+        self.store_path
+            .parent()
+            .expect("playback store directory")
+            .to_owned()
+    }
+
+    pub(super) fn control_setting(&mut self, key: &str, value: Value) -> Result<()> {
+        self.action(key, value)
+    }
+
+    pub(super) fn execute(&mut self, command: PlaybackCommand) -> Result<()> {
         match command {
             PlaybackCommand::Open(paths) => self.open_paths(paths, false)?,
             PlaybackCommand::Append(paths) => self.open_paths(paths, true)?,
             PlaybackCommand::SeekTo(seconds) => self.seek(seconds)?,
             PlaybackCommand::SeekBy(delta) => self.seek(self.ui.position + delta)?,
+            PlaybackCommand::SetPaused(paused) => {
+                anyhow::ensure!(self.ui.loaded, "No loaded media");
+                if self.session.ended() {
+                    if !paused {
+                        self.restart()?;
+                    }
+                } else {
+                    let mpv = self.mpv.as_ref().context("No active playback")?;
+                    if mpv.get_property::<bool>("pause")? != paused {
+                        mpv.set_property("pause", paused)?;
+                        self.reanchor_timeline();
+                    }
+                }
+            }
             PlaybackCommand::TogglePlayback => {
                 if self.ui.loaded
                     && !self.session.ended()
@@ -359,6 +415,10 @@ impl Controller {
             Some(serde_json::to_string(&self.plugin_data).expect("string preferences")),
         );
         self.schedule_settings();
+    }
+
+    pub(super) fn plugin_history(&self) -> Arc<Vec<PlaybackHistoryEntry>> {
+        self.history.clone()
     }
 
     pub(super) fn plugin_directory(&self) -> PathBuf {
@@ -755,6 +815,7 @@ impl Controller {
                     None
                 };
                 if let Some(action) = self.session.observe_end(sample.eof, repeat, next) {
+                    self.finished_episode = !self.control_blocked();
                     self.stop_capture_recording();
                     self.persist_history();
                     match action {
@@ -839,6 +900,7 @@ impl Controller {
     }
 
     fn clear_media(&mut self) {
+        self.media_generation = self.media_generation.wrapping_add(1);
         self.stop_capture_recording();
         self.current = None;
         self.session = PlaybackSession::default();
@@ -870,6 +932,12 @@ impl Controller {
             return Ok(());
         }
         let paths = collect_media_files_from_paths(&input).map_err(anyhow::Error::msg)?;
+        self.open_ordered(paths, append)
+    }
+
+    pub(super) fn open_ordered(&mut self, paths: Vec<String>, append: bool) -> Result<()> {
+        #[cfg(windows)]
+        let paths = paths.into_iter().map(media::mpv_path).collect::<Vec<_>>();
         let Some(first) = paths.first() else {
             return Ok(());
         };
@@ -879,6 +947,7 @@ impl Controller {
             self.ui.playlist = self.queue.entries().len() > 1;
         } else {
             if self.queue.append_local(paths) {
+                self.private_queue |= self.ui.incognito;
                 self.ui.playlist = self.queue.entries().len() > 1;
                 self.refresh_queue_items();
             }
@@ -898,6 +967,7 @@ impl Controller {
         };
         // Keep the old queue and selection intact if the load is rejected.
         self.load(first.clone(), resume)?;
+        self.private_queue = self.ui.incognito;
         self.queue = PlaybackQueue::new(entries);
         self.queue.select(0);
         self.refresh_queue_items();

@@ -20,6 +20,7 @@ use std::{
 };
 pub(super) mod controls;
 mod feed;
+pub(super) mod library;
 mod panel;
 #[cfg(all(test, windows))]
 mod probe;
@@ -56,6 +57,9 @@ pub(in crate::player::player_view) struct Session {
     width: f32,
     resizing: bool,
     sessions_allowed: bool,
+    library: Option<library::Library>,
+    covers: BTreeMap<String, Arc<gpui::RenderImage>>,
+    cover_batch: Arc<()>,
 }
 
 impl Session {
@@ -129,6 +133,27 @@ impl PlayerView {
         let sessions_allowed = manifest
             .permissions
             .contains(&openplayer_plugin_sdk::Permission::VideoSessions);
+        let library = if library::applies(manifest) {
+            let mut data =
+                match library::Library::load(&self.controller.plugin_directory(), &plugin) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        self.plugins.message = Some(error.to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
+            if let ViewEvent::BrowserOpen { path, folder: true } = &first_event {
+                data.selected = std::path::Path::new(path)
+                    .canonicalize()
+                    .ok()
+                    .filter(|p| p.is_dir())
+                    .map(|resolved| (path.clone(), resolved));
+            }
+            Some(data)
+        } else {
+            None
+        };
         let width = self
             .controller
             .plugin_preference(&format!("sidebar:{plugin}"))
@@ -161,6 +186,9 @@ impl PlayerView {
             width,
             resizing: false,
             sessions_allowed,
+            library,
+            covers: Default::default(),
+            cover_batch: Arc::new(()),
         });
         self.open_guest_window(cx);
         self.guest_event(first_event, cx);
@@ -271,7 +299,10 @@ impl PlayerView {
             }),
             fields: fields.clone(),
             state: view.state.clone(),
-            preference: self.controller.plugin_preference(&view.approval),
+            preference: match &view.library {
+                Some(library) => library.data.clone(),
+                None => self.controller.plugin_preference(&view.approval),
+            },
         };
         let identity = view.identity.clone();
         let plugin = view.plugin.clone();
@@ -315,6 +346,19 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let view = self.plugins.view.as_mut().context("View closed")?;
+        if view.library.is_some() {
+            ensure!(
+                !self.plugins.busy
+                    && self
+                        .plugins
+                        .registry
+                        .as_ref()
+                        .and_then(|r| r.approval_key(&view.plugin))
+                        == Some(view.approval.as_str())
+                    && self.controller.plugin_enabled(&view.approval, false),
+                "Library permission changed"
+            );
+        }
         let mut inputs = BTreeMap::new();
         for item in &response.components {
             if let Component::Input { id, value, .. } = item {
@@ -342,14 +386,80 @@ impl PlayerView {
         if let Some(data) = response.save
             && !self.controller.private_session()
         {
-            self.controller.save_plugin_preference(&view.approval, data);
+            if let Some(library) = &mut view.library {
+                library.save(&self.controller.plugin_directory(), &view.plugin, data)?;
+            } else {
+                self.controller.save_plugin_preference(&view.approval, data);
+            }
+        }
+        if view.library.is_some()
+            && !self.controller.private_session()
+            && self
+                .plugins
+                .registry
+                .as_ref()
+                .and_then(|r| r.plugin(&view.plugin))
+                .is_some_and(|m| {
+                    m.permissions
+                        .contains(&openplayer_plugin_sdk::Permission::FrameRead)
+                })
+        {
+            view.request_posters(self.private_covers.clone(), cx);
         }
         let Some(command) = response.command else {
             return Ok(());
         };
         let work = Arc::new(Work::default());
         let exported = matches!(command, ViewCommand::Export { .. });
+        let mut listing_folder = None;
         let task = match command {
+            ViewCommand::ListMedia {
+                folder,
+                offset,
+                limit,
+            } => {
+                ensure!(
+                    !self.controller.private_session(),
+                    "Private library scan disabled"
+                );
+                let selected = view
+                    .library
+                    .as_ref()
+                    .and_then(|l| l.selected.as_ref())
+                    .context("Select a library folder")?;
+                ensure!(folder == selected.0, "Select this folder before scanning");
+                let path = selected.1.clone();
+                let history = if self
+                    .plugins
+                    .registry
+                    .as_ref()
+                    .and_then(|r| r.plugin(&view.plugin))
+                    .is_some_and(|m| {
+                        m.permissions
+                            .contains(&openplayer_plugin_sdk::Permission::PlaybackRead)
+                    }) {
+                    self.controller.plugin_history()
+                } else {
+                    Arc::default()
+                };
+                listing_folder = Some(path.clone());
+                let work = work.clone();
+                cx.background_executor().spawn(async move {
+                    let list = library::scan(&path, offset, limit, &history, &work.cancelled)?;
+                    Ok(serde_json::to_string(&list)?)
+                })
+            }
+            ViewCommand::PlayMedia { id } => {
+                let path = view
+                    .library
+                    .as_ref()
+                    .context("Library not available")?
+                    .resolve(&id)?;
+                self.controller
+                    .open_ordered(vec![path.to_string_lossy().into_owned()], false)?;
+                self.after_command(cx);
+                return Ok(());
+            }
             ViewCommand::Sessions { command } => return self.session_command(command, cx),
             ViewCommand::Seek { milliseconds } => {
                 ensure!(
@@ -453,6 +563,21 @@ impl PlayerView {
                     return;
                 }
                 view.job = None;
+                let result = result.and_then(|text| {
+                    if let Some(folder) = listing_folder {
+                        ensure!(
+                            !this.controller.private_session()
+                                && !work.cancelled.load(Ordering::Relaxed),
+                            "Cancelled"
+                        );
+                        let list = serde_json::from_str(&text)?;
+                        view.library
+                            .as_mut()
+                            .context("Library closed")?
+                            .remember(&folder, &list)?;
+                    }
+                    Ok(text)
+                });
                 let event = if work.cancelled.load(Ordering::Relaxed) {
                     ViewEvent::Cancelled
                 } else {

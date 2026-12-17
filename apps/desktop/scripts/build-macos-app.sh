@@ -2,13 +2,14 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$root"
-cargo build --release --locked --bin openplayer-desktop
+cargo build --release --locked --bin openplayer-desktop --bin openplayer-mcp
 metadata=$(cargo metadata --no-deps --format-version=1)
 target=$(jq -r '.target_directory' <<< "$metadata")
 version=$(jq -r '.packages[] | select(.name=="openplayer-desktop") | .version' <<< "$metadata")
 app="${1:-$target/release/bundle/macos/OpenPlayer.app}"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
+install -m755 "$target/release/openplayer-mcp" "$contents/MacOS/openplayer-mcp"
 install -m755 "$target/release/openplayer-desktop" "$contents/MacOS/openplayer-desktop"
 install -m644 apps/desktop/native/icons/icon.icns "$contents/Resources/OpenPlayer.icns"
 cat > "$contents/Info.plist" <<PLIST

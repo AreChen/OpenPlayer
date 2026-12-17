@@ -1,0 +1,406 @@
+"""Windows desktop and MCP smoke test, using only generated media and temporary profiles.
+
+Build openplayer-desktop and openplayer-mcp with --release first. Requires Python
+3.10+, FFmpeg and ffprobe on PATH, an interactive desktop and pinned libmpv.
+"""
+
+import argparse
+import base64
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+from queue import Empty, Queue
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def fixture(folder):
+    folder.mkdir()
+    (folder / "sample.en.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,250\nHello OpenPlayer\n\n"
+        "2\n00:00:03,000 --> 00:00:04,500\nSecond subtitle\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+         "testsrc2=size=320x180:rate=10:duration=30", "-i", "sample.en.srt",
+         "-map", "0:v", "-map", "1:s", "-c:v", "mpeg4", "-c:s", "srt", "sample.mkv"],
+        cwd=folder, check=True, timeout=45,
+    )
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", "sample.mkv",
+         "-map", "0", "-c:v", "copy", "-c:s", "mov_text", "second.mp4"],
+        cwd=folder, check=True, timeout=45,
+    )
+
+
+def windows(pid):
+    """Only enumerate top-level windows belonging to our Popen child."""
+    handles = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @callback
+    def visit(hwnd, unused):
+        owner = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(owner))
+        if owner.value == pid and ctypes.windll.user32.IsWindowVisible(wintypes.HWND(hwnd)):
+            handles.append(hwnd)
+        return True
+
+    ctypes.windll.user32.EnumWindows(visit, 0)
+    return handles
+
+
+def wait_for(description, probe, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = probe()
+        if result:
+            return result
+        time.sleep(0.12)
+    raise TimeoutError(description)
+
+
+@contextmanager
+def desktop(binary, env):
+    child = subprocess.Popen([binary], env=env, stdin=subprocess.DEVNULL)
+
+    def ready():
+        check(child.poll() is None, f"Desktop exited with code {child.returncode}")
+        return windows(child.pid)
+
+    try:
+        wait_for("Desktop window did not appear", ready)
+        yield child
+        ready()
+    finally:
+        if child.poll() is None:
+            for hwnd in windows(child.pid):
+                ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)  # WM_CLOSE
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                child.terminate()
+                child.wait(timeout=5)
+
+
+class Client:
+    def __init__(self, child):
+        self.child = child
+        self.seq = 0
+        self.lines = Queue()
+        Thread(target=self._drain, daemon=True).start()
+        info = self.rpc("initialize", {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "openplayer-smoke", "version": "1"},
+        })
+        check(info["serverInfo"]["name"] == "openplayer", "Wrong MCP endpoint")
+        self.send({"method": "notifications/initialized"})
+
+    def _drain(self):
+        for line in self.child.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def send(self, data):
+        message = json.dumps({"jsonrpc": "2.0", **data}) + "\n"
+        self.child.stdin.write(message.encode("utf-8"))
+        self.child.stdin.flush()
+
+    def rpc(self, method, params=None):
+        self.seq += 1
+        self.send({"id": self.seq, "method": method, "params": params or {}})
+        try:
+            line = self.lines.get(timeout=30)
+        except Empty as exc:
+            raise TimeoutError(f"MCP timeout on {method}") from exc
+        check(line, "MCP exited unexpectedly")
+        msg = json.loads(line)
+        check(msg.get("id") == self.seq and "result" in msg, f"Invalid reply to {method}")
+        return msg["result"]
+
+    def tools(self):
+        return {tool["name"] for tool in self.rpc("tools/list")["tools"]}
+
+    def call(self, tool, denied=False, **arguments):
+        result = self.rpc("tools/call", {"name": tool, "arguments": arguments})
+        check(result["isError"] == denied, f"Unexpected result for {tool}: {str(result['content'][0])[:240]}")
+        if denied:
+            return result["content"][0]["text"]
+        data = result["structuredContent"]
+        if tool == "frame_read":
+            images = [x for x in result["content"] if x["type"] == "image"]
+            check(len(images) == len(data["frames"]) == 1, "Duplicate frame was not eliminated")
+            jpeg = base64.b64decode(images[0]["data"], validate=True)
+            check(images[0]["mimeType"] == "image/jpeg" and jpeg.startswith(b"\xff\xd8")
+                  and jpeg.endswith(b"\xff\xd9") and len(jpeg) == data["bytes"], "Invalid JPEG payload")
+        return data
+
+    def state(self, condition, description):
+        state = None
+
+        def probe():
+            nonlocal state
+            state = self.call("player_state")
+            return state if condition(state) else None
+
+        try:
+            return wait_for(description, probe)
+        except TimeoutError as error:
+            raise TimeoutError(f"{description}. Last state {state}") from error
+
+
+@contextmanager
+def client(binary, env, profile):
+    child = subprocess.Popen([binary, "--profile", profile], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        yield Client(child)
+    finally:
+        child.stdin.close()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            child.wait(timeout=5)
+        child.stdout.close()
+
+
+def exercise(mcp, root, outside, captures):
+    expected = {"media_scan", "media_probe", "queue_open", "player_state", "playback",
+                "subtitle_tracks", "subtitle_read", "frame_read", "setting_set", "track_select"}
+    tools = wait_for("Enabled MCP service unavailable", mcp.tools)
+    check(expected <= tools and "history_list" not in tools, "Tools do not match grants")
+    check(mcp.call("media_roots")["folders"] == [root], "Wrong media root")
+    mcp.call("history_list", denied=True)
+    mcp.call("media_probe", denied=True, path=outside)
+    mcp.call("media_scan", denied=True, path=root + "\\..")
+    mcp.call("queue_open", denied=True, paths=[outside])
+    listing = mcp.call("media_scan", path=root)
+    files = {Path(item["path"]).suffix: item["path"] for item in listing["items"]}
+    check(listing["total"] == 2 and set(files) == {".mkv", ".mp4"}, "Unexpected media listing")
+    mkv, mp4 = files[".mkv"], files[".mp4"]
+    media = mcp.call("media_probe", path=mkv)["media"]
+    check(media["video"]["width"] == 320 and media["video"]["height"] == 180, "Probe size mismatch")
+    print("PASS authorized scan, media probe, denied paths and history", flush=True)
+
+    for path in (mkv, mp4):
+        tracks = mcp.call("subtitle_tracks", path=path)["tracks"]
+        check(len(tracks) == (2 if path == mkv else 1), "Missing text tracks")
+        for track in tracks:
+            first = mcp.call("subtitle_read", path=path, track=track["id"], query={"limit": 1})
+            check(first["complete"] and first["nextOffset"] == 1 and first["total"] == 2
+                  and first["cues"] == [{"startMs": 500, "endMs": 1250, "text": "Hello OpenPlayer"}],
+                  "Incorrect subtitle timing or pagination")
+            second = mcp.call("subtitle_read", path=path, track=track["id"],
+                              query={"offset": first["nextOffset"]})
+            check(second["cues"][0]["startMs"] == 3000 and second["nextOffset"] is None,
+                  "Unexpected second page")
+    mcp.call("subtitle_read", path=mkv, track="sidecar:../other.srt", denied=True)
+    print("PASS SRT, MKV, MP4 subtitle timing and pages", flush=True)
+
+    mcp.call("queue_open", paths=[mkv, mp4])
+    loaded = mcp.state(lambda s: s["loaded"] and s["playing"] and s["duration"] > 20,
+                       "Playback did not start")
+    generation = loaded["mediaGeneration"]
+    check(mcp.call("queue_list")["total"] == 2, "Queue replacement failed")
+    for _ in range(2):
+        mcp.call("playback", action="pause", mediaGeneration=generation)
+        mcp.state(lambda s: not s["playing"], "Pause did not stick")
+    subtitles = [t for t in loaded["tracks"] if t["kind"] == "subtitle"]
+    check(subtitles, "Player found no text track")
+    mcp.call("track_select", kind="subtitle", mediaGeneration=generation)
+    mcp.state(lambda s: not any(t["selected"] for t in s["tracks"] if t["kind"] == "subtitle"),
+              "Could not turn off subtitles")
+    selected = subtitles[0]["id"]
+    mcp.call("track_select", kind="subtitle", mediaGeneration=generation, id=selected)
+    mcp.state(lambda s: any(t["selected"] and t["id"] == selected
+                            for t in s["tracks"] if t["kind"] == "subtitle"),
+              "Could not select a subtitle track")
+    mcp.call("playback", action="seek", seconds=6, mediaGeneration=generation)
+    before = mcp.state(lambda s: not s["playing"] and abs(s["position"] - 6) < 0.25,
+                       "Paused seek failed")
+    mcp.call("setting_set", key="speed", value=1.25)
+    mcp.state(lambda s: s["speed"] == 1.25, "Speed setting failed")
+    frames = mcp.call("frame_read", path=mp4, timesMs=[1211, 1211], width=160, height=90,
+                      crop={"x": 8, "y": 8, "width": 120, "height": 64})
+    frame = frames["frames"][0]
+    check(frame["width"] == 120 and frame["height"] == 64 and len(frames["duplicates"]) == 1
+          and frame["actualMs"] % 100 == 0 and abs(frame["actualMs"] - 1211) <= 100,
+          "Wrong frame size, timestamp or deduplication")
+    mcp.call("frame_read", path=mp4, timesMs=[1000], maxBytes=1, denied=True)
+    after = mcp.call("player_state")
+    check(not after["playing"] and after["mediaGeneration"] == generation
+          and abs(after["position"] - before["position"]) < 0.1, "Frame read moved playback")
+    if captures:
+        exercise_media_plugins(mcp, generation, mp4, subtitles, captures)
+    mcp.call("playback", action="next", mediaGeneration=generation)
+    mcp.state(lambda s: s["loaded"] and s["mediaGeneration"] != generation, "Queue did not advance")
+    mcp.call("playback", action="pause", mediaGeneration=generation, denied=True)
+    print("PASS repeated pause, subtitle selection, seek, speed, independent JPEG frames, stale request rejection",
+          flush=True)
+
+
+def inspect_output(directory, pattern, duration=None):
+    def probe():
+        files = list(directory.glob(pattern))
+        if len(files) != 1 or files[0].stat().st_size == 0:
+            return None
+        info = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height:format=duration", "-of", "json", files[0]],
+            capture_output=True, timeout=5,
+        )
+        if info.returncode:
+            return None
+        data = json.loads(info.stdout)
+        if not data.get("streams"):
+            return None
+        video = data["streams"][0]
+        check(video["width"] == 320 and video["height"] == 180, "Wrong capture dimensions")
+        if duration:
+            seconds = float(data.get("format", {}).get("duration", 0))
+            if not duration[0] <= seconds <= duration[1]:
+                return None
+        return files[0]
+
+    return wait_for(f"Missing or invalid capture {pattern}", probe, timeout=10)
+
+
+def exercise_media_plugins(mcp, generation, other_video, subtitles, captures):
+    wait_for("Capture plugin unavailable", lambda: "plugin_capture_tools_screenshot" in mcp.tools())
+    check(captures.is_dir() and not any(captures.iterdir()), "Expected empty isolated captures folder")
+    sidecar = next(t for t in subtitles if t["language"] == "en")
+    mcp.call("track_select", kind="subtitle", id=sidecar["id"], mediaGeneration=generation)
+    mcp.state(lambda s: any(t["kind"] == "subtitle" and t["selected"] and t["id"] == sidecar["id"]
+                            for t in s["tracks"]), "Sidecar not selected")
+    check(mcp.call("plugin_subtitle_typography_scale", scale=1.25)["ok"], "Subtitle scale failed")
+    segments = mcp.call("plugin_ai_subtitles_segments")["segments"]
+    check(len(segments) == 2 and segments[0]["text"] == "Hello OpenPlayer"
+          and segments[1]["startMs"] == 3000, "Incorrect transcript")
+    print("PASS subtitle typography and timestamped transcript", flush=True)
+
+    mcp.call("playback", action="seek", seconds=0.8, mediaGeneration=generation)
+    mcp.state(lambda s: not s["playing"] and 0.5 <= s["position"] <= 1.2,
+              "Failed to seek to the subtitle")
+    check(mcp.call("plugin_capture_tools_screenshot")["ok"], "Screenshot failed")
+    inspect_output(captures, "OpenPlayer-*")
+    mcp.call("plugin_segment_export_export", startMs=4000, endMs=3000, denied=True)
+    check(mcp.call("plugin_segment_export_export", startMs=1000, endMs=3000)["ok"],
+          "Clip export failed")
+    inspect_output(captures, "OpenPlayer-clip-*.mp4", (1.65, 2.35))
+    print("PASS screenshot and two-second export in isolated capture folder", flush=True)
+
+    mcp.call("playback", action="play", mediaGeneration=generation)
+    start = mcp.state(lambda s: s["playing"], "Playback unavailable for recording")["position"]
+    check(mcp.call("plugin_capture_tools_start")["ok"], "Recording failed to start")
+    mcp.call("frame_read", path=other_video, timesMs=[4000], width=160, height=90)
+    mcp.state(lambda s: s["playing"] and s["position"] >= start + 3, "Playback stalled during recording")
+    sealed = mcp.call("plugin_capture_tools_stop")
+    check(sealed["status"] in {"accepted", "succeeded"}, "Recording stop failed")
+    inspect_output(captures, "OpenPlayer-recording-*", (0.2, 15))
+    mcp.call("playback", action="pause", mediaGeneration=generation)
+    mcp.state(lambda s: not s["playing"], "Pause after recording failed")
+    print("PASS local recording with concurrent independent frame read", flush=True)
+
+    for name in ("dlssnr", "xefg"):
+        status = mcp.call(f"plugin_{name}_status")
+        check(not status["available"] and not status["enabled"],
+              f"Unexpected {name} availability without runtime")
+        reason = mcp.call(f"plugin_{name}_set", enabled=True, denied=True)
+        check("runtime" in reason.lower(), f"{name} failure lacks runtime reason: {reason}")
+    print("PASS DLSS NR and XeFG unavailable without local runtimes", flush=True)
+
+
+def exercise_plugins(mcp, root):
+    library = "dev.openplayer.media.library"
+    wait_for("Media Library did not register", lambda: "plugin_media_library_scan" in mcp.tools())
+    installed = mcp.call("plugin_list")["plugins"]
+    check(any(p["id"] == library for p in installed), "Missing library")
+    mcp.call("plugin_media_library_scan", denied=True, folder=root + "\\..", offset=0, limit=1)
+    result = mcp.call("plugin_media_library_scan", folder=root, offset=0, limit=1)
+    check(result["scanned"] == 1 and result["total"] == 2 and result["nextOffset"] == 1,
+          "Unexpected preview page")
+    second = mcp.call("plugin_media_library_scan", folder=root, offset=result["nextOffset"], limit=64)
+    check(second["nextOffset"] == second["total"] == 2, "Unexpected scan continuation")
+    listing = mcp.call("capability_call", capability="library.search", provider=library,
+                       input={"query": "", "offset": 0})
+    item = listing["items"][0]
+    ids = {entry["id"] for entry in mcp.call("media_scan", path=root)["items"]}
+    check(listing["total"] == 2 and item["id"] in ids, "Library and host media handles differ")
+    mcp.call("plugin_media_library_annotate", id=item["id"], title="Sample",
+             summary="Generated local fixture")
+    saved = mcp.call("plugin_media_library_search", query="", offset=0)
+    check(saved["items"][0]["summarized"] and not saved["items"][0]["manual"],
+          "Guest did not persist the annotation")
+    mcp.call("plugin_media_library_play", denied=True, id="unknown")
+    previous = mcp.call("player_state")["mediaGeneration"]
+    mcp.call("plugin_media_library_play", id=item["id"])
+    mcp.state(lambda s: s["loaded"] and s["mediaGeneration"] != previous,
+              "Library play did not load new media")
+    print("PASS plugin registry, Wasm scan, capability call, isolated storage and play", flush=True)
+
+
+def run(binaries, base, plugins):
+    from nt import _getfinalpathname
+
+    app, server = (binaries / f"openplayer-{name}.exe" for name in ("desktop", "mcp"))
+    check(app.is_file() and server.is_file(), "Build openplayer-desktop and openplayer-mcp first")
+    profile = base / "dev.openplayer.gpui-smoke-control" / "storage"
+    profile.mkdir(parents=True)
+    env = dict(os.environ, APPDATA=str(base), LOCALAPPDATA=str(base), USERPROFILE=str(base),
+               HOME=str(base), OPENPLAYER_WINDOWS_SMOKE_PROFILE="control")
+    env["PATH"] = str(ROOT / "vendor/native/mpv/windows-x64") + os.pathsep + env["PATH"]
+    with desktop(app, env), client(server, env, profile) as mcp:
+        check(not mcp.tools(), "Tools available without opt-in")
+        mcp.call("player_state", denied=True)
+        check(not (profile / "ai-session.json").exists(), "Disabled host started the IPC service")
+    print("PASS disabled by default", flush=True)
+
+    media = base / "media"
+    fixture(media)
+    outside = base / "other.mp4"
+    outside.write_bytes((media / "second.mp4").read_bytes())
+    # Match std::fs::canonicalize on Windows, including its extended path prefix.
+    root = _getfinalpathname(str(media))
+    policy = {"enabled": True, "scopes": ["frames", "subtitles", "settings"], "roots": [root]}
+    if plugins:
+        profile = base / "dev.openplayer.gpui-smoke-plugins" / "storage"
+        env["OPENPLAYER_WINDOWS_SMOKE_PROFILE"] = "plugins"
+        helper = ROOT / "target/release/examples/prepare_plugin_fixture.exe"
+        if not helper.exists():
+            helper = ROOT / "target/prepare_plugin_fixture.exe"
+        bundle = ROOT.parent / "openplayer-plugins/native/target/openplayer-3.0.0"
+        profile.parent.mkdir()
+        prepared = subprocess.run([helper, bundle, profile], env=env, check=True,
+                                  stdout=subprocess.PIPE, timeout=90)
+        policy["plugins"] = json.loads(prepared.stdout)
+        policy["scopes"].extend(["record", "export"])
+        check((profile / "captures").is_dir(), "Update the smoke fixture to isolate capture output")
+    (profile / "control.json").write_text(json.dumps(policy), encoding="utf-8")
+    with desktop(app, env), client(server, env, profile) as mcp:
+        exercise(mcp, root, _getfinalpathname(str(outside)), profile / "captures" if plugins else None)
+        if plugins:
+            exercise_plugins(mcp, root)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--plugins", action="store_true",
+                        help="Use the local SDK 3 bundle and prepare_plugin_fixture.exe")
+    options = parser.parse_args()
+    check(os.name == "nt", "This smoke test requires Windows")
+    with TemporaryDirectory(prefix="openplayer-control-", dir=ROOT / "target") as directory:
+        run(options.bin_dir.resolve(), Path(directory).resolve(), options.plugins)

@@ -3,13 +3,49 @@ use super::*;
 use flate2 as _;
 use std::io::Read;
 
-/// Validated API 2 package, held in memory between preview and approval.
-/// Archive paths are never passed to the filesystem.
+/// Validated package, held in memory between preview and approval.
 pub struct LocalPackage {
-    manifest: PluginManifest,
-    module: Option<Vec<u8>>,
+    pub(crate) manifest: PluginManifest,
+    pub(crate) module: Option<Vec<u8>>,
+    pub(crate) skill: Option<String>,
 }
 impl LocalPackage {
+    /// Read the single declared guide for a trusted local build.
+    pub fn read_guide(root: &Path, manifest: &PluginManifest) -> Result<Option<String>> {
+        manifest.validate().map_err(anyhow::Error::msg)?;
+        crate::tools::read_skill(root, manifest).map_err(anyhow::Error::msg)
+    }
+
+    /// Build a portable .opplugin from an already built manifest and its siblings.
+    pub fn pack(path: &Path, destination: &Path) -> Result<()> {
+        let files = crate::read_package(path, true).map_err(anyhow::Error::msg)?;
+        let mut staged = tempfile::NamedTempFile::new_in(
+            destination.parent().context("missing package directory")?,
+        )?;
+        let mut zip = zip::ZipWriter::new(staged.as_file_mut());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("plugin.opplugin.json", opts)?;
+        zip.write_all(
+            files
+                .manifest
+                .to_json()
+                .map_err(anyhow::Error::msg)?
+                .as_bytes(),
+        )?;
+        if let (Some(runtime), Some(module)) = (files.manifest.runtime, files.module) {
+            zip.start_file(format!("plugin.{}", runtime.extension()), opts)?;
+            zip.write_all(&module)?;
+        }
+        if let (Some(path), Some(text)) = (skill_path(&files.manifest), files.skill) {
+            zip.start_file(path, opts)?;
+            zip.write_all(text.as_bytes())?;
+        }
+        zip.finish()?.sync_all()?;
+        Self::read(staged.path())?;
+        staged.persist_noclobber(destination)?;
+        Ok(())
+    }
+
     pub fn manifest(&self) -> &PluginManifest {
         &self.manifest
     }
@@ -21,13 +57,13 @@ impl LocalPackage {
         );
         let mut zip = zip::ZipArchive::new(file)?;
         ensure!(
-            matches!(zip.len(), 1 | 2),
-            "Expected one manifest and at most one module"
+            (1..=3).contains(&zip.len()),
+            "Expected a manifest and optional module and guide"
         );
         let mut read = |name: &str, limit: usize| -> Result<Vec<u8>> {
             let item = zip.by_name(name)?;
             ensure!(
-                item.is_file() && item.size() <= limit as u64,
+                item.is_file() && !item.is_symlink() && item.size() <= limit as u64,
                 "Invalid entry size"
             );
             let mut buf = Vec::new();
@@ -52,13 +88,18 @@ impl LocalPackage {
         } else {
             None
         };
+        let skill = skill_path(&m)
+            .map(|path| -> Result<_> { Ok(String::from_utf8(read(path, MAX_SKILL)?)?) })
+            .transpose()?;
+        check_skill(&m, skill.as_deref()).map_err(anyhow::Error::msg)?;
         ensure!(
-            zip.len() == 1 + usize::from(module.is_some()),
+            zip.len() == 1 + usize::from(module.is_some()) + usize::from(skill.is_some()),
             "Unexpected package content"
         );
         Ok(Self {
             manifest: m,
             module,
+            skill,
         })
     }
 }
@@ -70,6 +111,7 @@ pub struct Listing {
     pub manifest: PluginManifest,
     tag: String,
     module: Option<ReleaseAsset>,
+    skill: Option<ReleaseAsset>,
     embedded: Option<&'static [u8]>,
 }
 
@@ -88,7 +130,7 @@ pub fn source_name(value: &str) -> Result<String> {
     );
     Ok(format!("{owner}/{name}"))
 }
-fn verified(asset: &ReleaseAsset) -> bool {
+pub(super) fn verified(asset: &ReleaseAsset) -> bool {
     asset.file.digest.is_some() || asset.checksum.is_some()
 }
 impl Listing {
@@ -102,6 +144,7 @@ impl Listing {
             manifest,
             tag: String::new(),
             module: None,
+            skill: None,
             embedded: Some(wasm),
         })
     }
@@ -137,7 +180,7 @@ mod index;
 pub fn discover(source: &str) -> Result<Vec<Listing>> {
     let source = source_name(source)?;
     let client = github_release_client()?;
-    if let Ok(items) = index::fetch(&client, &source) {
+    if let Some(items) = index::fetch(&client, &source)? {
         return Ok(items);
     }
     let mut entries = Vec::new();
@@ -225,6 +268,7 @@ pub fn discover(source: &str) -> Result<Vec<Listing>> {
                     None
                 };
                 Ok(Some(Listing {
+                    skill: release.skill(&manifest)?,
                     manifest,
                     tag: release.tag_name.clone(),
                     module,
@@ -263,6 +307,7 @@ impl PluginRegistry {
             tag: listing.tag.clone(),
             manifest: manifest.clone(),
             guest: listing.module.clone(),
+            skill: listing.skill.clone(),
         })
     }
 }
@@ -293,10 +338,15 @@ impl PluginRegistry {
     pub fn install(&self, directory: &Path, item: &Listing) -> Result<()> {
         let m = &item.manifest;
         m.validate().map_err(anyhow::Error::msg)?;
-        self.install_files(directory, m, item.download()?)
+        let skill = download_skill(m, &item.tag, item.skill.as_ref())?;
+        self.install_files(directory, m, item.download()?, skill)
     }
     pub fn install_local(&self, directory: &Path, package: LocalPackage) -> Result<()> {
-        let LocalPackage { manifest, module } = package;
+        let LocalPackage {
+            manifest,
+            module,
+            skill,
+        } = package;
         if let Some(old) = self.packages.get(&manifest.id) {
             verify_manifest(&old.manifest, &manifest)?;
             let update = PluginUpdate {
@@ -305,21 +355,24 @@ impl PluginRegistry {
                 tag: format!("v{}", manifest.version),
                 manifest,
                 guest: None,
+                skill: None,
             };
-            return store(directory, &update, module, self.bundled);
+            return store(directory, &update, module, skill, self.bundled);
         }
-        self.install_files(directory, &manifest, module)
+        self.install_files(directory, &manifest, module, skill)
     }
     fn install_files(
         &self,
         directory: &Path,
         m: &PluginManifest,
         module: Option<Vec<u8>>,
+        skill: Option<String>,
     ) -> Result<()> {
         if let Some(bytes) = &module {
             crate::check_module(m, bytes).map_err(anyhow::Error::msg)?;
         }
-        Package::new(m.clone(), module.clone(), false).map_err(anyhow::Error::msg)?;
+        Package::new(m.clone(), module.clone(), skill.clone(), false)
+            .map_err(anyhow::Error::msg)?;
         let _lock = lock_directory(directory)?;
         let current = PluginRegistry::load(directory, self.bundled);
         ensure!(current.plugin(&m.id).is_none(), "Plugin already installed");
@@ -330,6 +383,11 @@ impl PluginRegistry {
         let folder = directory.join(format!("package-{}", m.id));
         fs::create_dir(&folder).context("Plugin directory already exists")?;
         let result = (|| -> Result<()> {
+            if let (Some(relative), Some(text)) = (skill_path(m), skill) {
+                let path = folder.join(relative);
+                fs::create_dir_all(path.parent().unwrap())?;
+                atomic_replace(&path, text.as_bytes())?;
+            }
             if let (Some(runtime), Some(bytes)) = (m.runtime, module) {
                 atomic_replace(
                     &folder.join(format!("plugin.{}", runtime.extension())),
@@ -345,6 +403,13 @@ impl PluginRegistry {
         if result.is_err() {
             if let Some(runtime) = m.runtime {
                 let _ = fs::remove_file(folder.join(format!("plugin.{}", runtime.extension())));
+            }
+            if let Some(relative) = skill_path(m) {
+                let path = folder.join(relative);
+                let _ = fs::remove_file(&path);
+                for dir in path.ancestors().skip(1).take_while(|dir| *dir != folder) {
+                    let _ = fs::remove_dir(dir);
+                }
             }
             let _ = fs::remove_dir(folder);
         }
@@ -362,6 +427,8 @@ impl PluginRegistry {
         if previous.is_file() {
             let data = read_file(&previous, STORED_UPDATE_LIMIT)?;
             let stored: StoredUpdate = serde_json::from_slice(&data)?;
+            stored.manifest.validate().map_err(anyhow::Error::msg)?;
+            check_skill(&stored.manifest, stored.skill.as_deref()).map_err(anyhow::Error::msg)?;
             ensure!(
                 stored.manifest.id == id
                     && verify_manifest(&stored.manifest, fresh.plugin(id).unwrap()).is_ok(),
@@ -454,6 +521,7 @@ mod tests {
         let registry = PluginRegistry::load(root.path(), &[]);
         let manifest = PluginManifest::from_json(bytes).map_err(anyhow::Error::msg)?;
         let mut item = Listing {
+            skill: None,
             tag: format!("v{}", manifest.version),
             manifest,
             module: None,
@@ -509,6 +577,7 @@ mod tests {
         let registry = PluginRegistry::load(root.path(), &[]);
         let old = registry.plugin(id).context("previous service")?;
         let item = index::fetch(&github_release_client()?, "AreChen/openplayer-plugins")?
+            .context("missing catalog")?
             .into_iter()
             .find(|e| e.manifest.id == id)
             .context("market listing")?;
@@ -536,7 +605,8 @@ mod tests {
     #[test]
     #[ignore = "live official GitHub catalog"]
     fn github_catalog() -> Result<()> {
-        let items = index::fetch(&github_release_client()?, "AreChen/openplayer-plugins")?;
+        let items = index::fetch(&github_release_client()?, "AreChen/openplayer-plugins")?
+            .context("missing catalog")?;
         let root = tempfile::tempdir()?;
         let mut ids = vec![
             "dev.openplayer.capture.tools",

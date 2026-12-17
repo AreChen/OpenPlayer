@@ -1,6 +1,6 @@
 //! Build trusted local projects. Checking a third-party package never runs Cargo.
 use anyhow::{Context, Result, bail, ensure};
-use openplayer_plugin_runtime::PluginRegistry;
+use openplayer_plugin_runtime::{PluginRegistry, catalog::LocalPackage};
 use openplayer_plugin_sdk::{PlaybackContext, PluginManifest};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,7 +10,7 @@ use std::{
     process::Command,
 };
 
-const HELP: &str = "openplayer-plugin new <id> <empty-directory>
+const HELP: &str = "openplayer-plugin new <id> <empty-directory> [--ai]
 openplayer-plugin new-service <id> <empty-directory>
 openplayer-plugin build <project>
 openplayer-plugin check <file.opplugin.json|file.opplugin>
@@ -26,6 +26,11 @@ fn main() -> Result<()> {
             service_project(id.to_str().context("invalid ID")?, Path::new(path))?
         }
         ("new", [_, id, path]) => scaffold(id.to_str().context("invalid ID")?, Path::new(path))?,
+        ("new", [_, id, path, flag]) if flag == "--ai" => {
+            let path = Path::new(path);
+            scaffold(id.to_str().context("invalid ID")?, path)?;
+            add_guide(path)?;
+        }
         ("check", [_, path]) => {
             let m = PluginRegistry::check_file(Path::new(path)).map_err(anyhow::Error::msg)?;
             println!("{} {} • {} actions", m.id, m.version, m.actions.len());
@@ -45,7 +50,8 @@ fn main() -> Result<()> {
 
 fn service_project(id: &str, path: &Path) -> Result<()> {
     let manifest = json!({
-        "apiVersion":2,"id":id,"version":"0.1.0","name":{"en":"Playback clock","zhCn":"播放时钟"},
+        "apiVersion":3,"minimumHostVersion":"3.0.0","ai":{"supported":false},
+        "id":id,"version":"0.1.0","name":{"en":"Playback clock","zhCn":"播放时钟"},
         "runtime":"service","permissions":["service","playbackRead"],
         "actions":[{"id":"clock","label":{"en":"Read clock","zhCn":"查看时间"},"command":{"type":"openService","minimumHostVersion":"2.3.0"}}]
     });
@@ -91,7 +97,8 @@ fn main() -> std::io::Result<()> {
 
 fn scaffold(id: &str, path: &Path) -> Result<()> {
     let manifest = json!({
-        "apiVersion":2,"id":id,"version":"0.1.0","name":{"en":"Stream shortcut","zhCn":"网络流快捷入口"},
+        "apiVersion":3,"minimumHostVersion":"3.0.0","ai":{"supported":false},
+        "id":id,"version":"0.1.0","name":{"en":"Stream shortcut","zhCn":"网络流快捷入口"},
         "permissions":["openStream"],"runtime":"wasm",
         "actions":[{"id":"open","label":{"en":"Open stream","zhCn":"打开网络流"},"command":{"type":"openStreamDialog"}}],
         "playbackControl":{"icon":"stream","actions":["open"]}
@@ -160,6 +167,27 @@ fn only_declared_actions() {
 }
 "#,
     )?;
+    Ok(())
+}
+
+fn add_guide(path: &Path) -> Result<()> {
+    let file = path.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    manifest["ai"] = json!({"supported":true,"skill":"SKILL.md"});
+    manifest["tools"] = json!([{
+        "id":"open","action":"open","permissions":["openStream"],
+        "description":{"en":"Open the stream dialog","zhCn":"打开网络流对话框"},
+        "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{},"additionalProperties":false},
+        "examples":[{"input":{},"output":{}}]
+    }]);
+    let json = serde_json::to_vec_pretty(&manifest)?;
+    PluginManifest::from_json(&json).map_err(anyhow::Error::msg)?;
+    fs::write(
+        path.join("SKILL.md"),
+        "---\nname: stream-shortcut\ndescription: Open the player stream dialog.\n---\n\nCall `open` with `{}` when the user requests the dialog. The user enters the URL in the player.\n",
+    )?;
+    fs::write(file, json)?;
     Ok(())
 }
 
@@ -240,6 +268,14 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
         .map(|r| r.manifest.clone())
         .unwrap_or_else(|| format!("{}.opplugin.json", manifest.id));
     let mut files = vec![(name.clone(), source)];
+    if let Some(guide) = LocalPackage::read_guide(root, &manifest)? {
+        let relative = manifest
+            .ai
+            .as_ref()
+            .and_then(|a| a.skill.as_ref())
+            .context("missing guide path")?;
+        files.push((relative.clone(), guide.into_bytes()));
+    }
     if let Some(runtime) = manifest.runtime {
         files.push((
             format!(
@@ -260,6 +296,7 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
         tempfile::tempdir()?
     };
     for (filename, data) in &files {
+        fs::create_dir_all(scratch.path().join(filename).parent().unwrap())?;
         fs::write(scratch.path().join(filename), data)?;
         if output.is_some() {
             let checksum = format!("{}  {filename}\n", hex::encode(Sha256::digest(data)));
@@ -270,6 +307,21 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
     PluginRegistry::check_file(&path).map_err(anyhow::Error::msg)?;
     if test {
         let registry = PluginRegistry::load_single(&path).map_err(anyhow::Error::msg)?;
+        let approved = registry
+            .approval_key(&manifest.id)
+            .context("missing approval")?;
+        for tool in &manifest.tools {
+            for example in &tool.examples {
+                let request = openplayer_plugin_sdk::ToolRequest {
+                    tool: tool.id.clone(),
+                    input: example.input.clone(),
+                };
+                registry
+                    .resolve_tool(&manifest.id, approved, &request, PlaybackContext::default())
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("tool {}", tool.id))?;
+            }
+        }
         for action in &manifest.actions {
             for loaded in [false, true] {
                 let state = PlaybackContext {
@@ -296,12 +348,21 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
     }
     if let Some(out) = output {
         ensure!(!out.try_exists()?, "choose a new package directory");
+        let archive = name.strip_suffix(".json").unwrap();
+        let file = scratch.path().join(archive);
+        LocalPackage::pack(&path, &file)?;
+        let hash = hex::encode(Sha256::digest(fs::read(&file)?));
+        fs::write(
+            scratch.path().join(format!("{archive}.sha256")),
+            format!("{hash}  {archive}\n"),
+        )?;
         fs::rename(scratch.path(), out)?;
         Ok(out.join(name))
     } else {
         let out = root.join("target/openplayer");
         fs::create_dir_all(&out)?;
         for (filename, data) in files {
+            fs::create_dir_all(out.join(&filename).parent().unwrap())?;
             fs::write(out.join(filename), data)?;
         }
         Ok(out.join(name))
@@ -311,6 +372,25 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guide_is_required_and_round_trips_in_opt_in_bundle() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("project");
+        let out = temp.path().join("dist");
+        scaffold("example.stream", &path)?;
+        add_guide(&path)?;
+        let file = path.join("manifest.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        m.as_object_mut().unwrap().remove("runtime");
+        fs::write(file, serde_json::to_vec(&m)?)?;
+        build(&path, Some(&out), true)?;
+        let bundle = LocalPackage::read(&out.join("example.stream.opplugin"))?;
+        assert_eq!(bundle.manifest().tools.len(), 1);
+        assert!(out.join("SKILL.md.sha256").is_file());
+        fs::remove_file(path.join("SKILL.md"))?;
+        assert!(build(&path, None, true).is_err());
+        Ok(())
+    }
     #[test]
     fn manifest_only_package_round_trips_and_never_replaces_an_output() -> Result<()> {
         let temp = tempfile::tempdir()?;

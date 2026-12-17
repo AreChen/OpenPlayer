@@ -147,6 +147,56 @@ fn neighbor(i: usize, n: usize, cols: usize, key: &str) -> usize {
     }
 }
 impl PlayerView {
+    pub(in crate::player::player_view) fn wall_state(&self) -> Option<serde_json::Value> {
+        let session = self
+            .plugins
+            .view
+            .as_ref()
+            .filter(|s| s.sessions_allowed && !s.wall.feeds.is_empty())?;
+        let wall = &session.wall;
+        let count = wall.feeds.len();
+        let (columns, rows) = grid(count, wall.columns, wall.zoom.is_some(), 16. / 9.);
+        let audio = wall.feeds.iter().position(|feed| feed.tx.borrow().audible);
+        Some(serde_json::json!({"count":count,"columns":columns,"rows":rows,"audioIndex":audio}))
+    }
+
+    pub(in crate::player::player_view) fn control_wall(
+        &mut self,
+        plugin: &str,
+        sources: Option<(openplayer_plugin_sdk::View, Vec<String>)>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if let Some((spec, urls)) = sources {
+            ensure!(
+                index < urls.len() && urls.len() <= MAX_VIDEO_SESSIONS,
+                "Invalid wall layout"
+            );
+            self.open_guest_view(plugin.into(), "open".into(), spec, ViewEvent::Open, cx);
+            ensure!(
+                self.plugins
+                    .view
+                    .as_ref()
+                    .is_some_and(|s| s.plugin == plugin && s.sessions_allowed),
+                "Wall unavailable"
+            );
+            self.add_sources(urls, true, cx)?;
+        }
+        let session = self
+            .plugins
+            .view
+            .as_ref()
+            .filter(|s| s.plugin == plugin && s.sessions_allowed)
+            .context("No active wall")?;
+        let id = session
+            .wall
+            .feeds
+            .get(index)
+            .context("Invalid audio index")?
+            .id;
+        self.session_command(Cmd::Focus { id: Some(id) }, cx)
+    }
+
     pub(in crate::player::player_view) fn drop_wall_files(
         &mut self,
         paths: &[std::path::PathBuf],

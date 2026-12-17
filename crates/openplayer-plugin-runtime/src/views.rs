@@ -17,6 +17,9 @@ impl PluginRegistry {
         } else {
             semver::Version::new(2, 0, 0)
         };
+        if let Some(minimum) = &manifest.minimum_host_version {
+            required = required.max(semver::Version::parse(minimum).map_err(|e| e.to_string())?);
+        }
         for action in &manifest.actions {
             let minimum = match &action.command {
                 HostAction::OpenService {
@@ -33,7 +36,10 @@ impl PluginRegistry {
 
 pub(super) fn check_host(manifest: &PluginManifest) -> Result<bool, String> {
     let minimum = PluginRegistry::minimum_host_version(manifest)?;
-    if minimum > semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
+    if minimum
+        .cmp_precedence(&semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap())
+        .is_gt()
+    {
         return Err(format!("requires OpenPlayer {minimum} or newer"));
     }
     Ok(manifest
@@ -98,9 +104,48 @@ impl Guest {
 }
 
 impl PluginRegistry {
-    pub fn dispatch_view(&self, plugin: &str, mut request: ViewRequest) -> Result<ViewResponse> {
+    pub fn dispatch_view(&self, plugin: &str, request: ViewRequest) -> Result<ViewResponse> {
+        ensure!(
+            !matches!(request.event, ViewEvent::Tool { .. }),
+            "tool event requires explicit approval"
+        );
+        self.dispatch_view_inner(plugin, request)
+    }
+
+    /// Only dispatch an event after the host checks activation, caller grants,
+    /// current media scope and cancellation. Validate the returned data again.
+    pub fn dispatch_tool_view(
+        &self,
+        plugin: &str,
+        approved: &str,
+        request: ViewRequest,
+    ) -> Result<ViewResponse> {
+        let ViewEvent::Tool { request: tool } = &request.event else {
+            anyhow::bail!("expected a tool event");
+        };
+        let action = self
+            .resolve_tool(plugin, approved, tool, request.playback.unwrap_or_default())
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            matches!(action, HostAction::OpenView { .. }),
+            "expected a view action"
+        );
+        self.dispatch_view_inner(plugin, request)
+    }
+
+    fn dispatch_view_inner(&self, plugin: &str, mut request: ViewRequest) -> Result<ViewResponse> {
         let package = self.packages.get(plugin).context("unknown plugin")?;
         let manifest = &package.manifest;
+        let tool = if let ViewEvent::Tool { request: call } = &request.event {
+            let tool = manifest
+                .validate_request(call)
+                .map_err(anyhow::Error::msg)?;
+            ensure!(request.action == tool.action, "tool action mismatch");
+            Some(tool)
+        } else {
+            None
+        };
+        let permissions = tool.map_or(&manifest.permissions, |tool| &tool.permissions);
         let view = manifest
             .actions
             .iter()
@@ -138,17 +183,41 @@ impl PluginRegistry {
         if let ViewEvent::Playback { event } = &request.event {
             ensure!(view.events.contains(event), "event not subscribed");
         }
-        if !manifest.permissions.contains(&Permission::PlaybackRead) {
+        if !permissions.contains(&Permission::PlaybackRead) {
             request.playback = None;
         }
-        if !manifest.permissions.contains(&Permission::Storage) {
+        if !permissions.contains(&Permission::Storage) {
             request.preference = None;
         }
         let guest = package.guest.as_ref().context("missing view guest")?;
         let response = guest.dispatch(&serde_json::to_vec(&request)?)?;
         response
-            .validate(&request, &manifest.permissions)
+            .validate(&request, permissions)
             .map_err(anyhow::Error::msg)?;
+        if let Some(tool) = tool {
+            let result = response.result.as_ref().context("missing tool result")?;
+            tool.validate_result(result).map_err(anyhow::Error::msg)?;
+            ensure!(
+                response.command.is_none()
+                    || matches!(result, openplayer_plugin_sdk::ToolResult::Accepted),
+                "command requires pending tool result"
+            );
+            ensure!(
+                response.save.is_none()
+                    || matches!(result, openplayer_plugin_sdk::ToolResult::Succeeded { .. }),
+                "cannot save a failed or pending tool"
+            );
+        }
+        if response
+            .components
+            .iter()
+            .any(|component| matches!(component, openplayer_plugin_sdk::Component::Page { .. }))
+        {
+            ensure!(
+                manifest.api_version == openplayer_plugin_sdk::API_VERSION_3,
+                "native pages require API 3"
+            );
+        }
         if matches!(
             response.command,
             Some(openplayer_plugin_sdk::ViewCommand::Transcript)

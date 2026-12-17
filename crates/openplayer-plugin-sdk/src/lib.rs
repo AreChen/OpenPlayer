@@ -27,12 +27,25 @@ mod view;
 pub use view::*;
 
 #[cfg(feature = "manifest")]
+mod pages;
+#[cfg(feature = "manifest")]
+pub use pages::*;
+#[cfg(feature = "manifest")]
+mod tool_schema;
+#[cfg(feature = "manifest")]
+mod tools;
+#[cfg(feature = "manifest")]
+pub use tools::*;
+
+#[cfg(feature = "manifest")]
 pub mod native;
 
 #[cfg(feature = "manifest")]
 pub mod service;
 
+/// Kept for guests that build API 2 manifests.
 pub const API_VERSION: u32 = 2;
+pub const API_VERSION_3: u32 = 3;
 
 /// Snapshot taken when the user invokes a plugin action.
 #[derive(Clone, Copy, Debug)]

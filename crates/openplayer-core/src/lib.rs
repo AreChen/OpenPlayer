@@ -20,6 +20,7 @@ pub enum PlaybackCommand {
     Append(Vec<String>),
     Select(usize),
     TogglePlayback,
+    SetPaused(bool),
     FrameBackward,
     FrameForward,
     Previous,

@@ -681,6 +681,7 @@ impl Controller {
                 if let Some(enabled) = value.as_bool() {
                     let key = if kind == "incognito" {
                         self.ui.incognito = enabled;
+                        self.private_queue |= enabled && !self.queue.entries().is_empty();
                         // Keep the current playback private until another load.
                         if enabled && self.current.is_some() {
                             self.session.make_private();

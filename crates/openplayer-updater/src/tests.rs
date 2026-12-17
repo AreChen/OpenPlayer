@@ -408,3 +408,20 @@ fn opt_in_upgrade_uses_the_verified_package_path() {
     downloaded.verify(downloaded.path()).unwrap();
     downloaded.remove().unwrap();
 }
+
+#[test]
+fn stable_three_receives_verified_patch_updates() {
+    let (source, server) = serve_version(
+        "3.0.1",
+        "OpenPlayer_3.0.1_amd64.AppImage",
+        INSTALLER,
+        INSTALLER.len(),
+    );
+    let offers = offers_from([3, 0, 0], Target::LinuxAppImage, "x86_64", source).unwrap();
+    assert!(offers.upgrade.is_none());
+    let cache = tempfile::tempdir().unwrap();
+    let downloaded = download(&offers.regular.unwrap(), cache.path()).unwrap();
+    server.join().unwrap();
+    downloaded.verify(downloaded.path()).unwrap();
+    downloaded.remove().unwrap();
+}

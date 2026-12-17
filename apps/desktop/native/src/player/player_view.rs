@@ -1,5 +1,6 @@
 #[cfg(all(test, windows))]
 mod cadence_probe;
+mod control;
 mod decode;
 mod input;
 mod media_properties;
@@ -87,6 +88,8 @@ pub(super) struct PlayerView {
     render_updates: Option<Task<()>>,
     video_adapter: Option<u32>,
     controller: Controller,
+    pub(super) control: control::Control,
+    plans: control::plans::Plans,
     plugins: plugins::PluginPanel,
     #[cfg(windows)]
     pub(super) plugin_settings_scroll: gpui::ScrollHandle,
@@ -242,6 +245,8 @@ impl PlayerView {
             retry_paint: None,
             render_updates: None,
             video_adapter,
+            plans: control::plans::Plans::new(&controller.control_profile(), cx),
+            control: control::Control::load(controller.control_profile()),
             controller,
             plugins: plugins::PluginPanel::default(),
             #[cfg(windows)]
@@ -314,6 +319,7 @@ impl PlayerView {
         view.arm_idle(cx);
         view.start_update_checks(cx);
         view.load_plugins(cx);
+        view.start_control(cx);
         view
     }
 
@@ -441,7 +447,14 @@ impl PlayerView {
     }
 
     fn apply(&mut self, state: Arc<UiState>, cx: &mut Context<Self>, from_command: bool) {
+        if state.settings.as_deref() == Some("ai") && self.ui.settings != state.settings {
+            self.update_clients("inspect", None, cx);
+        }
+        if self.controller.take_finished_episode() {
+            self.episode_finished(cx);
+        }
         if state.incognito != self.ui.incognito {
+            self.control.invalidate();
             self.plugins.view = None;
         }
         if self.ui.loaded != state.loaded
@@ -685,6 +698,14 @@ impl PlayerView {
     }
 
     pub(super) fn send(&mut self, kind: &'static str, value: Value, cx: &mut Context<Self>) {
+        if kind == "planAction" {
+            self.plan_ui(value, cx);
+            return;
+        }
+        if kind == "aiControl" {
+            self.control_action(value, cx);
+            return;
+        }
         #[cfg(windows)]
         if let Some(i) = super::picture::CHANNELS.iter().position(|&key| key == kind) {
             if let Some(level) = value.as_f64().filter(|v| v.is_finite()) {

@@ -511,3 +511,20 @@ fn picture_preferences_commit_and_reset() -> Result<()> {
     assert_eq!(test_controller(profile.path())?.picture, Default::default());
     Ok(())
 }
+
+#[test]
+fn control_denies_stopped_private_queue_until_replacement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut controller = test_controller(dir.path())?;
+    controller.action("incognito", json!(true))?;
+    controller.open_stream(PRIVATE_STREAM)?;
+    let private = controller.media_generation();
+    controller.execute(PlaybackCommand::Stop)?;
+    controller.action("incognito", json!(false))?;
+    assert!(controller.control_blocked());
+    assert!(controller.queue_paths().is_empty());
+    controller.open_stream(PUBLIC_STREAM)?;
+    assert!(!controller.control_blocked());
+    assert_ne!(private, controller.media_generation());
+    Ok(())
+}

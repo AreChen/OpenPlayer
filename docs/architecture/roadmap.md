@@ -1,4 +1,4 @@
-# OpenPlayer 2.x architecture and roadmap
+# OpenPlayer architecture and roadmap
 
 [简体中文](roadmap.zh-CN.md) · [Current architecture and builds](README.md) · [Released SDK](../plugins/native-sdk.md) · [Regression checks](regression-checks.md)
 
@@ -6,7 +6,20 @@ Opening a file should start playback with minimal overhead. OpenPlayer starts li
 
 **[2.5.0](../releases/v2.5.0.md) has shipped with playback refinements and Windows picture controls.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
 
-## Starting point
+## Upcoming releases
+
+The [3.0.0 development and local acceptance plan](roadmap-3.0.md) covers the features originally proposed for 2.6.0. The maintainer will try local builds before the stable release. There will be no public Beta or RC.
+
+| Version | Scope |
+| --- | --- |
+| **2.5.1** | Offer an optional route to 3.x while keeping regular 2.x updates |
+| **3.0.0** | Native MCP, four AI clients, SDK 3 with API 2 compatibility, scheduled tasks and multi-step automation across plugins, upgrades to nine official plugins and a separate media library plugin |
+| **3.0.x** | Stability, performance and compatibility fixes |
+| **3.1.0** | Network media sources, prioritizing NAS, WebDAV, Jellyfin and Emby plugins |
+
+Plans for 3.1.0 are provisional. Plugins may ship earlier on their own schedule.
+
+## 2.x milestones and technical references
 
 Use [2.1.1](../releases/v2.1.1.md) as the [same-machine reference](../../tools/benchmarks/windows-2.2.0.md). [SDK 2.2](../plugins/video-providers.md) retains API 2. Subtitle Typography, Segment Export and IPTV use Wasm. The player provides capture, recording and encoding. Separate Windows x64 providers call the NR and XeMFG runtimes. The host manages devices, textures, scheduling and presentation. Enhancement currently takes 8-bit SDR input. HDR and high bit depths retain ordinary playback.
 

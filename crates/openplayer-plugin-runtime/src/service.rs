@@ -52,9 +52,9 @@ impl PluginRegistry {
             bytes.clone()
         } else {
             let path = self.files.get(id).context("Service package missing")?;
-            let (manifest, bytes) = super::read_package(path, false).map_err(anyhow::Error::msg)?;
-            let checked =
-                super::Package::new(manifest, bytes, false).map_err(anyhow::Error::msg)?;
+            let files = super::read_package(path, false).map_err(anyhow::Error::msg)?;
+            let checked = super::Package::new(files.manifest, files.module, files.skill, false)
+                .map_err(anyhow::Error::msg)?;
             ensure!(
                 checked.approval_key == approved,
                 "Service changed. Rescan and approve it again."

@@ -271,7 +271,7 @@ mod tests {
             )?;
         }
         if let HostAction::OpenView { view } = &mut manifest.actions[0].command {
-            view.minimum_host_version = "2.999.0".into();
+            view.minimum_host_version = "3.999.0".into();
         }
         fs::write(&path, manifest.to_json().unwrap())?;
         assert!(Registry::check_file(&path).is_err());

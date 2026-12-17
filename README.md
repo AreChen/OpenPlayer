@@ -45,6 +45,8 @@ In **Settings → About**, choose **Update and restart** to download the next st
 
 ## Play from source
 
+The 3.0.0 source adds [local control, client setup and automation](docs/architecture/control-3.md). AI access starts disabled. Build the companion with `cargo build --locked -p openplayer-control --bin openplayer-mcp` to test integrations alongside the debug player.
+
 On `main`, Windows, macOS and Linux share a GPUI Fast interface written in Rust. Windows presents video through D3D11. The macOS and Linux builds use libmpv's software render API to place frames in the GPUI scene.
 
 Install Rust 1.100.0 and the libmpv development files for your platform, then run this from the repository root. [Build prerequisites](docs/architecture/README.md#build)

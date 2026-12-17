@@ -915,6 +915,62 @@ impl PlayerView {
         }
         cx.notify()
     }
+    pub(super) fn control_subtitles(
+        &mut self,
+        id: &str,
+        action: &str,
+        input: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<Value> {
+        self.prepare_studio(id, true, cx);
+        let studio = &mut self.plugins.studio;
+        match action {
+            "segments" => {
+                let input = studio.transcript_input(
+                    &self.controller,
+                    self.ui.subtitle_delay,
+                    "No transcript".into(),
+                )?;
+                let lines = input.lines()?;
+                ensure!(lines.len() <= 512, "Use subtitle_read for longer tracks");
+                return Ok(
+                    json!({"segments":lines.iter().map(|c|json!({"startMs":c.start_ms,"endMs":c.end_ms,"text":c.text})).collect::<Vec<_>>()}),
+                );
+            }
+            "export" => {
+                export(
+                    &studio.cues,
+                    studio.config.bilingual,
+                    studio.config.alternate,
+                    false,
+                )?;
+            }
+            "recognize" | "translate" => {
+                let speech = action == "recognize";
+                let target = if speech {
+                    "off"
+                } else {
+                    input["language"]
+                        .as_str()
+                        .filter(|l| {
+                            !l.is_empty() && l.len() <= 64 && !l.chars().any(char::is_control)
+                        })
+                        .context("Missing language")?
+                };
+                let previous = studio.config.clone();
+                studio.config.speech = speech;
+                studio.config.target = target.into();
+                if let Err(e) = self.start_studio(cx) {
+                    self.plugins.studio.config = previous;
+                    return Err(e);
+                }
+                return Ok(json!({"status":"accepted"}));
+            }
+            _ => anyhow::bail!("Unsupported subtitle operation"),
+        }
+        Ok(json!({"ok":true}))
+    }
+
     fn start_studio(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let (mpv, src) = self
             .controller

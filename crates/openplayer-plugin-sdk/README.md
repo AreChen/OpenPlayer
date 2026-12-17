@@ -1,4 +1,6 @@
-# OpenPlayer plugin SDK 2
+# OpenPlayer plugin SDK 3
+
+SDK 3 continues to load API 2 manifests and guest exports. See the [API 3 guide](../../docs/plugins/native-sdk.md) for tool permissions, capability contracts and native media pages. The [API 3 capture manifest](examples/smart-capture-v3.opplugin.json) references a single [packaged guide](examples/skills/smart-capture/SKILL.md). The Wasm example below uses the API 2 contract.
 
 OpenPlayer extensions declare native player actions in a manifest. For context-sensitive actions, compile a Rust function to WebAssembly and ship the module beside the manifest. One package runs on Windows, macOS and Linux.
 

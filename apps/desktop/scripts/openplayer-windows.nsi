@@ -178,6 +178,11 @@ Section "OpenPlayer"
   Call EnsureOpenPlayerStopped
   Call InstallBundledMpv
   SetOutPath "$INSTDIR"
+  Delete "$INSTDIR\openplayer-mcp.old"
+  IfFileExists "$INSTDIR\openplayer-mcp.exe" 0 +2
+    Rename "$INSTDIR\openplayer-mcp.exe" "$INSTDIR\openplayer-mcp.old"
+  File /oname=openplayer-mcp.exe "${MCP_EXE}"
+  Delete "$INSTDIR\openplayer-mcp.old"
   File /oname=openplayer-desktop.exe "${PLAYER_EXE}"
   SetOutPath "$INSTDIR\licenses"
 !ifndef LITE_UPDATE
@@ -224,6 +229,8 @@ Section "Uninstall"
   Delete "$INSTDIR\licenses\zstd-LICENSE.txt"
   RMDir "$INSTDIR\licenses"
   Delete "$INSTDIR\libmpv-2.dll"
+  Delete "$INSTDIR\openplayer-mcp.exe"
+  Delete "$INSTDIR\openplayer-mcp.old"
   Delete "$INSTDIR\openplayer-desktop.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

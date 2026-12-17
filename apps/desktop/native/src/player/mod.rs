@@ -10,6 +10,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 mod browser_options;
 mod capture;
 mod controller;
+mod frame_read;
 mod locale;
 mod media_info;
 mod motion;

@@ -2987,6 +2987,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3977,8 +3983,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplayer-automation"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+]
+
+[[package]]
 name = "openplayer-backend-mpv"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
@@ -3986,17 +4002,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplayer-control"
+version = "3.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "openplayer-core"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "openplayer-media",
 ]
 
 [[package]]
 name = "openplayer-desktop"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
+ "base64",
  "dirs 6.0.0",
  "embed-resource",
  "futures-util",
@@ -4008,13 +4037,18 @@ dependencies = [
  "http",
  "ignore",
  "image",
+ "jiff",
  "libc",
  "libmpv2",
  "libmpv2-sys",
  "objc2 0.6.5",
+ "openplayer-automation",
  "openplayer-backend-mpv",
+ "openplayer-control",
  "openplayer-core",
+ "openplayer-integration",
  "openplayer-media",
+ "openplayer-media-tools",
  "openplayer-plugin-runtime",
  "openplayer-plugin-sdk",
  "openplayer-renderer",
@@ -4041,12 +4075,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplayer-integration"
+version = "3.0.0"
+dependencies = [
+ "jsonc-parser",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
 name = "openplayer-media"
-version = "2.5.1"
+version = "3.0.0"
+
+[[package]]
+name = "openplayer-media-tools"
+version = "3.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "tempfile",
+]
 
 [[package]]
 name = "openplayer-plugin"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4059,7 +4114,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-runtime"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4080,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-sdk"
-version = "2.4.0"
+version = "3.0.0"
 dependencies = [
  "semver",
  "serde",
@@ -4089,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-renderer"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "libmpv2",
@@ -4100,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-storage"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "redb",
@@ -4110,7 +4165,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-updater"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4123,7 +4178,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-video-effects"
-version = "2.5.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -5835,8 +5890,20 @@ dependencies = [
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
+ "tokio-macros",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5930,6 +5997,7 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 

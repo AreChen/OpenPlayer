@@ -40,20 +40,20 @@ impl View {
     pub(crate) fn validate(&self, permissions: &[Permission]) -> Result<(), String> {
         let version =
             semver::Version::parse(&self.minimum_host_version).map_err(|e| e.to_string())?;
-        if version < semver::Version::new(2, 1, 0) || version.major != 2 {
-            return Err("native views require a 2.x host from 2.1.0".into());
+        if version < semver::Version::new(2, 1, 0) || version.major > 3 {
+            return Err("native views require a 2.x or 3.x host from 2.1.0".into());
         }
         if matches!(
             self.placement,
             Placement::QuickPanel | Placement::Overlay | Placement::Window
-        ) && version.minor < 2
+        ) && version < semver::Version::new(2, 2, 0)
         {
             return Err("quick panels, overlays and windows require host 2.2".into());
         }
         if permissions
             .iter()
             .any(|p| matches!(p, Permission::VideoSessions | Permission::PlaybackSeek))
-            && version.minor < 4
+            && version < semver::Version::new(2, 4, 0)
         {
             return Err("sessions and seek require host 2.4".into());
         }
@@ -76,6 +76,9 @@ impl View {
 pub enum ViewEvent {
     #[default]
     Open,
+    Tool {
+        request: crate::ToolRequest,
+    },
     BrowserOpen {
         path: String,
         folder: bool,
@@ -113,6 +116,9 @@ pub struct ViewRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Component {
+    Page {
+        page: crate::NativePage,
+    },
     /// Each pair is a click ID and its localized label.
     Tabs {
         items: Vec<(String, String)>,
@@ -158,6 +164,14 @@ pub enum Component {
     deny_unknown_fields
 )]
 pub enum ViewCommand {
+    ListMedia {
+        folder: String,
+        offset: u32,
+        limit: u16,
+    },
+    PlayMedia {
+        id: String,
+    },
     /// Fetch only the URL in an existing input, on an explicit user gesture.
     FetchText {
         field: String,
@@ -186,6 +200,8 @@ pub struct ViewResponse {
     pub components: Vec<Component>,
     pub save: Option<String>,
     pub command: Option<ViewCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<crate::ToolResult>,
 }
 
 impl ViewResponse {
@@ -226,8 +242,19 @@ impl ViewResponse {
         let valid = |s: &str| s.len() <= 512 && !s.chars().any(char::is_control);
         let mut inputs = 0;
         let mut has_tabs = false;
+        let mut has_page = false;
         for component in &self.components {
             let (id, label) = match component {
+                Component::Page { page } => {
+                    require(Permission::NativeView)?;
+                    page.validate_component()?;
+                    if std::mem::replace(&mut has_page, true)
+                        || page.items.iter().any(|item| !ids.insert(&item.id))
+                    {
+                        return Err("duplicate page or page item ID".into());
+                    }
+                    continue;
+                }
                 Component::Tabs { items, active } => {
                     if std::mem::replace(&mut has_tabs, true)
                         || !(2..=5).contains(&items.len())
@@ -293,18 +320,46 @@ impl ViewResponse {
                         | crate::SessionCommand::Configure { .. }
                 })
             );
-        if (self.command.is_some() && !initial_layout || self.save.is_some())
-            && !matches!(request.event, ViewEvent::Click { .. })
+        let tool = matches!(request.event, ViewEvent::Tool { .. });
+        if self.result.is_some() != tool {
+            return Err("expected a result only for a tool event".into());
+        }
+        let library = permissions.contains(&Permission::MediaList);
+        let folder_open = matches!((&request.event,&self.command),
+            (ViewEvent::BrowserOpen { path, folder:true }, Some(ViewCommand::ListMedia {folder,..})) if path == folder);
+        let library_save = library && matches!(request.event, ViewEvent::Completed { .. });
+        if !matches!(request.event, ViewEvent::Click { .. })
+            && !tool
+            && ((self.command.is_some() && !initial_layout && !folder_open)
+                || (self.save.is_some() && !library_save))
         {
             return Err("action requires a user gesture".into());
         }
         if let Some(data) = &self.save {
             require(Permission::Storage)?;
-            if data.len() > 16384 {
+            if data.len() > if library { 512 * 1024 } else { 16384 } {
                 return Err("preference too large".into());
             }
         }
         match &self.command {
+            Some(ViewCommand::ListMedia { folder, limit, .. }) => {
+                require(Permission::MediaList)?;
+                require(Permission::BrowserSelection)?;
+                if !(1..=crate::MAX_PAGE_ITEMS).contains(limit)
+                    || folder.is_empty()
+                    || folder.len() > 131072
+                    || folder.contains('\0')
+                {
+                    return Err("invalid media folder or page size".into());
+                }
+            }
+            Some(ViewCommand::PlayMedia { id }) => {
+                require(Permission::MediaList)?;
+                require(Permission::BrowserSelection)?;
+                if !crate::manifest::human_text(id, 256) || id.contains(['/', '\\']) {
+                    return Err("invalid media reference".into());
+                }
+            }
             Some(ViewCommand::FetchText { field }) => {
                 require(Permission::Network)?;
                 if !request.fields.contains_key(field) {

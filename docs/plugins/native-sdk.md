@@ -1,10 +1,56 @@
-# Rust plugin SDK 2
+# Rust plugin SDK 3
+
+SDK 3.0.0 supports both API 2 and API 3 packages. This guide describes the local 3.x development build. Existing Wasm exports, service framing and native video ABI remain unchanged. API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`. `API_VERSION` remains 2 for legacy guests. Select `API_VERSION_3` explicitly.
+
+## API 3 manifests and tools
+
+Start with the [capture example](../../crates/openplayer-plugin-sdk/examples/smart-capture-v3.opplugin.json) and its [bundled guide](../../crates/openplayer-plugin-sdk/examples/skills/smart-capture/SKILL.md). For a new Wasm project run `openplayer-plugin new example.stream example-stream --ai`. Omit `--ai` to create a plugin with AI support disabled.
+
+Every API 3 manifest declares `"apiVersion": 3`, a stable 3.x `minimumHostVersion` such as `"3.0.0"` and an explicit boolean in `ai.supported`. The loader compares the largest of the package and action minimums using semantic version precedence. The following declaration keeps a local capability available without exposing a plugin guide to an assistant.
+
+~~~json
+{
+  "ai": { "supported": false },
+  "requires": [{ "capability": "example.frame.save", "version": "^1.0" }]
+}
+~~~
+
+For `"supported": true`, supply a relative `ai.skill` such as `SKILL.md` or `skills/example/SKILL.md` and at least one tool. The guide must be a single nonempty UTF-8 Markdown file up to 64 KiB. Use forward slashes and portable directory names. Links through the filesystem, parent components, script attachments and undeclared ZIP entries are rejected. Installation, activation and permission to share content with an assistant are separate decisions. A guide never authorizes access. The host must withdraw tools and guides on disable, revocation or uninstall.
+
+The [tool contract](../../crates/openplayer-plugin-sdk/src/tools.rs) supports up to 32 entries each in `tools`, `provides` and `requires`. Use lowercase IDs with dot-separated segments starting with a letter. Digits and hyphens are allowed after the initial letter. A tool has a unique `id`, a declared `action` ID, bilingual `description`, `permissions`, `inputSchema`, `outputSchema` and 1–8 examples with `input` and `output`. Include the action permission and any other permissions needed by that tool. Every permission must appear in the package manifest.
+
+Both schemas are closed JSON objects. Supply `type: "object"`, `properties` and `additionalProperties: false`. List mandatory fields in `required`. Field types include `boolean`, `number`, `integer`, `string` (optional `enum` and `maxLength`), `array` (required `items`, optional `maxItems`) and nested closed objects. The [validator](../../crates/openplayer-plugin-sdk/src/tool_schema.rs) limits depth to eight levels below the root, properties to 64 per object, strings to 65,536 characters, arrays to 512 items and each encoded input or output to 256 KiB. It rejects unknown keywords and references.
+
+Each provider declares a `capability`, interface `version` and local `tool`. A consumer declares the same capability and a Cargo-style version requirement. Pass a `CapabilityRequest` with the capability, input and optional one-time provider ID. The host supplies the chosen provider and both active package approvals to `PluginRegistry::resolve_capability`. This checks the requirement and input before creating a `ToolRequest`. A changed provider, stale approval or mismatched version stops resolution. The caller must check grants, media scope, cancellation and deadlines before dispatch and delivery. Never substitute a remote provider after a local failure.
+
+`resolve_tool` checks the action selector and rejects redirects. It resolves an action without executing it. For a Wasm view, `dispatch_tool_view` accepts an approved `ViewEvent::Tool { request }` targeting that action. Only the tool's permissions apply. Return `ViewResponse.result` with a `ToolResult` tagged by `status`. Use `accepted` for a pending host command, `succeeded` with schema-validated `output`, `cancelled`, or `failed` with a short `message`. A successful tool response can save state with `storage`. The ordinary view dispatch path rejects tool events.
+
+## Native pages and media
+
+The [page model](../../crates/openplayer-plugin-sdk/src/pages.rs) represents a virtual list or grid with 1–16 columns. The host reduces the number of columns in narrow sidebars. Return a single `Component::Page { page }` with `nativeView`. Supply the page ID, title, layout, zero-based offset, total count and up to 256 visible items. Each item has a unique click ID across the view, title and optional detail, image handle and child page ID. An item sends its child page ID in `ViewEvent::Click` if provided, otherwise its own ID. Use ordinary buttons for back, previous and next, and return the requested window. A `PageRequest` specifies the exact window to validate.
+
+| Permission | Scope |
+|---|---|
+| `mediaList` and `browserSelection` | List an authorized folder with `ListMedia { folder, offset, limit }`. The limit is 1–256. The initial browser folder event can request exactly its selected folder. The host returns JSON `MediaList { items, total }` in `Completed.text`. Request playback with `PlayMedia { id }` using a host-issued ID. |
+| `playbackRead` | Read authorized playback progress. A media item carries `id`, `name`, `positionMs` and `durationMs`. |
+| `frameRead` | Request read access to frame content within a host-authorized scope. Saving screenshots or recording still requires `capture`. |
+| `storage` | A view can save 16 KiB of preferences. With `mediaList` the limit is 512 KiB and a completed listing can save its data. |
+
+For a library view declare `nativeView`, `storage`, `mediaList` and `browserSelection`. Register a `browserFolder` contribution so the user can select a directory and open the view there. A manual scan is limited to the selected directory. Set the image handle to a returned media ID and declare `frameRead` for automatic grid thumbnails. The [host](../../apps/desktop/native/src/player/player_view/plugins/views/library.rs) keeps the plugin's bounded data and its private ID-to-path mapping together in a separate redb file per plugin ID. Existing API 2 preferences use the original store. When uninstalling a library, choose whether to keep its data or remove that database.
+
+External library calls require active plugin and AI grants and authorized media directories. If any imported folder falls outside the current grants, the host withholds the complete library snapshot. Background scans check cancellation and recheck grants and the original media session before saving. The desktop rejects assistant requests during private sessions or with a residual private queue.
+
+The Windows x64 integration test uses an independently built Wasm library and temporary files. It verifies scanning a preview, saving, querying, editing, resolving a play request and rejecting a revoked directory. Set `OPENPLAYER_TEST_LIBRARY` to the packaged media library and run `cargo test --locked -p openplayer-desktop --lib -- views::library:: --include-ignored`. Verify native rendering, actual playback and device-specific actions on each target separately.
+
+## Installation and discovery
 
 OpenPlayer 2.0.1 introduced native plugins. This guide covers the API in the current player source. Expand a row in **Settings → Plugins** to see its description, source, permissions and actions. [Release notes](../releases/v2.0.1.md)
 
 Since 2.3.0 the desktop ships the SDK host and no plugin packages. Open **Settings → Plugins → Discover** to fetch compatible stable releases from [the official repository](https://github.com/AreChen/openplayer-plugins/releases). Install individual packages, review their permissions and enable them. On upgrade, reinstall the former bundled tools you use. Saved preferences and runtime directories remain in place. Inspector belongs to the CLI examples and test suite.
 
-Discover requests the latest release's `catalog-v2.json` and displays a complete repository in one batch. The [index generator](https://github.com/AreChen/openplayer-plugins/blob/main/native/catalog/build-index.py) checks each manifest against its GitHub asset digest, pairs it with its own versioned module and records the module size and SHA-256. The player checks schema, source, tag, manifest hash, unique ID, module filename, size and digest format before displaying compatible entries. Module bytes are downloaded and verified only on installation. Repositories without an index fall back to individual release manifests. Discover derives searchable tags from API 2 permissions, with AI identified by a separate AI word in the English name or a segment of the plugin ID. Subtitle capabilities, capture and export, video processing, and opening streams determine the other categories. A plugin can appear in several categories. Uncategorized packages appear in Utilities. Tags do not grant permissions. A plugin version follows its own GitHub release tag and can differ from the player version. For installed plugins the catalog checks the plugin ID, owner, repository, manifest filename and version before offering an update. The installed package is checked again before applying the update. Legacy `manifest.json` folders do not qualify for SDK 2 updates. Install the corresponding SDK 2 plugin through Discover.
+Discover requests the latest stable release's `catalog-v3.json`. A missing index or an index without compatible entries permits fallback to `catalog-v2.json`. When both are absent, the player checks individual release manifests. An invalid digest or identity fails validation. Each index schema matches its manifest API. The player checks source, stable tag, manifest hash, unique ID and asset metadata. For AI-enabled packages the entry includes `skill` with `name`, byte `size` and `sha256:`-prefixed `digest`. The release guide asset for `example.opplugin.json` is `example.SKILL.md`. Installation verifies module and guide bytes before writing them. Keep the ZIP's internal guide at the declared relative path. See the [catalog parser](../../crates/openplayer-plugin-runtime/src/updates/catalog/index.rs).
+
+For an update, the plugin ID, owner, repository and manifest filename must match. The plugin version must be newer and match its stable release tag. The installed package is checked again before applying the update. A changed guide, manifest or executable invalidates the prior approval. Rollback restores the previous package and its guide. Search tags never grant permissions.
 
 | Optional plugin | Actions |
 | --- | --- |

@@ -1,3 +1,4 @@
+mod ai;
 #[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
@@ -145,6 +146,19 @@ impl PlayerView {
                 "Windows 文件关联 资源管理器 file associations",
             );
         }
+        for (section, extra) in [
+            (
+                "ai",
+                "MCP Skill Codex Claude Code OpenCode Pi 授权 字幕 抽帧 permissions",
+            ),
+            (
+                "automation",
+                "定时 停止 播完退出 步骤 睡眠 schedule timer sleep playlist workflow",
+            ),
+        ] {
+            let key = format!("settings.{section}.title");
+            add(section, &key, self.ui.label(&key).to_string(), extra);
+        }
         for key in ["center.installed", "center.discover", "center.updates"] {
             add(
                 "plugins",
@@ -207,6 +221,8 @@ impl PlayerView {
             ("toolbar", "mediaTracks"),
             ("shortcuts", "settings"),
             ("plugins", "plugin"),
+            ("automation", "playlist"),
+            ("ai", "settings"),
             ("about", "info"),
         ];
         let size = window.viewport_size();
@@ -227,6 +243,8 @@ impl PlayerView {
                 "plugins" => {
                     self.plugin_settings(width - nav_width - content_padding * 2. >= px(430.), cx)
                 }
+                "automation" => self.plan_settings(cx),
+                "ai" => self.ai_settings(cx),
                 "about" => self.about(cx),
                 _ => self.appearance(cx),
             }

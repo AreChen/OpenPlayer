@@ -5,6 +5,21 @@ use libmpv2::Mpv;
 use crate::media_paths::discover_sidecar_subtitles;
 use openplayer_backend_mpv::track_count;
 
+// Windows canonical paths have an extended prefix that libmpv removes when
+// reporting the active source. Use its spelling for queue and history keys.
+#[cfg(windows)]
+pub(super) fn mpv_path(path: String) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(disk) = path.strip_prefix(r"\\?\")
+        && disk.as_bytes().get(1..3) == Some(br":\")
+    {
+        return disk.to_owned();
+    }
+    path
+}
+
 pub(super) fn same_local_path(left: &Path, right: &Path) -> bool {
     left == right || path_key(left) == path_key(right)
 }
@@ -86,6 +101,19 @@ mod tests {
     use openplayer_media::Media;
 
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn playback_path_matches_mpv() {
+        assert_eq!(
+            mpv_path(r"\\?\C:\test\movie.mkv".into()),
+            r"C:\test\movie.mkv"
+        );
+        assert_eq!(
+            mpv_path(r"\\?\UNC\server\show\part.mp4".into()),
+            r"\\server\show\part.mp4"
+        );
+    }
 
     #[test]
     fn adds_missing_sidecars_in_order_without_duplicating_autoloaded_tracks() {

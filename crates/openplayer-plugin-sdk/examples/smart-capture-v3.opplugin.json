@@ -1,0 +1,39 @@
+{
+  "apiVersion": 3,
+  "minimumHostVersion": "3.0.0",
+  "id": "example.smart-capture",
+  "version": "3.0.0",
+  "name": { "en": "Smart capture", "zhCn": "智能截图" },
+  "permissions": ["capture"],
+  "actions": [
+    {
+      "id": "capture",
+      "label": { "en": "Save screenshot", "zhCn": "保存截图" },
+      "command": { "type": "captureScreenshot" }
+    }
+  ],
+  "ai": { "supported": true, "skill": "skills/smart-capture/SKILL.md" },
+  "tools": [
+    {
+      "id": "capture",
+      "action": "capture",
+      "description": { "en": "Save the current frame", "zhCn": "保存当前画面" },
+      "permissions": ["capture"],
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "saved": { "type": "boolean" } },
+        "required": ["saved"],
+        "additionalProperties": false
+      },
+      "examples": [{ "input": {}, "output": { "saved": true } }]
+    }
+  ],
+  "provides": [
+    { "capability": "example.frame.save", "version": "1.0.0", "tool": "capture" }
+  ]
+}

@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 
 const [tag] = process.argv.slice(2);
-if (!/^v2\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag ?? "")) {
-  throw new Error("Expected a stable OpenPlayer 2.x fixture tag");
+if (!/^v[23]\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag ?? "")) {
+  throw new Error("Expected a stable OpenPlayer 2.x or 3.x fixture tag");
 }
 const source = tag.slice(1);
 const [major, minor, patch] = source.split(".");

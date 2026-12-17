@@ -1,8 +1,7 @@
 use std::{
     collections::VecDeque,
-    ffi::{CStr, CString, c_void},
+    ffi::{CStr, CString},
     path::{Path, PathBuf},
-    ptr::{self, NonNull},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -12,10 +11,9 @@ use std::{
 };
 
 use super::cache::Slot;
+use crate::player::frame_read::Decoder;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
-use libmpv2::Mpv;
-use libmpv2_sys as sys;
 #[cfg(windows)]
 use std::path::{Component, Prefix};
 use tokio::sync::oneshot;
@@ -30,11 +28,10 @@ pub(super) const MAX_PENDING: usize = 32;
 const PRIVATE_COVERS: usize = 48;
 const HOVER_FRAME_COUNT: usize = 5;
 const FRAME_TIMEOUT: Duration = Duration::from_millis(1200);
-const POLL: Duration = Duration::from_millis(12);
 pub(super) const HOVER_INTERVAL: Duration = Duration::from_millis(180);
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(72);
 
-pub(super) type PreviewFrames = Vec<Arc<RenderImage>>;
+pub(in crate::player::player_view) type PreviewFrames = Vec<Arc<RenderImage>>;
 
 type Cover = ([u8; 32], Arc<RenderImage>);
 
@@ -65,10 +62,10 @@ impl PrivateCovers {
 }
 
 #[derive(Clone)]
-pub(super) struct PreviewWorker(Arc<PreviewSession>);
+pub(in crate::player::player_view) struct PreviewWorker(Arc<PreviewSession>);
 
 impl PreviewWorker {
-    pub(super) fn new(private: PrivateCovers) -> Self {
+    pub(in crate::player::player_view) fn new(private: PrivateCovers) -> Self {
         static POOL: OnceLock<Option<Pool>> = OnceLock::new();
         Self(Arc::new(PreviewSession {
             pool: POOL.get_or_init(start_worker).as_ref(),
@@ -77,11 +74,11 @@ impl PreviewWorker {
         }))
     }
 
-    pub(super) fn close(&self) {
+    pub(in crate::player::player_view) fn close(&self) {
         self.0.closed.store(true, Ordering::Relaxed);
     }
 
-    pub(super) fn request(
+    pub(in crate::player::player_view) fn request(
         &self,
         path: PathBuf,
         animated: bool,
@@ -117,7 +114,7 @@ impl Drop for PreviewSession {
     }
 }
 
-pub(super) fn supports_preview(path: &Path) -> bool {
+pub(in crate::player::player_view) fn supports_preview(path: &Path) -> bool {
     #[cfg(windows)]
     let local = disk_letter(path).is_some();
     #[cfg(unix)]
@@ -125,7 +122,7 @@ pub(super) fn supports_preview(path: &Path) -> bool {
     local && is_video_file(path)
 }
 
-pub(super) fn is_video_file(path: &Path) -> bool {
+pub(in crate::player::player_view) fn is_video_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -202,7 +199,7 @@ fn is_local_disk(letter: u8) -> bool {
     matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3)
 }
 
-pub(super) fn local_directory(path: &Path) -> bool {
+pub(in crate::player::player_view) fn local_directory(path: &Path) -> bool {
     #[cfg(windows)]
     {
         disk_letter(path).is_some_and(is_local_disk)
@@ -332,7 +329,8 @@ impl Request {
 
     fn decode(&self) -> PreviewFrames {
         // Never share an mpv render context between different videos.
-        let frames = Decoder::new().map_or_else(Vec::new, |mut decoder| decoder.preview(self));
+        let frames =
+            Decoder::new(WIDTH, HEIGHT).map_or_else(Vec::new, |mut decoder| decoder.preview(self));
         if !self.is_cancelled()
             && let Some(slot) = &self.slot
             && let Some(image) = frames.first()
@@ -347,50 +345,7 @@ impl Request {
     }
 }
 
-// Field order releases the software render context before its owning mpv core.
-struct Decoder {
-    render: SoftwareRender,
-    mpv: Mpv,
-    pixels: Box<PixelBuffer>,
-}
-
 impl Decoder {
-    fn new() -> Option<Self> {
-        let mpv = Mpv::with_initializer(|init| {
-            for (key, value) in [
-                ("vo", "libmpv"),
-                ("hwdec", "no"),
-                ("aid", "no"),
-                ("sid", "no"),
-                ("audio-display", "no"),
-                ("sub-auto", "no"),
-                ("audio-file-auto", "no"),
-                ("load-scripts", "no"),
-                ("access-references", "no"),
-                ("osd-level", "0"),
-                ("cache", "no"),
-                ("demuxer-max-bytes", "8MiB"),
-                ("demuxer-max-back-bytes", "0"),
-                ("demuxer-readahead-secs", "0.25"),
-                ("vd-lavc-threads", "2"),
-                ("vd-lavc-dr", "no"),
-                ("sws-fast", "yes"),
-                // mpv's zimg repacker can abort on unaligned chroma widths.
-                ("sws-allow-zimg", "no"),
-            ] {
-                init.set_option(key, value)?;
-            }
-            Ok(())
-        })
-        .ok()?;
-        let render = SoftwareRender::new(&mpv)?;
-        Some(Self {
-            render,
-            mpv,
-            pixels: Box::new(PixelBuffer([0; BYTES])),
-        })
-    }
-
     fn preview(&mut self, request: &Request) -> PreviewFrames {
         if request.is_cancelled() {
             return Vec::new();
@@ -435,70 +390,29 @@ impl Decoder {
         count: usize,
         request: &Request,
     ) -> PreviewFrames {
-        while self.event().event_id != sys::mpv_event_id_MPV_EVENT_NONE {}
-        let load = if openplayer_backend_mpv::loadfile_has_playlist_index() {
-            self.command(1, &[c"loadfile", path, c"replace", c"-1", options])
-        } else {
-            self.command(1, &[c"loadfile", path, c"replace", options])
-        };
-        if !load {
+        if !self.begin(path, options) {
             return Vec::new();
         }
-        self.collect(count, request)
-    }
-
-    fn collect(&mut self, count: usize, request: &Request) -> PreviewFrames {
         let deadline = Instant::now() + FRAME_TIMEOUT + SAMPLE_INTERVAL * (count as u32 - 1);
         let mut frames = Vec::with_capacity(count);
-        let mut next_frame = Instant::now();
-        let mut started = false;
-        let mut loaded = false;
-        while !request.is_cancelled() && Instant::now() < deadline {
-            loop {
-                let event = self.event();
-                match event.event_id {
-                    sys::mpv_event_id_MPV_EVENT_NONE => break,
-                    sys::mpv_event_id_MPV_EVENT_START_FILE => started = true,
-                    sys::mpv_event_id_MPV_EVENT_FILE_LOADED if started => loaded = true,
-                    sys::mpv_event_id_MPV_EVENT_END_FILE if started => return frames,
-                    sys::mpv_event_id_MPV_EVENT_COMMAND_REPLY
-                        if event.reply_userdata == 1 && event.error < 0 =>
-                    {
-                        return frames;
-                    }
-                    _ => {}
-                }
+        let mut next = Instant::now();
+        while frames.len() < count {
+            let Ok((pixels, _)) = self.next_frame(next, deadline, &|| request.is_cancelled())
+            else {
+                break;
+            };
+            let mut bgra = pixels.to_vec();
+            // GPUI uploads BGRA directly. Make BGR0's undefined alpha opaque.
+            for alpha in bgra[3..].iter_mut().step_by(4) {
+                *alpha = 255;
             }
-            if self.render.updated() {
-                let due = loaded && self.render.frame_ready() && Instant::now() >= next_frame;
-                if let Some(frame) = self.render.draw(&mut self.pixels, due) {
-                    frames.push(frame);
-                    if frames.len() == count {
-                        break;
-                    }
-                    next_frame = Instant::now() + SAMPLE_INTERVAL;
-                }
-            }
-            thread::sleep(POLL);
+            let Some(buffer) = RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, bgra) else {
+                break;
+            };
+            frames.push(Arc::new(RenderImage::new([Frame::new(buffer)])));
+            next = Instant::now() + SAMPLE_INTERVAL;
         }
         frames
-    }
-
-    fn command(&self, id: u64, args: &[&CStr]) -> bool {
-        let mut args: Vec<_> = args
-            .iter()
-            .map(|arg| arg.as_ptr())
-            .chain([ptr::null()])
-            .collect();
-        // The asynchronous API copies the arguments before returning and does not
-        // block waiting for the renderer to acknowledge a pending frame.
-        unsafe { sys::mpv_command_async(self.mpv.ctx.as_ptr(), id, args.as_mut_ptr()) >= 0 }
-    }
-
-    fn event(&self) -> sys::mpv_event {
-        // A zero timeout makes polling safe on the renderer thread. The event
-        // address remains valid only through the next call to mpv_wait_event.
-        unsafe { *sys::mpv_wait_event(self.mpv.ctx.as_ptr(), 0.0) }
     }
 }
 
@@ -511,113 +425,6 @@ fn near_black(frame: &RenderImage) -> bool {
             .step_by(97)
             .all(|pixel| pixel[..3].iter().all(|channel| *channel < 28))
     })
-}
-
-#[repr(align(64))]
-struct PixelBuffer([u8; BYTES]);
-
-struct SoftwareRender(NonNull<sys::mpv_render_context>);
-
-impl SoftwareRender {
-    fn new(mpv: &Mpv) -> Option<Self> {
-        let mut context = ptr::null_mut();
-        let mut params = [
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
-                c"sw".as_ptr().cast_mut().cast(),
-            ),
-            param(0, ptr::null_mut()),
-        ];
-        let status = unsafe {
-            sys::mpv_render_context_create(&mut context, mpv.ctx.as_ptr(), params.as_mut_ptr())
-        };
-        if status < 0 {
-            return None;
-        }
-        NonNull::new(context).map(Self)
-    }
-
-    fn updated(&self) -> bool {
-        let update = unsafe { sys::mpv_render_context_update(self.0.as_ptr()) };
-        update & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
-    }
-
-    fn frame_ready(&self) -> bool {
-        let mut info = sys::mpv_render_frame_info {
-            flags: 0,
-            target_time: 0,
-        };
-        let code = unsafe {
-            sys::mpv_render_context_get_info(
-                self.0.as_ptr(),
-                param(
-                    sys::mpv_render_param_type_MPV_RENDER_PARAM_NEXT_FRAME_INFO,
-                    ptr::from_mut(&mut info).cast(),
-                ),
-            )
-        };
-        code >= 0
-            && info.flags & u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_PRESENT)
-                != 0
-    }
-
-    fn draw(&self, pixels: &mut PixelBuffer, capture: bool) -> Option<Arc<RenderImage>> {
-        let mut size = [WIDTH as i32, HEIGHT as i32];
-        let mut stride = STRIDE;
-        let mut timed = 0i32;
-        let mut skip = i32::from(!capture);
-        let mut params = [
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_SIZE,
-                size.as_mut_ptr().cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_FORMAT,
-                c"bgr0".as_ptr().cast_mut().cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_STRIDE,
-                ptr::from_mut(&mut stride).cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_POINTER,
-                pixels.0.as_mut_ptr().cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                ptr::from_mut(&mut timed).cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
-                ptr::from_mut(&mut skip).cast(),
-            ),
-            param(0, ptr::null_mut()),
-        ];
-        // The aligned surface and stride remain valid for this synchronous render.
-        let status =
-            unsafe { sys::mpv_render_context_render(self.0.as_ptr(), params.as_mut_ptr()) };
-        if status < 0 || !capture {
-            return None;
-        }
-        let mut bgra = pixels.0.to_vec();
-        // GPUI uploads BGRA directly to its Windows texture atlas. The BGR0
-        // renderer leaves the fourth byte undefined, so make every pixel opaque.
-        for alpha in bgra[3..].iter_mut().step_by(4) {
-            *alpha = 255;
-        }
-        let buffer = RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, bgra)?;
-        Some(Arc::new(RenderImage::new([Frame::new(buffer)])))
-    }
-}
-
-impl Drop for SoftwareRender {
-    fn drop(&mut self) {
-        unsafe { sys::mpv_render_context_free(self.0.as_ptr()) };
-    }
-}
-
-fn param(kind: sys::mpv_render_param_type, data: *mut c_void) -> sys::mpv_render_param {
-    sys::mpv_render_param { type_: kind, data }
 }
 
 #[cfg(test)]

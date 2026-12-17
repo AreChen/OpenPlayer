@@ -16,6 +16,7 @@ struct Entry {
     manifest: String,
     digest: String,
     module: Option<Module>,
+    skill: Option<Module>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,10 +35,11 @@ fn digest(value: &str) -> Result<[u8; 32]> {
     Ok(bytes)
 }
 
-fn parse(source: &str, bytes: &[u8]) -> Result<Vec<Listing>> {
+fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
     let index: Index = serde_json::from_slice(bytes)?;
     ensure!(
-        index.schema == 2
+        matches!(schema, 2 | 3)
+            && index.schema == schema
             && source.eq_ignore_ascii_case(&index.source)
             && (1..=128).contains(&index.entries.len()),
         "Invalid catalog source or size"
@@ -58,7 +60,8 @@ fn parse(source: &str, bytes: &[u8]) -> Result<Vec<Listing>> {
             .context("Missing catalog repository")?;
         let version = Version::parse(&manifest.version)?;
         ensure!(
-            version.pre.is_empty()
+            manifest.api_version == schema
+                && version.pre.is_empty()
                 && entry.tag == format!("v{version}")
                 && format!("{}/{}", repo.owner, repo.name).eq_ignore_ascii_case(source)
                 && seen.insert(manifest.id.clone()),
@@ -89,6 +92,24 @@ fn parse(source: &str, bytes: &[u8]) -> Result<Vec<Listing>> {
             }
             _ => anyhow::bail!("Catalog runtime mismatch"),
         };
+        let skill = match (skill_asset_name(&manifest), entry.skill) {
+            (None, None) => None,
+            (Some(name), Some(file))
+                if name == file.name && (1..=MAX_SKILL).contains(&file.size) =>
+            {
+                digest(&file.digest)?;
+                Some(ReleaseAsset {
+                    file: Asset {
+                        name,
+                        state: "uploaded".into(),
+                        size: file.size,
+                        digest: Some(file.digest),
+                    },
+                    checksum: None,
+                })
+            }
+            _ => anyhow::bail!("Catalog guide mismatch"),
+        };
         if crate::views::check_host(&manifest).is_err()
             || manifest
                 .runtime
@@ -100,27 +121,98 @@ fn parse(source: &str, bytes: &[u8]) -> Result<Vec<Listing>> {
             manifest,
             tag: entry.tag,
             module,
+            skill,
             embedded: None,
         });
     }
     Ok(items)
 }
 
-pub(super) fn fetch(client: &Client, source: &str) -> Result<Vec<Listing>> {
-    let response = client
-        .get(format!(
-            "https://github.com/{source}/releases/latest/download/catalog-v2.json"
-        ))
-        .timeout(Duration::from_secs(12))
-        .send()?
-        .error_for_status()?;
-    parse(source, &small_body(response, RELEASE_LIST_LIMIT)?)
+pub(super) fn fetch(client: &Client, source: &str) -> Result<Option<Vec<Listing>>> {
+    fetch_snapshot(source, |schema| {
+        let response = client
+            .get(format!(
+                "https://github.com/{source}/releases/latest/download/catalog-v{schema}.json"
+            ))
+            .timeout(Duration::from_secs(12))
+            .send()?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(small_body(
+            response.error_for_status()?,
+            RELEASE_LIST_LIMIT,
+        )?))
+    })
+}
+
+fn fetch_snapshot(
+    source: &str,
+    mut get: impl FnMut(u32) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<Listing>>> {
+    for schema in [3, 2] {
+        if let Some(bytes) = get(schema)? {
+            let entries = parse(source, schema, &bytes)?;
+            if !entries.is_empty() || schema == 2 {
+                return Ok(Some(entries));
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn api3_guide_is_digest_bound_and_fallback_requires_an_absent_catalog() -> Result<()> {
+        let source = "Example/repo";
+        let mut m = PluginManifest::from_json(include_bytes!(
+            "../../../../openplayer-plugin-sdk/examples/smart-capture-v3.opplugin.json"
+        ))
+        .map_err(anyhow::Error::msg)?;
+        m.repository = Some(PluginRepository {
+            owner: "Example".into(),
+            name: "repo".into(),
+            manifest: "test.opplugin.json".into(),
+        });
+        let index = |m: &PluginManifest| -> Result<serde_json::Value> {
+            let text = m.to_json().map_err(anyhow::Error::msg)?;
+            let digest = format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())));
+            Ok(
+                json!({"schema":m.api_version,"source":source,"entries":[{"tag":format!("v{}",m.version),"manifest":text,"digest":digest}]}),
+            )
+        };
+        let mut doc = index(&m)?;
+        assert!(parse(source, 3, &serde_json::to_vec(&doc)?).is_err());
+        doc["entries"][0]["skill"] = json!({"name":"test.SKILL.md","size":10,"digest":format!("sha256:{}", "00".repeat(32))});
+        assert_eq!(parse(source, 3, &serde_json::to_vec(&doc)?)?.len(), 1);
+        doc["entries"][0]["skill"]["name"] = json!("../test.SKILL.md");
+        assert!(
+            fetch_snapshot(source, |schema| {
+                assert_eq!(schema, 3);
+                Ok(Some(serde_json::to_vec(&doc)?))
+            })
+            .is_err()
+        );
+        m.api_version = 2;
+        m.minimum_host_version = None;
+        m.ai = None;
+        m.tools.clear();
+        m.provides.clear();
+        let v2 = index(&m)?;
+        let items = fetch_snapshot(source, |schema| {
+            Ok(if schema == 2 {
+                Some(serde_json::to_vec(&v2)?)
+            } else {
+                None
+            })
+        })?
+        .unwrap();
+        assert_eq!(items[0].manifest.api_version, 2);
+        Ok(())
+    }
     #[test]
     fn only_matching_verified_packages_are_accepted() -> Result<()> {
         let text = include_str!("../../../tests/fixtures/api2/subtitle-typography.opplugin.json");
@@ -130,9 +222,9 @@ mod tests {
         let hash = format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())));
         let mut doc = json!({"schema":2,"source":source,"entries":[{"tag":format!("v{}",m.version),"manifest":text,"digest":hash,
             "module":{"name":repo.manifest.replace(PACKAGE_SUFFIX,".wasm"),"size":123,"digest":hash}}]});
-        let parse_doc = |d: &serde_json::Value| parse(&source, &serde_json::to_vec(d).unwrap());
+        let parse_doc = |d: &serde_json::Value| parse(&source, 2, &serde_json::to_vec(d).unwrap());
         assert_eq!(parse_doc(&doc)?.len(), 1);
-        assert!(parse("other/repo", &serde_json::to_vec(&doc)?).is_err());
+        assert!(parse("other/repo", 2, &serde_json::to_vec(&doc)?).is_err());
         for (field, value) in [
             ("tag", json!("v9.0.0")),
             ("digest", json!("bad")),

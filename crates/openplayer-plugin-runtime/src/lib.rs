@@ -1,6 +1,7 @@
-//! SDK 2 package discovery and permission-checked action dispatch.
+//! API 2 and 3 package discovery and permission-checked action dispatch.
 pub mod network;
 pub mod service;
+mod tools;
 mod updates;
 mod views;
 
@@ -22,6 +23,7 @@ use wasmi::{
 
 const PACKAGE_SUFFIX: &str = ".opplugin.json";
 const MAX_MANIFEST: usize = 64 * 1024;
+const MAX_SKILL: usize = 64 * 1024;
 const MAX_SERVICE: usize = 16 * 1024 * 1024;
 fn module_limit(runtime: Option<Runtime>) -> usize {
     if runtime == Some(Runtime::Service) {
@@ -109,6 +111,7 @@ impl Guest {
 
 struct Package {
     manifest: PluginManifest,
+    skill: Option<String>,
     guest: Option<Guest>,
     native: Option<Arc<[u8]>>,
     bundled: bool,
@@ -116,7 +119,13 @@ struct Package {
 }
 
 impl Package {
-    fn new(manifest: PluginManifest, wasm: Option<Vec<u8>>, bundled: bool) -> Result<Self, String> {
+    fn new(
+        manifest: PluginManifest,
+        wasm: Option<Vec<u8>>,
+        skill: Option<String>,
+        bundled: bool,
+    ) -> Result<Self, String> {
+        tools::check_skill(&manifest, skill.as_deref())?;
         if manifest.runtime.is_some() != wasm.is_some() {
             return Err("manifest and guest module disagree".into());
         }
@@ -127,6 +136,9 @@ impl Package {
             digest.update(manifest.to_json()?.as_bytes());
             digest.update([0]);
             digest.update(wasm.as_deref().unwrap_or_default());
+            if let Some(text) = &skill {
+                digest.update(Sha256::digest(text.as_bytes()));
+            }
             format!("{}@{}", manifest.id, hex::encode(digest.finalize()))
         };
         let view = views::check_host(&manifest)?;
@@ -145,6 +157,7 @@ impl Package {
         });
         Ok(Self {
             manifest,
+            skill,
             native,
             guest,
             bundled,
@@ -179,7 +192,7 @@ impl PluginRegistry {
         };
         for &(manifest, wasm) in bundled {
             if let Err(error) = PluginManifest::from_json(manifest)
-                .and_then(|manifest| registry.add(manifest, wasm.map(<[u8]>::to_vec), true))
+                .and_then(|manifest| registry.add(manifest, wasm.map(<[u8]>::to_vec), None, true))
             {
                 registry
                     .diagnostics
@@ -225,9 +238,13 @@ impl PluginRegistry {
     }
 
     fn load_file(&mut self, path: &Path) -> Result<(), String> {
-        let (manifest, wasm) = read_package(path, false)?;
+        let catalog::LocalPackage {
+            manifest,
+            module,
+            skill,
+        } = read_package(path, false)?;
         let id = manifest.id.clone();
-        self.add(manifest, wasm, false)?;
+        self.add(manifest, module, skill, false)?;
         // Keep the approved digest, not the executable, while a service is idle.
         if let Some(package) = self.packages.get_mut(&id)
             && package.manifest.runtime == Some(Runtime::Service)
@@ -249,7 +266,7 @@ impl PluginRegistry {
                 .map(|p| p.manifest().clone())
                 .map_err(|e| format!("{e:#}"));
         }
-        read_package(path, true).map(|(manifest, _)| manifest)
+        read_package(path, true).map(|package| package.manifest)
     }
 
     pub fn load_single(path: &Path) -> Result<Self, String> {
@@ -262,6 +279,7 @@ impl PluginRegistry {
         &mut self,
         manifest: PluginManifest,
         wasm: Option<Vec<u8>>,
+        skill: Option<String>,
         bundled: bool,
     ) -> Result<(), String> {
         if self.packages.contains_key(&manifest.id) {
@@ -269,7 +287,7 @@ impl PluginRegistry {
         }
         let id = manifest.id.clone();
         self.packages
-            .insert(id, Package::new(manifest, wasm, bundled)?);
+            .insert(id, Package::new(manifest, wasm, skill, bundled)?);
         Ok(())
     }
 
@@ -444,10 +462,12 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_package(path: &Path, validate: bool) -> Result<(PluginManifest, Option<Vec<u8>>), String> {
+fn read_package(path: &Path, validate: bool) -> Result<catalog::LocalPackage, String> {
     let stem = package_stem(path).ok_or("expected a .opplugin.json filename")?;
     let bytes = read_file(path, MAX_MANIFEST).map_err(|e| e.to_string())?;
     let manifest = PluginManifest::from_json(&bytes)?;
+    views::check_host(&manifest)?;
+    let skill = tools::read_skill(path.parent().unwrap(), &manifest)?;
     let wasm = if let Some(runtime) = manifest.runtime {
         let wasm_path = path.with_file_name(format!("{stem}.{}", runtime.extension()));
         Some(
@@ -460,7 +480,11 @@ fn read_package(path: &Path, validate: bool) -> Result<(PluginManifest, Option<V
     if validate && let Some(code) = wasm.as_ref() {
         check_module(&manifest, code)?;
     }
-    Ok((manifest, wasm))
+    Ok(catalog::LocalPackage {
+        manifest,
+        module: wasm,
+        skill,
+    })
 }
 
 // Offline package checks deliberately avoid LoadLibrary (even DllMain executes code).

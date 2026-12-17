@@ -1020,6 +1020,78 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(super) fn control_effect(
+        &mut self,
+        id: &str,
+        change: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Result<Value> {
+        let (effect, choice) = if id == "dev.openplayer.dlssnr" {
+            (VideoEffect::NeuralRendering, EffectChoice::NeuralRendering)
+        } else {
+            (
+                VideoEffect::FrameGeneration,
+                EffectChoice::FrameGeneration(FrameGenerationFactor::X2),
+            )
+        };
+        self.prepare_video_effect(effect, id, cx)?;
+        let runtime = self.enhancement_runtime(effect);
+        let installed = match effect {
+            VideoEffect::FrameGeneration => {
+                runtime.join("libxess_fg.dll").is_file() && runtime.join("libxell.dll").is_file()
+            }
+            VideoEffect::NeuralRendering => runtime.join("nvngx_dlssnr.dll").is_file(),
+        };
+        let candidate = installed
+            && self
+                .controller
+                .plugin_local_video()
+                .is_some_and(|(mpv, _)| supports_enhancement(&mpv, self.ui.fps));
+        if change == Some(true) && !candidate {
+            anyhow::bail!("Requires supported local SDR video, GPU and installed runtime")
+        }
+        if let Some(enabled) = change {
+            self.select_video_effect(effect, enabled.then_some(choice), cx);
+        }
+        let panel = self
+            .plugins
+            .video_effect_panel(effect)
+            .context("Effect not installed")?;
+        if change == Some(true) && panel.error.is_some() {
+            anyhow::bail!("GPU runtime unavailable")
+        }
+        let active = panel.selected().is_some() && panel.frame.is_some() && panel.error.is_none();
+        if let Some(enabled) = change {
+            if enabled && !active {
+                return Ok(json!({"status":"accepted"}));
+            }
+            return Ok(json!({"ok":enabled==active}));
+        }
+        Ok(json!({"available":candidate && panel.error.is_none(),"enabled":active}))
+    }
+
+    pub(in crate::player::player_view) fn effect_diagnostics(&self) -> Value {
+        let status = |effect| {
+            self.plugins.video_effect_panel(effect).map(|p| {
+                let state = match p.frame {
+                    _ if p.error.is_some() => "failed",
+                    _ if p.checking.is_some() => "checking",
+                    _ if p.requested.is_none() => "off",
+                    Some(EnhancementFrame::NeuralRendering { original: false }) => "processed",
+                    Some(EnhancementFrame::NeuralRendering { original: true }) => "original",
+                    Some(EnhancementFrame::FrameGeneration {
+                        activity: FrameGenerationActivity::Generating,
+                        ..
+                    }) => "generating",
+                    Some(EnhancementFrame::FrameGeneration { .. }) => "sourceOnly",
+                    _ => "starting",
+                };
+                json!({"state":state,"reason":p.error.as_ref().map(|error|error.label)})
+            })
+        };
+        json!({"dlssnr":status(VideoEffect::NeuralRendering),"xefg":status(VideoEffect::FrameGeneration)})
+    }
+
     fn enhancement_runtime(&self, effect: VideoEffect) -> PathBuf {
         let custom = self.plugins.video_effect_panel(effect).and_then(|panel| {
             let plugin = self.plugins.registry.as_ref()?.plugin(&panel.plugin)?;

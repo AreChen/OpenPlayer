@@ -39,7 +39,7 @@ try {
             $env:RUSTFLAGS = "$rustflags $staticCrt".Trim()
         }
         if (-not $SkipBuild) {
-            cargo build --locked --release -p openplayer-desktop --bin openplayer-desktop
+            cargo build --locked --release -p openplayer-desktop --bin openplayer-desktop -p openplayer-control --bin openplayer-mcp
             if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE" }
         }
         cargo build --locked --release --bins --manifest-path $packManifest --target-dir $packRoot
@@ -75,6 +75,7 @@ try {
     $arguments = @(
         "/DPRODUCT_VERSION=$version"
         "/DPLAYER_EXE=$app"
+        "/DMCP_EXE=$target\release\openplayer-mcp.exe"
         "/DMPV_ZST=$archive"
         "/DMPV_UNPACK=$(Join-Path $packRoot 'release/unpack.exe')"
         "/DZSTD_LICENSE=$(Join-Path $root 'tools/windows-mpv-pack/ZSTD-LICENSE')"

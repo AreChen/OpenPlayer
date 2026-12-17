@@ -29,10 +29,11 @@ fn categories(plugin: &PluginManifest) -> Vec<&'static str> {
     use openplayer_plugin_sdk::Permission::*;
     let has = |permission| plugin.permissions.contains(&permission);
     let mut tags = Vec::new();
-    if plugin
-        .id
-        .split(['.', '-'])
-        .any(|s| s.eq_ignore_ascii_case("ai"))
+    if plugin.ai.as_ref().is_some_and(|ai| ai.supported)
+        || plugin
+            .id
+            .split(['.', '-'])
+            .any(|s| s.eq_ignore_ascii_case("ai"))
         || plugin
             .name
             .get(false)
@@ -77,6 +78,14 @@ fn matches_listing(item: &Listing, tags: &[&str], query: &crate::player::search:
     for action in &m.actions {
         terms.extend([action.label.get(false), action.label.get(true)]);
     }
+    for tool in &m.tools {
+        terms.extend([
+            tool.id.as_str(),
+            tool.description.get(false),
+            tool.description.get(true),
+        ]);
+    }
+    terms.extend(m.provides.iter().map(|offer| offer.capability.as_str()));
     for tag in tags {
         let key = format!("search.{tag}");
         terms.extend(["zh-CN", "en-US"].map(|lang| crate::player::locale::label(lang, &key)));
@@ -413,7 +422,14 @@ impl PlayerView {
                             "remove" | "purge" => {
                                 registry.uninstall(&root, &id)?;
                                 if operation == "purge" {
-                                    super::models::purge(&root.with_file_name("speech"))?;
+                                    if registry
+                                        .plugin(&id)
+                                        .is_some_and(super::views::library::applies)
+                                    {
+                                        super::views::library::purge(&root, &id)?;
+                                    } else {
+                                        super::models::purge(&root.with_file_name("speech"))?;
+                                    }
                                 }
                             }
                             "import" => {
@@ -898,6 +914,11 @@ impl PlayerView {
             })
             .when(!reg.is_bundled(id), |row| {
                 if self.plugins.center.confirm.as_ref() == Some(id) && can_purge(reg, id) {
+                    if super::views::library::applies(plugin) {
+                        return row
+                            .child(b("remove", "plugins.removeKeepData"))
+                            .child(b("purge", "plugins.removeData"));
+                    }
                     return row
                         .child(b("remove", "center.keep"))
                         .child(b("purge", "center.purge"));
@@ -914,10 +935,12 @@ impl PlayerView {
     }
 }
 fn can_purge(reg: &PluginRegistry, id: &str) -> bool {
-    reg.plugins()
-        .filter(|m| super::studio::speech_service(m))
-        .map(|m| m.id.as_str())
-        .eq([id])
+    reg.plugin(id).is_some_and(super::views::library::applies)
+        || reg
+            .plugins()
+            .filter(|m| super::studio::speech_service(m))
+            .map(|m| m.id.as_str())
+            .eq([id])
 }
 fn compatibility(m: &PluginManifest) -> String {
     let version = openplayer_plugin_runtime::PluginRegistry::minimum_host_version(m)
@@ -927,6 +950,7 @@ fn compatibility(m: &PluginManifest) -> String {
         Some(Runtime::Wasm) => "Wasm",
         Some(Runtime::Native) => "Native · Win64",
         Some(Runtime::Service) => "Service · Win64",
+        None if m.api_version == 3 => "API 3",
         None => "API 2",
     };
     format!("{engine}   ·   OpenPlayer ≥ {version}")

@@ -4,10 +4,113 @@ use crate::player::{
     theme::icon,
     widgets::{icon_button_box, item_id, text_button, tooltip},
 };
-use gpui::{Div, FontWeight, MouseButton, Window, div, px};
+use gpui::{
+    Div, FontWeight, MouseButton, ObjectFit, StyledImage, Window, div, img, px, uniform_list,
+};
 use openplayer_plugin_sdk::Placement;
 
 impl PlayerView {
+    fn page_rows(
+        &self,
+        range: std::ops::Range<usize>,
+        columns: usize,
+        row_height: f32,
+        cx: &Context<Self>,
+    ) -> Vec<Div> {
+        let palette = self.palette;
+        let Some(session) = &self.plugins.view else {
+            return vec![];
+        };
+        let Some(page) = session.components.iter().find_map(|c| match c {
+            Component::Page { page } => Some(page),
+            _ => None,
+        }) else {
+            return vec![];
+        };
+        let grid = matches!(page.layout, openplayer_plugin_sdk::PageLayout::Grid { .. });
+        let busy = session.working || session.job.is_some();
+        range
+            .map(|index| {
+                let mut row = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .h(px(row_height))
+                    .gap_1()
+                    .pb_1();
+                for column in 0..columns {
+                    let Some(item) = page.items.get(index * columns + column) else {
+                        row = row.child(div().flex_1());
+                        continue;
+                    };
+                    let id = item.id.clone();
+                    let destination = item.page.clone().unwrap_or_else(|| id.clone());
+                    let cover = item.image.as_ref().and_then(|id| session.covers.get(id));
+                    let card = div()
+                        .id(item_id("page-item", &id))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .rounded(px(9.))
+                        .bg(palette.control)
+                        .p_1()
+                        .gap_1()
+                        .overflow_hidden()
+                        .when(grid, |tile| {
+                            tile.child(
+                                div()
+                                    .w_full()
+                                    .h(px(70.))
+                                    .bg(palette.surface)
+                                    .rounded(px(6.))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(if let Some(image) = cover {
+                                        img(image.clone())
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover)
+                                            .into_any_element()
+                                    } else {
+                                        icon("frames", palette.faint, 22.).into_any_element()
+                                    }),
+                            )
+                        })
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(item.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(palette.muted)
+                                .text_size(px(11.))
+                                .child(item.detail.clone()),
+                        )
+                        .when(!busy, |tile| {
+                            tile.cursor_pointer()
+                                .hover(|e| e.bg(palette.accent_soft))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.guest_event(
+                                        ViewEvent::Click {
+                                            id: destination.clone(),
+                                        },
+                                        cx,
+                                    )
+                                }))
+                        });
+                    row = row.child(card);
+                }
+                row
+            })
+            .collect::<Vec<_>>()
+    }
+
     pub(in crate::player::player_view) fn guest_panel(
         &mut self,
         now: Duration,
@@ -115,6 +218,62 @@ impl PlayerView {
                 );
             }
             match component {
+                Some(Component::Page { page }) => {
+                    let columns = match page.layout {
+                        openplayer_plugin_sdk::PageLayout::Grid { columns } => {
+                            let available = if detached { viewport.width } else { width };
+                            usize::from(columns)
+                                .min(((f32::from(available) - 32.) / 118.).max(1.) as usize)
+                        }
+                        openplayer_plugin_sdk::PageLayout::List {} => 1,
+                    };
+                    let grid =
+                        matches!(page.layout, openplayer_plugin_sdk::PageLayout::Grid { .. });
+                    let row_height = if grid { 128. } else { 60. };
+                    let rows = page.items.len().div_ceil(columns);
+                    let title = div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(page.title.clone()),
+                        )
+                        .when(!page.items.is_empty(), |row| {
+                            row.child(div().text_color(palette.muted).text_size(px(11.)).child(
+                                format!(
+                                    "{}–{} / {}",
+                                    page.offset.saturating_add(1),
+                                    page.offset as usize + page.items.len(),
+                                    page.total
+                                ),
+                            ))
+                        });
+                    body = body.child(title);
+                    if rows == 0 {
+                        continue;
+                    }
+                    let key = item_id(
+                        "plugin-page",
+                        &format!("{}-{}-{columns}", page.page, page.offset),
+                    );
+                    body = body.child(
+                        uniform_list(
+                            key,
+                            rows,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                this.page_rows(range, columns, row_height, cx)
+                            }),
+                        )
+                        .flex_none()
+                        .w_full()
+                        .h(px((rows as f32 * row_height).min(390.))),
+                    );
+                }
                 Some(Component::Tabs { items, active }) => {
                     let mut bar = div()
                         .flex_none()

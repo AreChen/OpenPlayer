@@ -4,7 +4,7 @@ mod listing;
 mod locations;
 mod motion;
 mod preview_state;
-mod previews;
+pub(super) mod previews;
 mod search;
 mod view;
 

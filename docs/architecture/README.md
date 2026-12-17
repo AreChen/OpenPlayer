@@ -1,6 +1,6 @@
 # Desktop architecture
 
-[OpenPlayer 2.x roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [Regression checks](regression-checks.md)
+[OpenPlayer roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [Regression checks](regression-checks.md)
 
 The desktop binary has one GPUI Fast window. The plugin controls use GPUI Kit 1.0's `gpui-base` with the `gpui-fast` feature for switches and progress. Playback controls, settings, the playlist, the file browser and its previews use the same Rust views on each platform. libmpv starts on first playback. Stopping releases the main playback core, and closing the browser releases the preview decoder. [Player sources](../../apps/desktop/native/src/player/)
 
@@ -26,7 +26,7 @@ The release checker filters the stable GitHub releases by installed major versio
 - [Windows presentation](../../apps/desktop/native/src/player/video.rs) and [Unix presentation](../../apps/desktop/native/src/player/video_unix.rs) share the UI. Profile [Windows effects](../../crates/openplayer-video-effects/src/frame_generation.rs) first. Preserve seek, resize and loop recovery as well as ordinary playback on both paths.
 - Windows checks the shared input fence before querying DXGI. When NR and XeMFG are both active, one redraw can retry an eligible frame without shifting the NR clock. At 6×, up to four native presents may remain when the next input starts. Timeline and multiplier changes still require a full drain. Set `OPENPLAYER_XEMFG_TRACE=1` to log stages taking at least 2 ms.
 - Starting with 2.3.0, a clean desktop profile has zero installed plugins. Opening Discover fetches repository metadata. Only an explicit install fetches plugin code. The host retains shared capture, track styling, stream, service and video APIs. Test packages under crates/openplayer-plugin-runtime/tests/fixtures never ship with the desktop.
-- Keep plugin requests behind the [SDK contract](../plugins/native-sdk.md). Validate permissions and arguments in the host, then test both an existing package and the new behavior. The [2.x roadmap](roadmap.md) tracks planned extensions separately.
+- Keep plugin requests behind the [SDK contract](../plugins/native-sdk.md). Validate permissions and arguments in the host, then test both an existing package and the new behavior. The [3.0 control guide](control-3.md) describes the opt-in local server, client registration and saved workflows. See the [acceptance plan](roadmap-3.0.md) for the release checklist.
 
 ## Build
 
@@ -45,7 +45,7 @@ cargo test --locked --workspace
 
 ## GitHub releases
 
-Pushing a stable `v2.x.y` tag builds five packages and stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the four installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares the uploaded files to the validated artifacts before marking the release Latest. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
+Pushing a stable `v2.x.y` or `v3.x.y` tag builds five packages and stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the four installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares the uploaded files to the validated artifacts before marking the release Latest. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
 
 For a verification-only build, leave the dispatch options clear. For a separately approved release, stage a draft and then run the existing `publish` option with its candidate run ID and native acceptance URL.
 

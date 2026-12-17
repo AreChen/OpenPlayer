@@ -10,6 +10,13 @@ authors.workspace = true
 name = "openplayer_desktop_lib"
 
 [dependencies]
+openplayer-automation = { path = "../../../crates/openplayer-automation" }
+openplayer-integration = { path = "../../../crates/openplayer-integration" }
+openplayer-media-tools = { path = "../../../crates/openplayer-media-tools" }
+base64 = "0.23"
+redb = "5"
+jiff = "1"
+openplayer-control = { path = "../../../crates/openplayer-control" }
 reqwest = { version = "0.13.3", default-features = false, features = ["http2", "native-tls", "system-proxy"] }
 openplayer-updater = { path = "../../../crates/openplayer-updater" }
 openplayer-plugin-runtime = { path = "../../../crates/openplayer-plugin-runtime" }
@@ -99,5 +106,3 @@ embed-resource = "3"
 
 [dev-dependencies]
 http = "1"
-# The package profile probe reads the on-disk format independently of the player.
-redb = "5"

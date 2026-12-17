@@ -45,6 +45,8 @@ Windows x64 用户可以在 **AI 实时字幕**中填写自己的 Responses 兼�
 
 ## 从源码运行
 
+3.0.0 源码新增[本地控制、助手接入和自动化](docs/architecture/control-3.zh-CN.md)，AI 接入默认关闭。调试版测试接入前，在仓库根目录执行 `cargo build --locked -p openplayer-control --bin openplayer-mcp` 构建配套程序。
+
 `main` 上的 Windows、macOS 和 Linux 共用 Rust 编写的 GPUI Fast 界面。Windows 通过 D3D11 合成视频，macOS 和 Linux 使用 libmpv 软件渲染接口将视频帧放入 GPUI 窗口。
 
 安装 Rust 1.100.0 和对应平台的 libmpv 开发文件后，在仓库根目录运行以下命令。[构建依赖](docs/architecture/README.md#build)

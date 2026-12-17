@@ -1,0 +1,12 @@
+[package]
+name = "openplayer-automation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local confirmed OpenPlayer schedules and resumable workflows"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+time = "0.3"

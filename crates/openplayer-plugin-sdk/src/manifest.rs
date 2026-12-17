@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{API_VERSION, ImageFormat, RecordingEncoding, RecordingFormat, SubtitleStyleSetting};
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalizedText {
     pub en: String,
@@ -34,7 +34,7 @@ impl LocalizedText {
     }
 }
 
-fn human_text(text: &str, limit: usize) -> bool {
+pub(crate) fn human_text(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
 }
 
@@ -59,6 +59,10 @@ pub enum Permission {
     SubtitleStyle,
     FrameGeneration,
     NeuralRendering,
+    /// List media within a directory selected and authorized by the user.
+    MediaList,
+    /// Read frame content independently of the ability to save a capture.
+    FrameRead,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -325,7 +329,7 @@ impl PluginRepository {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginManifest {
     pub api_version: u32,
@@ -353,6 +357,16 @@ pub struct PluginManifest {
     pub playback_control: Option<PlaybackControl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panel_contributions: Vec<PanelContribution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_host_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<crate::AiSupport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<crate::ToolDeclaration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<crate::CapabilityProvider>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<crate::CapabilityRequirement>,
 }
 
 pub(crate) fn identifier(text: &str) -> bool {
@@ -375,7 +389,7 @@ impl PluginManifest {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.api_version != API_VERSION {
+        if !matches!(self.api_version, API_VERSION | crate::API_VERSION_3) {
             return Err(format!("unsupported plugin API {}", self.api_version));
         }
         if !identifier(&self.id) || !self.id.contains('.') {
@@ -427,7 +441,10 @@ impl PluginManifest {
         {
             let version =
                 semver::Version::parse(minimum_host_version).map_err(|e| e.to_string())?;
-            if version.major != 2 || version.minor < 3 || !version.pre.is_empty() {
+            if version < semver::Version::new(2, 3, 0)
+                || version.major > 3
+                || !version.pre.is_empty()
+            {
                 return Err("Expected a stable service host version >= 2.3.0".into());
             }
         }
@@ -498,11 +515,11 @@ impl PluginManifest {
             validate_action_references("panel contribution", &contribution.actions, &ids)?;
             if matches!(contribution.slot,PanelSlot::BrowserMedia | PanelSlot::BrowserFolder)
                 && (!self.permissions.contains(&Permission::BrowserSelection)
-                    || !self.actions_for(&contribution.actions).all(|a|matches!(&a.command,HostAction::OpenView{view} if semver::Version::parse(&view.minimum_host_version).is_ok_and(|v|v.minor>=2)))) {
+                    || !self.actions_for(&contribution.actions).all(|a|matches!(&a.command,HostAction::OpenView{view} if semver::Version::parse(&view.minimum_host_version).is_ok_and(|v|v>=semver::Version::new(2,2,0))))) {
                 return Err("browser contributions require browserSelection and a 2.2 view".into());
             }
         }
-        Ok(())
+        self.validate_extensions()
     }
 
     pub fn from_json(bytes: &[u8]) -> Result<Self, String> {

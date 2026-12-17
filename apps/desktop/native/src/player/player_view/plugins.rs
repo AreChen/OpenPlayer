@@ -1,3 +1,4 @@
+mod automation;
 mod capture;
 mod center;
 mod job;
@@ -52,7 +53,7 @@ pub(super) struct PluginPanel {
     studio: studio::Studio,
     model_transfer: Option<models::Transfer>,
     pub(super) view: Option<views::Session>,
-    registry: Option<Arc<PluginRegistry>>,
+    pub(super) registry: Option<Arc<PluginRegistry>>,
     busy: bool,
     message: Option<String>,
     expanded_plugin: Option<String>,
@@ -175,6 +176,8 @@ impl PlayerView {
         self.plugins.service_job = None;
         self.plugins.restore_catalog_updates(&registry);
         self.plugins.registry = Some(Arc::new(registry));
+        self.schedule_plan(cx);
+        self.refresh_control_plugins(cx);
         if let Some(tab) = self.plugins.pending_tab.take()
             && self.ui.settings.as_deref() == Some("plugins")
         {
@@ -197,6 +200,7 @@ impl PlayerView {
         }
         let enabled = self.is_plugin_enabled(registry, id);
         self.controller.set_plugin_enabled(key, !enabled);
+        self.refresh_control_plugins(cx);
         if enabled
             && self
                 .plugins
@@ -229,7 +233,7 @@ impl PlayerView {
         self.plugins.message = None;
     }
 
-    fn is_plugin_enabled(&self, registry: &PluginRegistry, id: &str) -> bool {
+    pub(super) fn is_plugin_enabled(&self, registry: &PluginRegistry, id: &str) -> bool {
         registry
             .approval_key(id)
             .is_some_and(|key| self.controller.plugin_enabled(key, registry.is_bundled(id)))

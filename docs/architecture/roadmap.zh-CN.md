@@ -1,4 +1,4 @@
-# OpenPlayer 2.x 技术架构与开发路线图
+# OpenPlayer 技术架构与开发路线图
 
 [English](roadmap.md) · [当前架构与构建](README.md) · [已发布的 SDK](../plugins/native-sdk.md) · [回归检查](regression-checks.md)
 
@@ -6,7 +6,20 @@ OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，�
 
 **[2.5.0](../releases/v2.5.0.md) 已发布，包含播放体验优化和 Windows 画面调节。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
 
-## 从哪里出发
+## 接下来的版本
+
+[3.0.0 开发与本地验收计划](roadmap-3.0.zh-CN.md)收录原定 2.6.0 的功能。开发期间使用本地测试包，正式发布前由项目维护者在本机试用，不公开发布 Beta 或 RC。
+
+| 版本 | 范围 |
+| --- | --- |
+| **2.5.1** | 增加可选的 3.x 升级入口，保留 2.x 常规更新 |
+| **3.0.0** | 原生 MCP、四种 AI 客户端、SDK 3 与 API 2 兼容、定时任务与高级跨插件自动化、九个现有官方插件升级及独立媒体库插件 |
+| **3.0.x** | 稳定性、性能和兼容性修复 |
+| **3.1.0** | 网络媒体来源，优先考虑 NAS、WebDAV、Jellyfin 与 Emby 插件 |
+
+3.1.0 的安排为暂定方向。插件可以独立提前发布。
+
+## 2.x 里程碑与技术参考
 
 以 [2.1.1](../releases/v2.1.1.md) 为[本次同机对照](../../tools/benchmarks/windows-2.2.0.md)。[SDK 2.2](../plugins/video-providers.md) 延续 API 2。字幕排版、片段导出和 IPTV 使用 Wasm，截图、录制和编码由宿主提供。Windows x64 上，NR 与 XeMFG 分别由独立 DLL 调用厂商运行库。宿主负责设备、纹理、调度和呈现。增强管线当前只接收 8 位 SDR，HDR 和高位深视频使用普通播放。
 

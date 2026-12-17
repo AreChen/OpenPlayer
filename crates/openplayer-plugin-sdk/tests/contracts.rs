@@ -32,6 +32,7 @@ fn subtitles() -> PluginManifest {
         }],
         playback_control: None,
         panel_contributions: Vec::new(),
+        ..Default::default()
     }
 }
 

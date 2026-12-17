@@ -2,7 +2,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$root"
-cargo build --release --locked --bin openplayer-desktop
+cargo build --release --locked --bin openplayer-desktop --bin openplayer-mcp
 metadata=$(cargo metadata --no-deps --format-version=1)
 target=$(jq -r '.target_directory' <<< "$metadata")
 version=$(jq -r '.packages[] | select(.name=="openplayer-desktop") | .version' <<< "$metadata")
@@ -14,6 +14,7 @@ trap 'rm -rf -- "$work"' EXIT
 tree="$work/deb"
 desktop=dev.openplayer.app.desktop
 icon=apps/desktop/native/icons/128x128.png
+install -Dm755 "$target/release/openplayer-mcp" "$tree/usr/bin/openplayer-mcp"
 install -Dm755 "$target/release/openplayer-desktop" "$tree/usr/bin/openplayer-desktop"
 install -Dm644 "$icon" "$tree/usr/share/icons/hicolor/128x128/apps/openplayer.png"
 install -Dm644 LICENSE "$tree/usr/share/doc/open-player/copyright"
@@ -39,6 +40,7 @@ chmod +x "$tool"
 export APPIMAGE_EXTRACT_AND_RUN=1
 export OUTPUT="$bundle/appimage/$stem"_amd64.AppImage
 appdir="$work/AppDir"
+install -Dm755 "$target/release/openplayer-mcp" "$appdir/usr/bin/openplayer-mcp"
 install -Dm644 "$tree/usr/share/doc/open-player/copyright" "$appdir/usr/share/doc/open-player/copyright"
 cp -R /usr/share/doc/libmpv2 "$appdir/usr/share/doc/"
 "$tool" --appdir "$appdir" --executable "$target/release/openplayer-desktop" \
