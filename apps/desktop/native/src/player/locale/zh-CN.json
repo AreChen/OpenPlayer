@@ -207,6 +207,13 @@
     "switchToHardware": "切换到硬件解码"
   },
   "plugins": {
+    "aiTools": "AI 工具",
+    "aiUnsupported": "此插件不支持 AI 调用",
+    "aiDisabled": "启用插件后可用",
+    "aiOff": "AI 接入已关闭",
+    "aiPrivate": "无痕播放期间暂停调用",
+    "aiOffline": "MCP 服务未连接",
+    "aiExposed": "已向助手开放",
     "enabled": "已启用",
     "disabled": "已停用",
     "nativeTrust": "此程序拥有当前账户的完整权限。请仅启用来源可信的代码。",

@@ -20,6 +20,90 @@ use crate::player::{
 
 pub(super) const METADATA_LABEL_WIDTH: Pixels = px(68.);
 
+pub(super) fn supports_ai(plugin: &PluginManifest) -> bool {
+    plugin.ai.as_ref().is_some_and(|ai| ai.supported) && !plugin.tools.is_empty()
+}
+
+impl PlayerView {
+    pub(super) fn ai_tool_badge(&self, plugin: &PluginManifest) -> Option<Div> {
+        let p = self.palette;
+        supports_ai(plugin).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .rounded(px(6.))
+                .px_2()
+                .py(px(2.))
+                .bg(p.accent_soft)
+                .text_color(p.accent)
+                .text_size(px(11.))
+                .child(icon("sparkles", p.accent, 13.))
+                .child(format!("AI · {}", plugin.tools.len()))
+        })
+    }
+
+    fn ai_tool_details(&self, plugin: &PluginManifest, enabled: bool, chinese: bool) -> Div {
+        let p = self.palette;
+        let line = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .text_size(px(12.));
+        if !supports_ai(plugin) {
+            return line
+                .text_color(p.muted)
+                .child(self.ui.label("plugins.aiUnsupported"));
+        }
+        // Exposure describes tool discovery. Individual actions can still require
+        // a loaded video, hardware, a model or other runtime prerequisites.
+        let status = if !enabled {
+            "plugins.aiDisabled"
+        } else if !self.control.policy.enabled {
+            "plugins.aiOff"
+        } else if self.controller.control_blocked() {
+            "plugins.aiPrivate"
+        } else if !self.control.serving() {
+            "plugins.aiOffline"
+        } else {
+            "plugins.aiExposed"
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded(px(8.))
+            .bg(p.control)
+            .child(
+                line.child(icon("sparkles", p.accent, 14.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.ui.label("plugins.aiTools")),
+                    )
+                    .child(div().text_color(p.muted).child(self.ui.label(status))),
+            )
+            .children(plugin.tools.iter().map(|t| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .text_size(px(12.))
+                    .child(div().size(px(4.)).flex_none().rounded_full().bg(p.accent))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(t.description.get(chinese).to_owned()),
+                    )
+            }))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DetailMotion {
     state: MotionState,
@@ -304,6 +388,7 @@ impl PlayerView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name.clone()),
             )
+            .children(self.ai_tool_badge(plugin))
             .when(wide, |el| {
                 el.when_some(plugin.author.as_ref(), |el, author| {
                     el.child(
@@ -417,6 +502,7 @@ impl PlayerView {
                         .child(description.get(chinese).to_owned()),
                 )
             })
+            .child(self.ai_tool_details(plugin, enabled, chinese))
             .when(!wide, |el| {
                 el.when_some(plugin.author.as_ref(), |el, author| {
                     el.child(
@@ -623,4 +709,21 @@ fn actionable_plugin_diagnostics_keep_file_and_field() {
         plugin_diagnostic("en-US", "digest mismatch"),
         "digest mismatch"
     );
+}
+
+#[test]
+fn ai_badges_require_a_declaration_and_tools_not_just_a_name() {
+    let mut plugin = PluginManifest::from_json(include_bytes!(
+        "../../../../../../../crates/openplayer-plugin-sdk/examples/smart-capture-v3.opplugin.json"
+    ))
+    .unwrap();
+    assert!(supports_ai(&plugin));
+    plugin.name.en = "AI Capture".to_owned();
+    plugin.ai.as_mut().unwrap().supported = false;
+    assert!(!supports_ai(&plugin));
+    plugin.ai.as_mut().unwrap().supported = true;
+    plugin.tools.clear();
+    assert!(!supports_ai(&plugin));
+    plugin.ai = None;
+    assert!(!supports_ai(&plugin));
 }

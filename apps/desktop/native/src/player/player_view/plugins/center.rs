@@ -29,17 +29,7 @@ fn categories(plugin: &PluginManifest) -> Vec<&'static str> {
     use openplayer_plugin_sdk::Permission::*;
     let has = |permission| plugin.permissions.contains(&permission);
     let mut tags = Vec::new();
-    if plugin.ai.as_ref().is_some_and(|ai| ai.supported)
-        || plugin
-            .id
-            .split(['.', '-'])
-            .any(|s| s.eq_ignore_ascii_case("ai"))
-        || plugin
-            .name
-            .get(false)
-            .split_whitespace()
-            .any(|s| s.eq_ignore_ascii_case("ai"))
-    {
+    if super::settings::supports_ai(plugin) {
         tags.push("ai");
     }
     if has(SubtitleRead) || has(SubtitleWrite) || has(SubtitleStyle) {
@@ -545,6 +535,7 @@ impl PlayerView {
                     ))
                     .child(div().text_sm().text_color(p.muted).child(m.id.clone()))
                     .child(div().text_sm().text_color(p.muted).child(compatibility(m)))
+                    .children(self.ai_tool_badge(m))
                     .child(div().text_sm().child(perms))
                     .child(
                         div()
@@ -853,16 +844,18 @@ impl PlayerView {
                         item.source(),
                         compatibility(plugin)
                     )))
-                    .child(row().children(tags.iter().map(|tag| {
-                        div()
-                            .px_2()
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .bg(p.strong)
-                            .text_color(p.accent)
-                            .text_size(px(11.))
-                            .child(self.ui.label(&format!("search.{tag}")))
-                    })))
+                    .child(row().children(self.ai_tool_badge(plugin)).children(
+                        tags.iter().filter(|tag| **tag != "ai").map(|tag| {
+                            div()
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .bg(p.strong)
+                                .text_color(p.accent)
+                                .text_size(px(11.))
+                                .child(self.ui.label(&format!("search.{tag}")))
+                        }),
+                    ))
                     .when_some(plugin.description.as_ref(), |d, desc| {
                         d.child(div().text_size(px(13.)).child(desc.get(zh).to_string()))
                     })

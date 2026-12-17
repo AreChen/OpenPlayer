@@ -207,6 +207,13 @@
     "switchToHardware": "Switch to hardware decoding"
   },
   "plugins": {
+    "aiTools": "AI tools",
+    "aiUnsupported": "No AI tools in this plugin",
+    "aiDisabled": "Enable the plugin to use its tools",
+    "aiOff": "AI access is off",
+    "aiPrivate": "Hidden during private playback",
+    "aiOffline": "MCP server offline",
+    "aiExposed": "Exposed to assistants",
     "enabled": "Enabled",
     "disabled": "Disabled",
     "nativeTrust": "This program runs with your account permissions. Only enable code from a trusted source.",

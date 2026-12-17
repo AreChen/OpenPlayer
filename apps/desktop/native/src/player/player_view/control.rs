@@ -60,6 +60,10 @@ pub(in crate::player) struct Control {
     server: Option<Server>,
 }
 impl Control {
+    pub(super) fn serving(&self) -> bool {
+        self.policy.enabled && self.server.is_some()
+    }
+
     pub(super) fn load(profile: PathBuf) -> Self {
         let policy = fs::read(profile.join("control.json"))
             .ok()
