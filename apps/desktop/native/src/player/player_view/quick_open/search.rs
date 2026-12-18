@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{AppContext, Context, Entity, Subscription, Task, Window};
+use gpui::{Context, Entity, Subscription, Task, Window};
 use ignore::{DirEntry, WalkBuilder, WalkState};
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
@@ -106,7 +106,7 @@ impl PlayerView {
             return;
         }
         let search = picker.search.get_or_insert_with(|| {
-            let input = cx.new(|cx| AddressInput::new(String::new(), cx));
+            let input = AddressInput::inline(String::new(), cx);
             let observer = cx.observe(&input, |view, input, cx| {
                 if let Some(text) = input.read(cx).unmarked_text() {
                     view.update_quick_search(search_tokens(text), cx);

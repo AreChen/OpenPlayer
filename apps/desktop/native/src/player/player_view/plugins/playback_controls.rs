@@ -43,13 +43,15 @@ fn control_actions(plugin: &PluginManifest) -> impl Iterator<Item = &Action> {
         .filter(|action| action_supported(&action.command))
 }
 
-fn panel_action(plugin: &PluginManifest) -> Option<(&Action, NativePanel)> {
+// Only direct panel/view openers may skip the menu. A lone command can
+// still have side effects, for example starting a recording.
+fn direct_action(plugin: &PluginManifest) -> Option<&Action> {
     let mut actions = control_actions(plugin);
     let action = actions.next()?;
-    actions
-        .next()
-        .is_none()
-        .then_some((action, action.command.panel()?))
+    (actions.next().is_none()
+        && (action.command.panel().is_some()
+            || matches!(action.command, HostAction::OpenView { .. })))
+    .then_some(action)
 }
 
 #[cfg(windows)]
@@ -228,9 +230,22 @@ impl PlayerView {
                 && matches!(&self.plugins.playback_control_popup, Some(PlaybackControlPopup::Plugin { id: opened, .. }) if opened == id)
             {
                 self.close_playback_control_popup();
-            } else if let Some((action, panel)) = panel_action(plugin) {
-                if toggle
-                    && panel == NativePanel::SubtitleStyle
+            } else if let Some(action) = direct_action(plugin) {
+                if matches!(action.command, HostAction::OpenView { .. }) {
+                    let action = action.id.clone();
+                    self.close_playback_control_popup();
+                    if let Some(session) = self
+                        .plugins
+                        .view
+                        .as_mut()
+                        .filter(|s| s.playback_sidebar(id, &action))
+                    {
+                        session.show_sidebar(toggle);
+                    } else {
+                        self.run_plugin_action(id.to_owned(), action, ActionOrigin::Playback, cx);
+                    }
+                } else if toggle
+                    && action.command.panel() == Some(NativePanel::SubtitleStyle)
                     && self.plugins.active_track_plugin.as_deref() == Some(id)
                 {
                     self.close_track_plugin(cx);
@@ -337,9 +352,12 @@ impl PlayerView {
             .into_iter()
             .take(direct)
             .map(|plugin| {
+                let direct = direct_action(plugin);
                 let opened = matches!(current, Some(PlaybackControlPopup::Plugin { id, .. }) if id == &plugin.id)
-                    || self.plugins.active_track_plugin.as_deref() == Some(plugin.id.as_str());
-                let panel = panel_action(plugin).map(|(_, panel)| panel);
+                    || self.plugins.active_track_plugin.as_deref() == Some(plugin.id.as_str())
+                    || direct.is_some_and(|action| self.plugins.view.as_ref().is_some_and(|s|
+                        s.playback_sidebar(&plugin.id, &action.id) && s.sidebar_visible()));
+                let panel = direct.and_then(|action| action.command.panel());
                 let recording = self.controller.recording_plugin().is_some_and(|owner| {
                     owner == plugin.id || panel == Some(NativePanel::Capture)
                 });
@@ -552,7 +570,10 @@ impl PlayerView {
                 .rounded(px(14.))
                 .border_1()
                 .border_color(palette.line)
-                .bg(palette.strong)
+                .bg(match popup {
+                    PlaybackControlPopup::Overflow => palette.transport,
+                    PlaybackControlPopup::Plugin { id, .. } => self.plugin_panel_background(id),
+                })
                 .shadow_md()
                 .occlude()
                 .child(
@@ -576,5 +597,55 @@ impl PlayerView {
                         .child(content),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openplayer_plugin_sdk::{Placement, PlaybackControl, View};
+
+    #[test]
+    fn only_single_view_or_panel_openers_bypass_the_playback_menu() {
+        let mut plugin = PluginManifest {
+            playback_control: Some(PlaybackControl {
+                icon: PlaybackControlIcon::Frames,
+                actions: vec!["open".into()],
+                default_visible: false,
+            }),
+            actions: vec![
+                Action {
+                    id: "open".into(),
+                    label: Default::default(),
+                    command: HostAction::OpenView {
+                        view: View {
+                            minimum_host_version: "3.1.0".into(),
+                            placement: Placement::Workspace,
+                            events: vec![],
+                        },
+                    },
+                },
+                Action {
+                    id: "capture".into(),
+                    label: Default::default(),
+                    command: HostAction::CaptureScreenshot,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(direct_action(&plugin).unwrap().id, "open");
+        plugin
+            .playback_control
+            .as_mut()
+            .unwrap()
+            .actions
+            .push("capture".into());
+        assert!(direct_action(&plugin).is_none());
+        plugin.playback_control.as_mut().unwrap().actions.remove(0);
+        assert!(direct_action(&plugin).is_none());
+        plugin.actions[1].command = HostAction::OpenPanel {
+            panel: NativePanel::Capture,
+        };
+        assert_eq!(direct_action(&plugin).unwrap().id, "capture");
     }
 }

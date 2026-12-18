@@ -10,7 +10,7 @@ use super::{
     window_layout::COMPACT_WIDTH,
 };
 
-fn panel_bottom(width: Pixels, regular: f32) -> Pixels {
+pub(super) fn panel_bottom(width: Pixels, regular: f32) -> Pixels {
     px(if width < COMPACT_WIDTH { 98. } else { regular })
 }
 
@@ -354,7 +354,11 @@ impl PlayerView {
             .opacity(motion.target().alpha())
             .w(px(width).min(viewport.width - px(20.)))
             .rounded(px(14.))
-            .bg(palette.strong)
+            .bg(if matches!(panel, MediaPanel::Tracks) {
+                self.track_panel_background()
+            } else {
+                palette.transport
+            })
             .border_1()
             .border_color(palette.line)
             .occlude()

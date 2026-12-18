@@ -5,9 +5,17 @@
 Use [Smart capture](examples/smart-capture-v3.opplugin.json) as a complete API 3 example. Copy it into a new project as `manifest.json` and place [the matching guide](examples/smart-capture-skill.md) at `skills/smart-capture/SKILL.md` inside that project. Its one command saves the current screenshot using the player's capture settings. The tool example uses an empty input object and a boolean `saved` result. Only report success after checking the real outcome.
 
 - Set `apiVersion` to 3 and `minimumHostVersion` to the full required player version, for example `3.0.0`. Keep package `version` and capability versions independent. Use a stable plugin ID and localized `en` and `zhCn` names and action labels.
-- Declare `ai` explicitly. Use `{"supported":false}` for a plugin without assistant access. For AI support, include the relative Skill path, a static Markdown file and typed tools. End users must enable the plugin and authorize AI separately. Existing API 2 manifests retain their action entry point and have no default AI exposure.
+- Declare `ai` explicitly. Use `{"supported":false}` for a plugin without assistant access. For AI support, include the relative Skill path, a static Markdown file and typed tools. In OpenPlayer 3.1, new plugins installed through Discover or confirmed local imports start enabled. AI access remains a separate user choice and starts off. Existing API 2 manifests retain their action entry point and have no default AI exposure.
 - Map each tool's `action` to a declared action. Check the command's permission in both plugin and tool grants. Define closed input and output objects with `properties` and `additionalProperties: false`. Mark mandatory keys in `required`. Include matching input and output in `examples`. Test rejection of malformed values, unknown properties and unauthorized calls.
 - Use `provides` to associate a named, versioned capability with a tool. A consumer may declare `"requires": [{"capability":"example.frame.save","version":"^1.0"}]`. Check the selected provider, both grants and the current media before invoking. Handle revocation, timeouts and cancellation. Keep plugin data isolated. Never switch to a cloud provider on local failure without consent.
+
+## Media workspaces in 3.1
+
+Use API 3, a `3.1.0` minimum for both the package and its `openView` action, and `placement: "workspace"`. Declare `nativeView`, `mediaList`, `storage` and `playbackRead` on the package and each catalog tool. A scan needs `browserSelection`. Playback needs `browserSelection` and `openStream`. Grant `network` for remote browsing, imports, server operations, remote playback and TMDB. Keep credentials, connection setup, imports of backup files and file pickers in the native interface.
+
+For example, create a `CatalogRequest` with `CatalogAction::Read` and a `CatalogQuery` using `section: Section::Browse`, `order: "flat".into()`, `limit: 20` and the remaining defaults. Put it in `ViewCommand::Catalog { request: Box::new(request) }`. Interactive requests receive a `CatalogPage` in `Completed.text`. An assistant request returns `ToolResult::Accepted` with the command and the host maps the result to the declared tool schema. A guest cannot choose its own permission scope. Keep IDs opaque, cap each page and exclude paths, media URLs and credentials from results.
+
+Validate the current official media library against the sibling player SDK. Test a recursive local scan, episode pagination, season zero, protected edits, a revoked root, interrupted matching and separate records for the same title on two servers. External metadata and server tests should use local fixtures before testing authorized live connections.
 
 ## Optional Rust guest
 

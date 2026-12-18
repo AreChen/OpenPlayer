@@ -228,8 +228,9 @@ impl PlayerView {
             .insert(id.clone(), UpdateStatus::Installing);
         let directory = self.controller.plugin_directory();
         let requested = id.clone();
+        let progress = self.begin_install(&id, cx);
         let task = cx.background_executor().spawn(async move {
-            registry.install_update(&requested, &candidate, &directory)?;
+            registry.install_update_with_progress(&requested, &candidate, &directory, &progress)?;
             let reloaded = PluginRegistry::load(&directory);
             anyhow::ensure!(
                 reloaded
@@ -243,6 +244,7 @@ impl PlayerView {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
                 view.plugins.busy = false;
+                view.end_install();
                 let status = match result {
                     Ok(registry) => {
                         view.replace_plugin_registry(registry, cx);

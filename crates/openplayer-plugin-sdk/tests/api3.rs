@@ -266,3 +266,34 @@ fn media_listing_needs_a_gesture_and_grants_and_only_tools_return_results() {
     };
     res.validate(&req, &grants).unwrap();
 }
+
+#[test]
+fn workspace_and_density_are_explicit_sdk_contracts() {
+    let fixture = include_bytes!("../../../tools/plugin-cli/examples/inspector/manifest.json");
+    let mut plugin = PluginManifest::from_json(fixture).unwrap();
+    let action = plugin
+        .actions
+        .iter()
+        .position(|a| matches!(a.command, HostAction::OpenView { .. }))
+        .unwrap();
+    for (version, ok) in [("3.0.0", false), ("3.1.0", true)] {
+        let HostAction::OpenView { view } = &mut plugin.actions[action].command else {
+            unreachable!()
+        };
+        view.placement = openplayer_plugin_sdk::Placement::Workspace;
+        view.minimum_host_version = version.into();
+        assert_eq!(plugin.validate().is_ok(), ok);
+    }
+    for (density, ok) in [
+        ("compact", true),
+        ("comfortable", true),
+        ("standard", true),
+        ("invalid", false),
+    ] {
+        let layout = json!({"type":"posters", "density":density});
+        assert_eq!(
+            serde_json::from_value::<openplayer_plugin_sdk::PageLayout>(layout).is_ok(),
+            ok
+        );
+    }
+}

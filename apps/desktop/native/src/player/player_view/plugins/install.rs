@@ -20,8 +20,12 @@ struct Request {
     path: Option<String>,
     id: Option<String>,
     version: Option<String>,
-    #[serde(default)]
+    #[serde(default = "default_enable")]
     enable: bool,
+}
+
+fn default_enable() -> bool {
+    true
 }
 
 fn describe(m: &PluginManifest, registry: &PluginRegistry) -> Value {
@@ -69,6 +73,11 @@ impl PlayerView {
         let current = generation.clone();
         let disconnected = cancel.clone();
         let target = id.clone();
+        let progress = if install {
+            self.begin_install(&id, cx)
+        } else {
+            Arc::default()
+        };
         let worker = cx.background_executor().spawn(async move {
             let valid = |manifest: &PluginManifest| -> Result<(), String> {
                 if manifest.id != target
@@ -109,7 +118,9 @@ impl PlayerView {
                     .find(|e| e.manifest.id == target)
                     .ok_or("Plugin not in catalog")?;
                 valid(&item.manifest)?;
-                registry.install(&dir, item).map_err(|e| e.to_string())?;
+                registry
+                    .install_with_progress(&dir, item, &progress)
+                    .map_err(|e| e.to_string())?;
             }
             Ok::<_, String>((Value::Null, Some(PluginRegistry::load(&dir))))
         });
@@ -120,6 +131,7 @@ impl PlayerView {
             let result = worker.await;
             let _ = owner.update(cx, |v,cx| {
                 v.plugins.busy=false;
+                v.end_install();
                 cx.notify();
                 let reply = result.and_then(|(info,loaded)| {
                     let active = !generation.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire)
@@ -145,4 +157,12 @@ impl PlayerView {
         }).detach();
         cx.spawn(async move |_, _| rx.await.unwrap_or_else(|_| Err("Window closed".into())))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn install_defaults_to_enabled_and_respects_explicit_disable() {
+    let request = |value| serde_json::from_value::<Request>(value).unwrap().enable;
+    assert!(request(json!({})));
+    assert!(!request(json!({"enable":false})));
 }

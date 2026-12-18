@@ -8,6 +8,8 @@ members = [
     "crates/openplayer-automation",
     "crates/openplayer-control",
     "crates/openplayer-media",
+    "crates/openplayer-metadata",
+    "crates/openplayer-sources",
     "crates/openplayer-plugin-sdk",
     "crates/openplayer-plugin-runtime",
     "crates/openplayer-updater",
@@ -19,7 +21,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "3.0.0"
+version = "3.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["OpenPlayer contributors"]

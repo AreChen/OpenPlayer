@@ -602,3 +602,22 @@ fn unrelated_service_can_declare_user_preferences() {
     manifest.permissions.pop();
     assert!(manifest.validate().is_err());
 }
+
+#[test]
+fn panel_opacity_is_optional_and_bounded() {
+    let mut manifest = subtitles();
+    assert!(!manifest.to_json().unwrap().contains("panelOpacity"));
+    for alpha in [0., 0.62, 1.] {
+        manifest.panel_opacity = Some(alpha);
+        let json = manifest.to_json().unwrap();
+        assert!(json.contains("panelOpacity"));
+        assert_eq!(
+            PluginManifest::from_json(json.as_bytes()).unwrap(),
+            manifest
+        );
+    }
+    for invalid in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+        manifest.panel_opacity = Some(invalid);
+        assert!(manifest.validate().unwrap_err().contains("panelOpacity"));
+    }
+}

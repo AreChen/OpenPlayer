@@ -40,6 +40,17 @@ pub struct PageRequest {
 pub enum PageLayout {
     List {},
     Grid { columns: u8 },
+    Posters { density: PosterDensity },
+    Landscape { density: PosterDensity },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PosterDensity {
+    Comfortable,
+    #[default]
+    Standard,
+    Compact,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -55,6 +66,12 @@ pub struct PageItem {
     /// Optional destination for a user-activated child page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    #[serde(default)]
+    pub progress: u8,
+    #[serde(default)]
+    pub badge: String,
+    #[serde(default)]
+    pub play: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -112,6 +129,9 @@ impl NativePage {
             if !identifier(&item.id)
                 || !ids.insert(&item.id)
                 || !human_text(&item.title, 512)
+                || item.progress > 100
+                || (!item.badge.is_empty() && !human_text(&item.badge, 40))
+                || item.play.as_deref().is_some_and(|v| !identifier(v))
                 || (!item.detail.is_empty() && !human_text(&item.detail, 2048))
                 || item.image.as_deref().is_some_and(|id| !identifier(id))
                 || item.page.as_deref().is_some_and(|id| !identifier(id))

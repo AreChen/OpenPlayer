@@ -12,6 +12,7 @@ use openplayer_renderer::SoftwareRenderer;
 /// A libmpv frame is uploaded into the same GPUI scene as the transport. This also
 /// works on Wayland, where clients cannot embed another client's native window.
 pub(super) struct VideoRenderer {
+    pub(super) viewport: Option<gpui::Bounds<gpui::Pixels>>,
     render: SoftwareRenderer,
     frame: Option<Arc<RenderImage>>,
 }
@@ -21,6 +22,7 @@ impl VideoRenderer {
         let (render, updates) = SoftwareRenderer::new(mpv)?;
         Ok((
             Self {
+                viewport: None,
                 render,
                 frame: None,
             },
@@ -42,7 +44,9 @@ impl VideoRenderer {
     }
 
     pub(super) fn draw(&mut self, window: &mut Window) -> Result<()> {
-        let viewport = window.viewport_size();
+        let viewport = self
+            .viewport
+            .map_or_else(|| window.viewport_size(), |b| b.size);
         let scale = window.scale_factor();
         let width = (f32::from(viewport.width) * scale).round() as u32;
         let height = (f32::from(viewport.height) * scale).round() as u32;

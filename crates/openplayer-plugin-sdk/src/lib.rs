@@ -27,9 +27,17 @@ mod view;
 pub use view::*;
 
 #[cfg(feature = "manifest")]
+mod catalog;
+#[cfg(feature = "manifest")]
 mod pages;
 #[cfg(feature = "manifest")]
+pub use catalog::*;
+#[cfg(feature = "manifest")]
+mod sources;
+#[cfg(feature = "manifest")]
 pub use pages::*;
+#[cfg(feature = "manifest")]
+pub use sources::*;
 #[cfg(feature = "manifest")]
 mod tool_schema;
 #[cfg(feature = "manifest")]

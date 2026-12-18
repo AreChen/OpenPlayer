@@ -1,17 +1,42 @@
 //! The host resolves opaque media IDs. Guests see names and progress only.
+mod bridge;
+pub(super) use bridge::Active;
+#[cfg(test)]
+mod checks;
+mod engine;
+pub(in crate::player::player_view) mod playback;
+mod query;
+pub(in crate::player::player_view) mod remote;
+mod scan;
+mod store;
+mod tasks;
+mod tools;
+pub(in crate::player::player_view::plugins) use playback::Playing;
+mod backup;
+mod images;
+mod matching;
+mod stream;
 use super::*;
 use crate::{playback_store::PlaybackHistoryEntry, player::player_view::quick_open::previews};
+use openplayer_plugin_sdk::{
+    CatalogAction, CatalogItem, CatalogPage, CatalogQuery, CatalogRequest, Section,
+};
 use openplayer_plugin_sdk::{
     MediaList, MediaListItem, Permission, PluginManifest, ToolRequest, ToolResult,
 };
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use scan::Scan;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+use store::{Record, Source, Store};
+pub(in crate::player::player_view::plugins) use stream::AudioRelay;
 
 const DATA: TableDefinition<&str, &[u8]> = TableDefinition::new("library");
 
@@ -26,7 +51,44 @@ fn database(root: &Path, id: &str) -> PathBuf {
     root.with_file_name("plugin-data").join(filename)
 }
 
+pub(in crate::player::player_view::plugins) fn cancel_jobs(root: &Path, id: &str) {
+    let store = Store::get(root, id);
+    for job in store
+        .jobs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter_map(|w| w.upgrade())
+    {
+        job.cancelled.store(true, Ordering::Release);
+    }
+}
+
 pub(in crate::player::player_view::plugins) fn purge(root: &Path, id: &str) -> Result<()> {
+    cancel_jobs(root, id);
+    let store = Store::get(root, id);
+    if store.path.try_exists()? {
+        let index = store.read()?;
+        for source in index
+            .config
+            .sources
+            .values()
+            .filter(|s| s.connection() && s.authenticated && !s.endpoint.is_empty())
+        {
+            store.save_credential(&source.id, &source.endpoint, None)?;
+        }
+        if index.config.options.contains_key("tmdb") {
+            store.save_credential("tmdb", "https://api.themoviedb.org", None)?;
+        }
+        drop(index);
+        fs::remove_file(&store.path)?;
+        for extension in ["artwork", "thumbnails"] {
+            let directory = store.path.with_extension(extension);
+            if directory.is_dir() && !directory.is_symlink() {
+                fs::remove_dir_all(directory)?;
+            }
+        }
+    }
     let path = database(root, id);
     if path.try_exists()? {
         fs::remove_file(path)?;
@@ -51,7 +113,10 @@ impl Library {
         let db = Database::open(path)?;
         let txn = db.begin_read()?;
         let table = txn.open_table(DATA)?;
-        let entry = table.get("snapshot")?.context("Missing library data")?;
+        // The new workspace owns its own data. Older plugin snapshots are not imported.
+        let Some(entry) = table.get("workspace")? else {
+            return Ok(Self::default());
+        };
         Ok(serde_json::from_slice(entry.value())?)
     }
 
@@ -65,7 +130,7 @@ impl Library {
         let result = (|| -> Result<()> {
             let encoded = serde_json::to_vec(self)?;
             txn.open_table(DATA)?
-                .insert("snapshot", encoded.as_slice())?;
+                .insert("workspace", encoded.as_slice())?;
             txn.commit()?;
             Ok(())
         })();
@@ -256,10 +321,8 @@ pub(super) fn scan(
 }
 
 struct Prepared {
-    state: Library,
     result: Value,
-    save: Option<String>,
-    play: Option<String>,
+    play: Option<playback::PreparedMedia>,
 }
 
 struct LibraryJob {
@@ -272,6 +335,7 @@ struct LibraryJob {
     cancel: Arc<AtomicBool>,
     generation: u64,
     chinese: bool,
+    playing: bool,
 }
 
 impl LibraryJob {
@@ -292,14 +356,6 @@ impl LibraryJob {
                 && policy.roots == self.policy.roots,
             "Library access changed or cancelled"
         );
-        ensure!(
-            !view
-                .plugins
-                .view
-                .as_ref()
-                .is_some_and(|v| v.plugin == self.id && (v.working || v.job.is_some())),
-            "Library busy"
-        );
         Ok(())
     }
 
@@ -313,19 +369,8 @@ impl LibraryJob {
         let tool = manifest
             .validate_request(&req)
             .map_err(anyhow::Error::msg)?;
-        let mut state = Library::load(&self.root, id)?;
-        // The guest receives a complete snapshot. Do not pass it to an external
-        // caller if any previously imported folder has since lost authorization.
-        ensure!(
-            !self.policy.roots.is_empty()
-                && state.paths.values().all(|path| self
-                    .policy
-                    .roots
-                    .iter()
-                    .any(|r| path.starts_with(r))),
-            "Library includes an unapproved folder"
-        );
         ensure!(!self.cancel.load(Ordering::Acquire), "Cancelled");
+        let name = req.tool.clone();
         let response = self.registry.dispatch_tool_view(
             id,
             &self.approval,
@@ -333,69 +378,56 @@ impl LibraryJob {
                 action: tool.action.clone(),
                 chinese: self.chinese,
                 event: ViewEvent::Tool { request: req },
-                preference: state.data.clone(),
                 ..Default::default()
             },
         )?;
-        let mut save = response.save;
-        let mut play = None;
-        let result = match (response.result, response.command) {
-            (Some(ToolResult::Succeeded { output }), None) => output,
+        let request = match (response.result, response.command) {
+            (Some(ToolResult::Accepted), Some(ViewCommand::Catalog { request })) => request,
             (Some(ToolResult::Failed { message }), _) => anyhow::bail!("{message}"),
-            (Some(ToolResult::Cancelled), _) => anyhow::bail!("Cancelled"),
-            (
-                Some(ToolResult::Accepted),
-                Some(ViewCommand::ListMedia {
-                    folder,
-                    offset,
-                    limit,
-                }),
-            ) => {
-                let folder = authorize(&folder, &self.policy.roots)?;
-                let history = if tool.permissions.contains(&Permission::PlaybackRead) {
-                    self.history.as_slice()
-                } else {
-                    &[]
-                };
-                let list = scan(&folder, offset, limit, history, &self.cancel)?;
-                let count = list.items.len() as u32;
-                state.remember(&folder, &list)?;
-                ensure!(!self.cancel.load(Ordering::Acquire), "Cancelled");
-                let done = self.registry.dispatch_view(
-                    id,
-                    ViewRequest {
-                        action: tool.action.clone(),
-                        chinese: self.chinese,
-                        event: ViewEvent::Completed {
-                            text: serde_json::to_string(&list)?,
-                        },
-                        preference: state.data.clone(),
-                        state: response.state,
-                        ..Default::default()
-                    },
-                )?;
-                ensure!(
-                    done.command.is_none()
-                        && done.save.is_some()
-                        && tool.permissions.contains(&Permission::Storage),
-                    "Library did not accept page"
-                );
-                save = done.save;
-                json!({"scanned":count,"total":list.total,"nextOffset":offset.saturating_add(count)})
-            }
-            (Some(ToolResult::Accepted), Some(ViewCommand::PlayMedia { id: media })) => {
-                play = Some(media);
-                json!({"playing":true})
-            }
             _ => anyhow::bail!("Unsupported library response"),
         };
+        let store = Store::get(&self.root, id);
+        let network = tool.permissions.contains(&Permission::Network);
+        let job = Arc::new(Work {
+            cancelled: self.cancel.clone(),
+            ..Default::default()
+        });
+        let _guard = tasks::register(&store, &request.action, &job)?;
+        let scan = Scan {
+            store: &store,
+            cancelled: &job.cancelled,
+            progress: &job.progress,
+            history: &self.history,
+            playing: self.playing,
+        };
+        let ctx = engine::Request {
+            scan,
+            private: false,
+            zh: self.chinese,
+            picked: None,
+            secret: None,
+            roots: Some(&self.policy.roots),
+            network,
+        };
+        let (play, page) = if let CatalogAction::Play { id, restart } = &request.action {
+            ctx.check_scope()?;
+            (
+                Some(playback::prepare(
+                    &store,
+                    id,
+                    *restart,
+                    network,
+                    &request.query.source,
+                    false,
+                )?),
+                CatalogPage::default(),
+            )
+        } else {
+            (None, ctx.run(&request)?)
+        };
+        let result = tools::output(&name, &request, &page)?;
         tool.validate_output(&result).map_err(anyhow::Error::msg)?;
-        Ok(Prepared {
-            state,
-            result,
-            play,
-            save,
-        })
+        Ok(Prepared { play, result })
     }
 
     fn finish(
@@ -405,31 +437,14 @@ impl LibraryJob {
         cx: &mut Context<PlayerView>,
     ) -> Result<Value> {
         self.check(view)?;
-        let Prepared {
-            mut state,
-            result,
-            play,
-            save,
-        } = prepared;
-        ensure!(
-            Library::load(&self.root, &self.id)?.data == state.data,
-            "Library changed while processing"
-        );
-        if let Some(media) = play {
-            let path = state.resolve(&media)?;
-            view.controller
-                .open_ordered(vec![path.to_string_lossy().into_owned()], false)?;
-            view.after_command(cx);
+        if let Some(media) = prepared.play {
+            view.play_catalog_media(media, self.id, cx)?;
+        } else if view.plugins.view.as_ref().is_some_and(|s| {
+            s.plugin == self.id && !s.working && s.job.is_none() && s.inputs.is_empty()
+        }) {
+            view.guest_event(ViewEvent::Open, cx);
         }
-        if let Some(data) = save {
-            state.save(&self.root, &self.id, data)?;
-            if let Some(session) = view.plugins.view.as_mut().filter(|v| v.plugin == self.id) {
-                state.selected = session.library.as_ref().and_then(|l| l.selected.clone());
-                session.library = Some(state);
-                view.guest_event(ViewEvent::Open, cx);
-            }
-        }
-        Ok(result)
+        Ok(prepared.result)
     }
 }
 
@@ -457,6 +472,7 @@ impl PlayerView {
             history: self.controller.plugin_history(),
             chinese: locale::resolve_language(&self.ui.language) == "zh-CN",
             cancel,
+            playing: self.ui.advancing,
         };
         job.check(self).map_err(|e| e.to_string())?;
         let work = cx.background_executor().spawn(async move {
@@ -471,6 +487,35 @@ impl PlayerView {
                 .map_err(|e| e.to_string())
         }))
     }
+}
+
+#[cfg(all(test, windows))]
+pub(in crate::player::player_view) fn scan_fixture(
+    cx: &gpui::AsyncApp,
+) -> Result<Option<gpui::Task<Result<()>>>> {
+    if std::env::var_os("OPENPLAYER_SCAN_FIXTURE").is_none() {
+        return Ok(None);
+    }
+    let profile = PathBuf::from(std::env::var_os("APPDATA").context("Missing fixture root")?);
+    let dir = profile.join("fixtures");
+    ensure!(dir.is_dir(), "Missing scan fixtures");
+    let task = cx.background_executor().spawn(async move {
+        let started = std::time::Instant::now();
+        let store = Store::get(&profile.join("plugins"), "test.catalog");
+        let job = Work::default();
+        let scan = Scan {
+            store: &store,
+            cancelled: &job.cancelled,
+            progress: &job.progress,
+            history: &[],
+            playing: true,
+        };
+        let count = scan.local(scan::local_source(&dir, "Fixture", "", true)?)?;
+        eprintln!("CADENCE scanned {count} files in {:?}", started.elapsed());
+        ensure!(count > 0, "Empty fixture");
+        Ok(())
+    });
+    Ok(Some(task))
 }
 
 #[cfg(test)]
@@ -510,55 +555,72 @@ mod tests {
             cancel: Arc::default(),
             generation: 0,
             chinese: false,
+            playing: false,
         };
         let request = |tool: &str, input| ToolRequest {
             tool: tool.into(),
             input,
         };
-        let mut preview = job.prepare(request(
+        let preview = job.prepare(request(
             "scan",
             json!({"folder":folder,"offset":0,"limit":1}),
         ))?;
-        assert_eq!(
-            preview.result,
-            json!({"scanned":1,"total":2,"nextOffset":1})
-        );
-        preview.state.save(
-            &job.root,
-            &job.id,
-            preview.save.context("Missing checkpoint")?,
-        )?;
-        let search = request("search", json!({"query":"","offset":0}));
+        assert_eq!(preview.result["scanned"], 2);
+        let search = request("search", json!({"query":"Lighthouse","offset":0}));
         let found = job.prepare(search.clone())?;
-        assert_eq!(found.result["total"], 1);
+        assert_eq!(found.result["total"], 2);
         let id = found.result["items"][0]["id"].clone();
-        let mut edited = job.prepare(request(
+        let detail = job.prepare(request("details", json!({"id":id})))?;
+        assert!(
+            detail.result["mediaId"]
+                .as_str()
+                .is_some_and(|s| s.len() == 65)
+        );
+        job.prepare(request(
             "annotate",
             json!({"id":id,"title":"Episode 1","summary":"First entry"}),
         ))?;
-        edited
-            .state
-            .save(&job.root, &job.id, edited.save.context("Missing edit")?)?;
         let play = job.prepare(request("play", json!({"id":id})))?;
-        assert_eq!(
-            play.state.resolve(&play.play.unwrap())?,
-            folder.join("Lighthouse S01E01.mp4")
-        );
-        let page = job.registry.dispatch_view(
-            &job.id,
-            ViewRequest {
-                action: "open".into(),
-                preference: play.state.data,
-                ..Default::default()
-            },
-        )?;
+        assert!(play.play.is_some());
+        let sources = job.prepare(request("sources", json!({})))?;
+        assert_eq!(sources.result["total"], 1);
+        let store = Store::get(&job.root, &job.id);
+        store.update(id.as_str().unwrap(), |row| {
+            row.manual_title = Some("Keep".into());
+            Ok(())
+        })?;
         assert!(
-            page.components
-                .iter()
-                .any(|c| matches!(c,Component::Page{page} if page.total==1))
+            job.prepare(request(
+                "annotate",
+                json!({"id":id,"title":"Replace","summary":"New"})
+            ))
+            .is_err()
         );
         job.policy.roots.clear();
         assert!(job.prepare(search).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_starts_empty_even_when_a_legacy_snapshot_exists() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("plugins");
+        let path = database(&root, "example.a");
+        fs::create_dir_all(path.parent().unwrap())?;
+        {
+            let db = Database::create(&path)?;
+            let txn = db.begin_write()?;
+            txn.open_table(DATA)?
+                .insert("snapshot", b"obsolete".as_slice())?;
+            txn.commit()?;
+        }
+        let mut state = Library::load(&root, "example.a")?;
+        assert!(state.data.is_none() && state.paths.is_empty());
+        state.save(&root, "example.a", "new".into())?;
+        assert_eq!(
+            Library::load(&root, "example.a")?.data.as_deref(),
+            Some("new")
+        );
         Ok(())
     }
 

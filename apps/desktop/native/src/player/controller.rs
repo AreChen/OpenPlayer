@@ -876,6 +876,10 @@ impl Controller {
         } else {
             0.
         };
+        self.load_at(media, resume)
+    }
+
+    fn load_at(&mut self, media: Media, resume: f64) -> Result<()> {
         self.stop_capture_recording();
         if let Some(mpv) = &self.mpv {
             self.load_file(mpv, &media, resume)?;
@@ -1000,6 +1004,30 @@ impl Controller {
         self.ui.queue_index = self.queue.selected();
         self.ui.queued_previous = self.queue.previous(self.repeat()).is_some();
         self.ui.queued_next = self.queue.next(self.repeat()).is_some();
+    }
+
+    pub(super) fn open_catalog_item(
+        &mut self,
+        source: String,
+        name: String,
+        network: bool,
+        position: f64,
+    ) -> Result<()> {
+        let media = if network {
+            Media::stream(source, name)
+        } else {
+            #[cfg(windows)]
+            let source = media::mpv_path(source);
+            Media::local(source)
+        };
+        self.load_at(media.clone(), position)?;
+        self.private_queue = self.ui.incognito;
+        self.queue = PlaybackQueue::new(vec![media]);
+        self.queue.select(0);
+        self.refresh_queue_items();
+        self.ui.playlist = false;
+        self.ui.stream = None;
+        Ok(())
     }
 
     fn open_stream(&mut self, address: &str) -> Result<()> {

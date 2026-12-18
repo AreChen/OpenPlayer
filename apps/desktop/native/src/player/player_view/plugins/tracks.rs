@@ -88,6 +88,15 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(in crate::player) fn track_panel_background(&self) -> gpui::Rgba {
+        self.plugins
+            .active_track_plugin
+            .as_deref()
+            .map_or(self.palette.transport, |id| {
+                self.plugin_panel_background(id)
+            })
+    }
+
     pub(in crate::player) fn track_plugin_controls(&self, cx: &Context<Self>) -> Option<Div> {
         let registry = self.plugins.registry.as_ref()?;
         let palette = self.palette;

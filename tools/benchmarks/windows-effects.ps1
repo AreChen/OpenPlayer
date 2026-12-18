@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio")
+$needsRuntime = $Cases -notin @("audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
 $studioEffects = $Cases -eq 'studio' -and $env:OPENPLAYER_TEST_SUBTITLE_LAYER
 $needsRuntime = $needsRuntime -or $studioEffects
 $runtimePath = if ($needsRuntime) { (Resolve-Path -LiteralPath $Runtimes).Path }
@@ -41,6 +41,17 @@ if ($Cases -eq 'extensions') {
     foreach ($file in 'example.inspector.opplugin.json','example.inspector.wasm') {
         Copy-Item -LiteralPath "$Example/$file" -Destination $plugins.FullName
     }
+}
+if ($Cases -eq 'workspace310') {
+    if (!$Example) { throw 'Supply -Example with the trusted locally built media library package directory.' }
+    $plugins = New-Item -ItemType Directory -Force -Path "$(Split-Path $profile)/plugins"
+    New-Item -ItemType Directory -Path "$plugins/skills/media-library" -Force | Out-Null
+    foreach ($file in 'media-library.opplugin.json','media-library.wasm','skills/media-library/SKILL.md') {
+        Copy-Item -LiteralPath "$Example/$file" -Destination "$plugins/$file"
+    }
+    # The browser scan must never open other files beside the supplied fixture.
+    $fixture = New-Item -ItemType Directory -Path "$run/media"
+    $mediaPath = (Copy-Item -LiteralPath $mediaPath -Destination $fixture.FullName -PassThru).FullName
 }
 if ($Cases -eq 'native') {
     if (!$Example) { throw 'Supply -Example with the trusted, locally built pass-through package directory.' }

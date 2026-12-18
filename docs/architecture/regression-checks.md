@@ -8,6 +8,22 @@ Run the Rust tests and Clippy on each target. Use a disposable OS account or pro
 - **Window.** Play portrait and landscape footage, drag-resize, then press Ctrl+H to resume fitting. Check dragging from the stage, fullscreen, titlebar actions, focus and keyboard input. On Linux verify both X11 and Wayland. On macOS also open a file from Finder with the application already running.
 - **Update.** Exercise the installed package on an isolated release feed. Verify the original package survives a failed download, bad checksum or cancellation. Install the next fixture and confirm playback, favorites and history after relaunch. Windows uses NSIS, macOS opens the downloaded DMG, and Linux tests both apt and AppImage replacement. [Harness](../../apps/desktop/scripts/run-upgrade-smoke.mjs)
 
+## 3.1 workspace on Windows
+
+Use a trusted sibling media library build and a local test clip long enough for the playback checks. The probe stages the selected clip and package in an isolated cadence profile. It checks docking during playback, expanding a browser folder, scanning, settings, Escape, opening an item and toggling playback with Space.
+
+~~~powershell
+$stage = Join-Path (Resolve-Path target) ("library-" + [guid]::NewGuid().ToString("N"))
+cargo run --locked -p openplayer-plugin -- package ../openplayer-plugins/native/media-library $stage
+./tools/benchmarks/windows-effects.ps1 -Cases workspace310 -Media C:/Media/sample.mkv -Example $stage
+~~~
+
+Also resize across the 1024 logical pixel navigation breakpoint, dock and expand a scrolled page, then verify that the current item remains visible and the native title bar remains accessible.
+
+For the Windows test harness, `library-start` takes a fresh, staged cadence profile with an enabled library and the `workspace.start` preference. Exercise it with `OPENPLAYER_BENCH_WIDTH` set to 1280 and 640. It checks the empty workspace, server form and home section preferences. The ignored `seed_independent_catalog_preview` test can stage a development profile from the trusted `media-library.opplugin` under an empty preview directory inside `target`. Use a copy of the generated storage directory for the test.
+
+For a playback comparison, run the isolated `catalog-load` case with a local 4K PQ fixture, and the `views240` case with `OPENPLAYER_WALL_BENCH` pointing to a long silent local clip. Run again with `OPENPLAYER_SCAN_FIXTURE=1` and 10,000 synthetic file entries in the isolated profile's `fixtures` directory. Compare progress, UI timer intervals and submitted frames on the same machine. Timer latency is not a measurement of video frame latency.
+
 ## Windows picture and presentation
 
 - Start with a 10-bit grayscale ramp tagged BT.2020 and PQ. Run the isolated cadence case `picture250` with a quiet, static ramp at least ten seconds long. It checks the RGB10A2 buffer, distinct green-channel codes, SDR mapping and the response to brightness. Use `high-depth` to confirm enhancement stays off for 10-bit material.

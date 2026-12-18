@@ -36,11 +36,11 @@ impl Plans {
             pending: None,
             timer: None,
             active: BTreeMap::new(),
-            title: cx.new(|cx| AddressInput::new(String::new(), cx)),
-            episodes: cx.new(|cx| AddressInput::new("2".into(), cx)),
-            minutes: cx.new(|cx| AddressInput::new("30".into(), cx)),
+            title: AddressInput::inline(String::new(), cx),
+            episodes: AddressInput::inline("2".into(), cx),
+            minutes: AddressInput::inline("30".into(), cx),
             advanced_open: false,
-            custom: cx.new(|cx| AddressInput::new(String::new(), cx)),
+            custom: AddressInput::inline(String::new(), cx),
         };
         plans.refresh();
         plans

@@ -18,6 +18,33 @@ impl PlayerView {
             .as_ref()
             .is_some_and(|v| v.spec.placement != Placement::Window)
     }
+    // A tucked-away sidebar must not pin the transport or consume its shortcuts.
+    // A video wall can still own active video surfaces when its sidebar is hidden.
+    pub(in crate::player::player_view) fn guest_blocks_player(&self) -> bool {
+        self.plugins.view.as_ref().is_some_and(|v| {
+            v.spec.placement != Placement::Window && (!v.collapsed || v.sessions_allowed)
+        })
+    }
+
+    pub(in crate::player::player_view) fn workspace_expanded(&self) -> bool {
+        self.plugins.view.as_ref().is_some_and(|s| s.expanded)
+    }
+
+    pub(in crate::player::player_view) fn hide_workspace(&mut self) {
+        if let Some(view) = self.plugins.view.as_mut().filter(|s| s.expanded) {
+            view.expanded = false;
+            view.collapsed = true;
+        }
+    }
+
+    pub(in crate::player::player_view) fn dock_workspace(&mut self) -> bool {
+        let Some(view) = self.plugins.view.as_mut().filter(|v| v.expanded) else {
+            return false;
+        };
+        view.expanded = false;
+        true
+    }
+
     pub(super) fn matches_guest(&self, identity: &Arc<()>) -> bool {
         self.plugins
             .view

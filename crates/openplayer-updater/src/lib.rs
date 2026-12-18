@@ -466,14 +466,33 @@ fn require_ok(response: &reqwest::blocking::Response) -> Result<()> {
 }
 
 pub fn small_body(response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>> {
+    small_body_with_progress(response, limit, |_| {})
+}
+
+/// Report payload bytes as they arrive, retaining the response size bound.
+pub fn small_body_with_progress(
+    response: reqwest::blocking::Response,
+    limit: usize,
+    mut received: impl FnMut(usize),
+) -> Result<Vec<u8>> {
     require_ok(&response)?;
+    let mut reader = response.take(limit.saturating_add(1) as u64);
     let mut body = Vec::new();
-    response
-        .take((limit + 1) as u64)
-        .read_to_end(&mut body)
-        .context("read update server response")?;
-    ensure!(body.len() <= limit, "update server response is too large");
-    Ok(body)
+    let mut chunk = [0u8; 16384];
+    loop {
+        let size = reader
+            .read(&mut chunk)
+            .context("read update server response")?;
+        if size == 0 {
+            return Ok(body);
+        }
+        ensure!(
+            size <= limit - body.len(),
+            "update server response is too large"
+        );
+        body.extend_from_slice(&chunk[..size]);
+        received(size);
+    }
 }
 
 pub fn github_release_client() -> Result<Client> {

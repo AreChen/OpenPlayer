@@ -1,7 +1,7 @@
 use super::{Options, PlayerView, Studio};
 use crate::player::controller::Controller;
 use crate::player::player_view::quick_open::address::AddressInput;
-use gpui::{App, AppContext, Context, Entity, Subscription};
+use gpui::{App, Context, Entity};
 use reqwest::Url;
 
 impl Studio {
@@ -91,23 +91,18 @@ pub(super) struct Editor {
     pub model: Entity<AddressInput>,
     pub key: Entity<AddressInput>,
     pub error: Option<&'static str>,
-    _changes: [Subscription; 3],
 }
 
 impl Editor {
     pub fn new(config: &Options, cx: &mut Context<PlayerView>) -> Self {
-        let base = cx.new(|cx| AddressInput::new(config.endpoint.clone(), cx));
-        let model = cx.new(|cx| AddressInput::new(config.model.clone(), cx));
-        let key = cx.new(AddressInput::password);
-        // The parent paints these fields inline. Wake it even when video is idle
-        // so Windows receives the current input handler on each focus change.
-        let changes = [&base, &model, &key].map(|field| cx.observe(field, |_, _, cx| cx.notify()));
+        let base = AddressInput::inline(config.endpoint.clone(), cx);
+        let model = AddressInput::inline(config.model.clone(), cx);
+        let key = AddressInput::password(cx);
         Self {
             base,
             model,
             key,
             error: None,
-            _changes: changes,
         }
     }
     pub fn apply(&mut self, cfg: &mut Options, secret: &mut Option<String>, cx: &App) -> bool {

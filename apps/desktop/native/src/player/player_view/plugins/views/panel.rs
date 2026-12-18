@@ -1,13 +1,103 @@
 use super::*;
 use crate::player::{
-    player_view::quick_open::address::input_field,
+    panels::panel_bottom,
+    player_view::{caption, caption_strip, quick_open::address::input_field},
     theme::icon,
     widgets::{icon_button_box, item_id, text_button, tooltip},
 };
 use gpui::{
     Div, FontWeight, MouseButton, ObjectFit, StyledImage, Window, div, img, px, uniform_list,
 };
-use openplayer_plugin_sdk::Placement;
+use openplayer_plugin_sdk::{PageLayout, Placement, PosterDensity};
+
+mod cards;
+use cards::{Cards, PendingClick};
+
+const NAV_WIDTH: f32 = 172.;
+
+fn grid_metrics(width: f32, layout: &PageLayout) -> (usize, f32) {
+    let usable = (width - 34.).max(1.);
+    let density = match layout {
+        PageLayout::List {} => return (1, 60.),
+        PageLayout::Grid { columns } => {
+            return (
+                usize::from(*columns).min((usable / 118.) as usize).max(1),
+                128.,
+            );
+        }
+        PageLayout::Posters { density } | PageLayout::Landscape { density } => density,
+    };
+    let (compact, normal, max_columns) = match density {
+        PosterDensity::Comfortable => (144., 194., 8),
+        PosterDensity::Standard => (118., 158., 9),
+        PosterDensity::Compact => (96., 122., 12),
+    };
+    let min_width = if width >= 640. { normal } else { compact };
+    let columns = ((usable / min_width) as usize).clamp(1, max_columns);
+    let ratio = if matches!(layout, PageLayout::Landscape { .. }) {
+        9. / 16.
+    } else {
+        1.5
+    };
+    let cover = ((usable / columns as f32 - 12.) * ratio).clamp(65., 330.);
+    (columns, cover + 58.)
+}
+
+#[derive(Default)]
+pub(super) struct PageScroll {
+    pending: PendingClick,
+    shelves: BTreeMap<String, gpui::ScrollHandle>,
+    grid: Option<GridScroll>,
+}
+
+impl PageScroll {
+    fn shelf(&mut self, id: &str) -> gpui::ScrollHandle {
+        if self.shelves.len() >= 128 && !self.shelves.contains_key(id) {
+            self.shelves.clear();
+        }
+        self.shelves.entry(id.to_owned()).or_default().clone()
+    }
+}
+
+struct GridScroll {
+    key: (String, u32),
+    columns: usize,
+    height: f32,
+    handle: gpui::UniformListScrollHandle,
+}
+
+impl GridScroll {
+    fn update(
+        slot: &mut Option<Self>,
+        page: &openplayer_plugin_sdk::NativePage,
+        columns: usize,
+        height: f32,
+    ) -> gpui::UniformListScrollHandle {
+        if slot
+            .as_ref()
+            .is_none_or(|old| old.key.0 != page.page || old.key.1 != page.offset)
+        {
+            *slot = Some(Self {
+                key: (page.page.clone(), page.offset),
+                columns,
+                height,
+                handle: gpui::UniformListScrollHandle::new(),
+            });
+        }
+        let current = slot.as_mut().unwrap();
+        if current.columns != columns || current.height != height {
+            let y = f32::from(-current.handle.0.borrow().base_handle.offset().y);
+            let first = (y / current.height) as usize * current.columns;
+            let row = first.min(page.items.len().saturating_sub(1)) / columns;
+            current
+                .handle
+                .scroll_to_item_strict(row, gpui::ScrollStrategy::Top);
+            current.columns = columns;
+            current.height = height;
+        }
+        current.handle.clone()
+    }
+}
 
 impl PlayerView {
     fn page_rows(
@@ -15,9 +105,9 @@ impl PlayerView {
         range: std::ops::Range<usize>,
         columns: usize,
         row_height: f32,
+        pending: &PendingClick,
         cx: &Context<Self>,
     ) -> Vec<Div> {
-        let palette = self.palette;
         let Some(session) = &self.plugins.view else {
             return vec![];
         };
@@ -27,8 +117,8 @@ impl PlayerView {
         }) else {
             return vec![];
         };
-        let grid = matches!(page.layout, openplayer_plugin_sdk::PageLayout::Grid { .. });
-        let busy = session.working || session.job.is_some();
+        let list = matches!(page.layout, PageLayout::List {});
+        let cards = Cards::new(session, self.palette, &self.ui, pending, cx);
         range
             .map(|index| {
                 let mut row = div()
@@ -43,67 +133,7 @@ impl PlayerView {
                         row = row.child(div().flex_1());
                         continue;
                     };
-                    let id = item.id.clone();
-                    let destination = item.page.clone().unwrap_or_else(|| id.clone());
-                    let cover = item.image.as_ref().and_then(|id| session.covers.get(id));
-                    let card = div()
-                        .id(item_id("page-item", &id))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .rounded(px(9.))
-                        .bg(palette.control)
-                        .p_1()
-                        .gap_1()
-                        .overflow_hidden()
-                        .when(grid, |tile| {
-                            tile.child(
-                                div()
-                                    .w_full()
-                                    .h(px(70.))
-                                    .bg(palette.surface)
-                                    .rounded(px(6.))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(if let Some(image) = cover {
-                                        img(image.clone())
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover)
-                                            .into_any_element()
-                                    } else {
-                                        icon("frames", palette.faint, 22.).into_any_element()
-                                    }),
-                            )
-                        })
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .child(item.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(palette.muted)
-                                .text_size(px(11.))
-                                .child(item.detail.clone()),
-                        )
-                        .when(!busy, |tile| {
-                            tile.cursor_pointer()
-                                .hover(|e| e.bg(palette.accent_soft))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.guest_event(
-                                        ViewEvent::Click {
-                                            id: destination.clone(),
-                                        },
-                                        cx,
-                                    )
-                                }))
-                        });
+                    let card = cards.tile(item, list, row_height).flex_1();
                     row = row.child(card);
                 }
                 row
@@ -118,6 +148,8 @@ impl PlayerView {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
+        let footer_height = self.workspace_footer_height(window);
+        let background = self.plugin_panel_background(&self.plugins.view.as_ref()?.plugin);
         let view = self.plugins.view.as_mut()?;
         let devices = vec![if locale::resolve_language(&self.ui.language) == "zh-CN" {
             "自动".to_string()
@@ -142,31 +174,35 @@ impl PlayerView {
         let viewport = window.viewport_size();
         let side = view.spec.placement != Placement::Panel;
         let bottom = view.spec.placement == Placement::QuickPanel;
-        let overlay = view.spec.placement == Placement::Overlay;
         let detached = view.spec.placement == Placement::Window;
-        let sidebar = view.spec.placement == Placement::Sidebar;
+        let workspace = view.spec.placement == Placement::Workspace;
+        let expanded = view.expanded;
+        let sidebar = view.spec.placement == Placement::Sidebar || (workspace && !expanded);
+        let vertical = expanded
+            && f32::from(viewport.width) >= 1024.
+            && view
+                .components
+                .iter()
+                .any(|c| matches!(c, Component::Tabs { .. }));
+        let top = if window.is_fullscreen() { 0. } else { 46. };
         let immersive = window.is_fullscreen() && !view.wall.feeds.is_empty();
         if immersive {
             return None;
         }
         if sidebar && view.collapsed {
-            if !view.wall.feeds.is_empty()
-                && self.last_activity.elapsed() >= crate::player::player_view::CHROME_IDLE
+            if (workspace && !self.chrome_visible)
+                || (!view.wall.feeds.is_empty()
+                    && self.last_activity.elapsed() >= crate::player::player_view::CHROME_IDLE)
             {
                 return None;
             }
             return Some(
-                div().absolute().right_2().top(px(52.)).child(
+                caption_strip(palette, 52.).child(
                     tooltip(
-                        icon_button_box("expand-guest", palette, false).child(icon(
-                            "arrowLeft",
-                            palette.text,
-                            16.,
-                        )),
+                        caption("arrowLeft", palette),
                         self.ui.label("plugins.expandGuest"),
                         palette,
                     )
-                    .bg(palette.strong)
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(s) = &mut this.plugins.view {
@@ -177,29 +213,43 @@ impl PlayerView {
                 ),
             );
         }
-        let width = if sidebar {
+        let width = if expanded {
+            viewport.width
+        } else if sidebar {
             px(view.sidebar_width(f32::from(viewport.width)))
         } else {
             (viewport.width - px(24.))
                 .min(px(if side { 366. } else { 430. }))
                 .max(px(120.))
         };
-        let height = if sidebar {
-            (viewport.height - px(58.)).max(px(92.))
+        // Leave the playback bar accessible through the entire animation.
+        // A video wall owns its own controls and has no transport underneath.
+        let bottom_inset = if view.wall.feeds.is_empty() {
+            panel_bottom(viewport.width, 122.)
+        } else {
+            px(12.)
+        };
+        let height = if expanded {
+            (viewport.height - px(top + footer_height)).max(px(1.))
         } else if detached {
             viewport.height
         } else {
-            (viewport.height - px(124.)).max(px(108.))
+            (viewport.height - px(46.) - bottom_inset).max(px(92.))
         };
+        let content_width = f32::from(if detached { viewport.width } else { width })
+            - if vertical { NAV_WIDTH + 12. } else { 0. };
         let mut tabs = None;
         let mut body = div()
             .id("guest-content")
+            .min_w_0()
+            .when(expanded, |el| el.flex_1())
             .flex()
             .flex_col()
             .gap_2()
             .min_h_0()
             .overflow_y_scroll();
         let busy = view.working || view.job.is_some();
+        let pending = view.page_scroll.get_or_insert_default().pending.clone();
         let mut buttons = Vec::new();
         for component in view
             .controls
@@ -218,18 +268,40 @@ impl PlayerView {
                 );
             }
             match component {
+                Some(Component::Spotlight {
+                    item,
+                    summary,
+                    action,
+                }) => {
+                    let cards = Cards::new(view, palette, &self.ui, &pending, cx);
+                    body = body.child(cards.spotlight(item, summary, action, content_width));
+                }
+                Some(Component::Shelf {
+                    id,
+                    title,
+                    landscape,
+                    items,
+                }) => {
+                    if !items.is_empty() {
+                        let scroll = view.page_scroll.get_or_insert_default().shelf(id);
+                        let cards = Cards::new(view, palette, &self.ui, &pending, cx);
+                        body = body.child(cards.shelf(
+                            id,
+                            title,
+                            *landscape,
+                            items,
+                            content_width,
+                            &scroll,
+                        ));
+                    }
+                }
                 Some(Component::Page { page }) => {
-                    let columns = match page.layout {
-                        openplayer_plugin_sdk::PageLayout::Grid { columns } => {
-                            let available = if detached { viewport.width } else { width };
-                            usize::from(columns)
-                                .min(((f32::from(available) - 32.) / 118.).max(1.) as usize)
-                        }
-                        openplayer_plugin_sdk::PageLayout::List {} => 1,
+                    let (columns, row_height) = grid_metrics(content_width, &page.layout);
+                    let list_height = if workspace {
+                        (f32::from(height) - 200.).max(row_height)
+                    } else {
+                        390.
                     };
-                    let grid =
-                        matches!(page.layout, openplayer_plugin_sdk::PageLayout::Grid { .. });
-                    let row_height = if grid { 128. } else { 60. };
                     let rows = page.items.len().div_ceil(columns);
                     let title = div()
                         .flex()
@@ -257,22 +329,45 @@ impl PlayerView {
                     if rows == 0 {
                         continue;
                     }
+                    let scroll = GridScroll::update(
+                        &mut view.page_scroll.get_or_insert_default().grid,
+                        page,
+                        columns,
+                        row_height,
+                    );
                     let key = item_id(
                         "plugin-page",
                         &format!("{}-{}-{columns}", page.page, page.offset),
                     );
+                    let pending = pending.clone();
                     body = body.child(
                         uniform_list(
                             key,
                             rows,
                             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                                this.page_rows(range, columns, row_height, cx)
+                                this.page_rows(range, columns, row_height, &pending, cx)
                             }),
                         )
                         .flex_none()
                         .w_full()
-                        .h(px((rows as f32 * row_height).min(390.))),
+                        .track_scroll(&scroll)
+                        .h(px((rows as f32 * row_height).min(list_height))),
                     );
+                }
+                Some(Component::Choices {
+                    title,
+                    description,
+                    items,
+                }) => {
+                    body = body.child(cards::choices(
+                        title,
+                        description,
+                        items,
+                        content_width - 34.,
+                        busy,
+                        palette,
+                        cx,
+                    ));
                 }
                 Some(Component::Tabs { items, active }) => {
                     let mut bar = div()
@@ -283,7 +378,8 @@ impl PlayerView {
                         .rounded(px(10.))
                         .bg(palette.control)
                         .p(px(3.))
-                        .gap(px(3.));
+                        .gap(px(3.))
+                        .when(vertical, |e| e.flex_col().w(px(NAV_WIDTH)).items_start());
                     for (i, (key, title)) in items.iter().enumerate() {
                         let id = key.clone();
                         bar = bar.child(
@@ -292,10 +388,12 @@ impl PlayerView {
                                 .flex_1()
                                 .min_w_0()
                                 .h(px(31.))
+                                .when(vertical, |e| e.flex_none().w_full().h(px(38.)).px_3())
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(7.))
+                                .when(vertical, |e| e.justify_start())
                                 .text_color(palette.muted)
                                 .when(i == *active, |e| {
                                     e.bg(palette.accent_muted)
@@ -316,6 +414,25 @@ impl PlayerView {
                                                 cx,
                                             )
                                         }))
+                                })
+                                .when(vertical && view.catalog.is_some(), |el| {
+                                    let symbol = match key.as_str() {
+                                        "home" => "home",
+                                        "browse" => "frames",
+                                        "collections" => "bookmark",
+                                        "sources" => "drive",
+                                        "settings" => "settings",
+                                        _ => "plugin",
+                                    };
+                                    el.gap_2().child(icon(
+                                        symbol,
+                                        if i == *active {
+                                            palette.accent
+                                        } else {
+                                            palette.muted
+                                        },
+                                        16.,
+                                    ))
                                 })
                                 .child(div().min_w_0().truncate().child(title.clone())),
                         );
@@ -383,6 +500,8 @@ impl PlayerView {
                     )
                 }
                 Some(Component::Input { id, label, .. }) => {
+                    let input = view.inputs.get(id)?;
+                    let focused = input.read(cx).is_focused(window);
                     body = body.child(
                         div()
                             .flex_none()
@@ -402,9 +521,13 @@ impl PlayerView {
                                     .min_w_0()
                                     .rounded(px(9.))
                                     .border_1()
-                                    .border_color(palette.line)
+                                    .border_color(if focused {
+                                        palette.accent
+                                    } else {
+                                        palette.line
+                                    })
                                     .bg(palette.control)
-                                    .child(input_field(view.inputs.get(id)?, None, palette, cx)),
+                                    .child(input_field(input, None, palette, cx)),
                             ),
                     );
                 }
@@ -561,7 +684,7 @@ impl PlayerView {
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                             .child(
                                 div()
-                                    .max_w(px(112.))
+                                    .max_w(px((content_width * 0.44).clamp(112., 320.)))
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(palette.muted)
@@ -586,11 +709,13 @@ impl PlayerView {
             } else {
                 (viewport.width - width) * 0.5
             })
-            .when(bottom, |el| el.bottom(px(96. - frame.target().y_px())))
+            .when(bottom, |el| {
+                el.bottom(bottom_inset - px(frame.target().y_px()))
+            })
             .when(!bottom, |el| el.top(px(46. + frame.target().y_px())))
             .w(width)
             .max_h(height)
-            .when(sidebar, |el| el.h(height).bg(palette.surface))
+            .when(sidebar, |el| el.h(height))
             .when(detached, |el| el.top_0().right_0().w_full().h_full())
             .opacity(frame.target().alpha().clamp(0., 1.))
             .overflow_hidden()
@@ -599,17 +724,10 @@ impl PlayerView {
             .gap_3()
             .p_4()
             .rounded(px(16.))
-            .when(detached, |el| el.rounded_none())
-            .bg(if sidebar {
-                palette.surface
-            } else if overlay {
-                gpui::Rgba {
-                    a: 0.78,
-                    ..palette.strong
-                }
-            } else {
-                palette.strong
-            })
+            .when(detached || expanded, |el| el.rounded_none())
+            .when(expanded, |el| el.top(px(top)).right_0().h(height))
+            // Tint the background alone. Foreground content stays fully legible.
+            .bg(if detached { palette.strong } else { background })
             .border_1()
             .border_color(palette.line)
             .text_size(px(13.))
@@ -646,6 +764,36 @@ impl PlayerView {
                             })
                             .child(div().min_w_0().truncate().child(view.title.clone())),
                     )
+                    .when(workspace, |row| {
+                        row.child(tooltip(
+                            icon_button_box("toggle-workspace", palette, false)
+                                .size(px(28.))
+                                .cursor_pointer()
+                                .child(icon(
+                                    if expanded {
+                                        "exitFullscreen"
+                                    } else {
+                                        "fullscreen"
+                                    },
+                                    palette.text,
+                                    16.,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    if let Some(s) = &mut this.plugins.view {
+                                        s.expanded = !s.expanded;
+                                        s.resizing = false;
+                                    }
+                                    cx.notify();
+                                })),
+                            self.ui.label(if expanded {
+                                "plugins.dockGuest"
+                            } else {
+                                "plugins.fillGuest"
+                            }),
+                            palette,
+                        ))
+                    })
                     .when(sidebar, |row| {
                         row.child(tooltip(
                             icon_button_box("collapse-guest", palette, false)
@@ -679,7 +827,6 @@ impl PlayerView {
                         palette,
                     )),
             )
-            .children(tabs)
             .when(sidebar, |el| {
                 el.child(tooltip(
                     div()
@@ -719,7 +866,25 @@ impl PlayerView {
                         })),
                 )
             })
-            .child(body)
+            .child(if expanded {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .gap_3()
+                    .when(!vertical, |el| el.flex_col())
+                    .children(tabs)
+                    .child(body)
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .gap_3()
+                    .children(tabs)
+                    .child(body)
+            })
             .when_some(view.notice.as_ref(), |el, message| {
                 el.child(
                     div()
@@ -745,6 +910,31 @@ impl PlayerView {
                         } else {
                             format!("{value}%")
                         })
+                        .when(view.catalog.is_some(), |row| {
+                            row.child(
+                                text_button(
+                                    "pause-catalog-job",
+                                    self.ui.label(if work.paused.load(Ordering::Relaxed) {
+                                        "plugins.resumeJob"
+                                    } else {
+                                        "plugins.pauseJob"
+                                    }),
+                                    palette,
+                                    false,
+                                )
+                                .cursor_pointer()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if let Some(job) =
+                                            this.plugins.view.as_ref().and_then(|v| v.job.as_ref())
+                                        {
+                                            job.paused.fetch_xor(true, Ordering::Relaxed);
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                        })
                         .child(
                             text_button(
                                 "cancel-guest-job",
@@ -765,5 +955,45 @@ impl PlayerView {
                 )
             });
         Some(div().absolute().inset_0().child(panel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_grid_fits_narrow_sidebars_and_scales_to_desktop() {
+        for (width, expected) in [
+            (130., 1),
+            (348., 2),
+            (640., 3),
+            (840., 5),
+            (1256., 7),
+            (1920., 9),
+        ] {
+            let (columns, height) = grid_metrics(
+                width,
+                &PageLayout::Posters {
+                    density: PosterDensity::Standard,
+                },
+            );
+            assert_eq!(columns, expected);
+            assert!((154. ..=388.).contains(&height));
+        }
+        assert_eq!(
+            grid_metrics(348., &PageLayout::Grid { columns: 3 }),
+            (2, 128.)
+        );
+        assert_eq!(
+            grid_metrics(
+                1920.,
+                &PageLayout::Posters {
+                    density: PosterDensity::Compact
+                }
+            )
+            .0,
+            12
+        );
     }
 }

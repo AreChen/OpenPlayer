@@ -21,7 +21,7 @@ Both screenshots show the released Windows player running in English. The cover 
 
 ## Plugins
 
-Open **Settings → Plugins → Discover** to search by name or category. Install the tools you use, review their permissions and enable them. If you used bundled plugins in an earlier version, install them here once.
+Open **Settings → Plugins → Discover** to search by name or category. Review the permissions before installing. In OpenPlayer 3.1, new plugins from Discover and local `.opplugin` packages you confirm are enabled by default. You can disable them in **Settings → Plugins**. AI access stays off by default. If you used bundled plugins in an earlier version, install them here once.
 
 Install [Multi-Stream Wall](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0) to watch up to 16 local videos and streams together. Click a view to listen or double-click to enlarge or restore it. In windowed mode, drag a view to move the window or hold Shift and drag to swap views. Use Left/Right to seek and Up/Down to change volume. Middle-click or press F11 for full screen.
 

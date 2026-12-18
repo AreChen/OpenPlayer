@@ -66,6 +66,8 @@ fn probe_xemfg_cadence() -> Result<()> {
         .transpose()?
         .unwrap_or(1280);
     ensure!((320..=3840).contains(&w), "invalid probe width");
+    let startup = variant == "library-start";
+    let extent_width = if startup { w as f32 } else { 1280. };
     let meter = variant == "audio-meter";
     if meter {
         ensure!(
@@ -84,7 +86,7 @@ fn probe_xemfg_cadence() -> Result<()> {
         let open = (|| -> Result<_> {
             let display = cx.primary_display().context("display unavailable")?;
             let display_bounds = display.bounds();
-            let extent = size(px(1280.), px(720.));
+            let extent = size(px(extent_width), px(720.));
             let origin = point(
                 display_bounds.origin.x
                     + (display_bounds.size.width - extent.width - px(30.)).max(px(12.)),
@@ -121,7 +123,7 @@ fn probe_xemfg_cadence() -> Result<()> {
                     cx.new(|cx| {
                         let mut view = PlayerView::new(
                             adapter,
-                            Controller::new(vec![video]),
+                            Controller::new(if startup { vec![] } else { vec![video] }),
                             platform,
                             None,
                             window,
@@ -249,6 +251,9 @@ async fn exercise(
         cx.notify();
         Ok(())
     })??;
+    if variant == "library-start" {
+        return super::plugins::probe_library_start(window, cx).await;
+    }
     let start = Instant::now();
     loop {
         let state = sample(window, cx)?;
@@ -517,6 +522,34 @@ async fn exercise(
         );
         eprintln!("CADENCE end native {last:?}");
         return Ok(());
+    }
+    if variant == "catalog-load" {
+        let task = super::plugins::views::library::scan_fixture(cx)?;
+        let start = Instant::now();
+        let initial = sample(window, cx)?.position;
+        let mut gaps = Vec::new();
+        while start.elapsed() < Duration::from_secs(5) {
+            let at = Instant::now();
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            gaps.push(at.elapsed().as_micros());
+        }
+        gaps.sort_unstable();
+        let advance = sample(window, cx)?.position - initial;
+        eprintln!(
+            "CADENCE library playback delta={advance:.3}s timer p95={}us max={}us",
+            gaps[gaps.len() * 95 / 100],
+            gaps.last().unwrap()
+        );
+        ensure!(advance > 0., "No playback");
+        if let Some(task) = task {
+            task.await?;
+        }
+        return Ok(());
+    }
+    if variant == "workspace310" {
+        return super::plugins::probe_workspace(window, cx).await;
     }
     if variant == "views240" {
         return super::plugins::probe_240(window, cx).await;

@@ -67,6 +67,7 @@ async fn click(window: Handle, cx: &mut AsyncApp, id: &'static str) -> Result<()
             view.components.iter().any(
                 |c| matches!(c,Component::Button{id:key,..}|Component::Row{id:key,..} if key==id)
                     || matches!(c,Component::Tabs{items,..} if items.iter().any(|(key,_)|key==id))
+                    || matches!(c,Component::Choices{items,..} if items.iter().any(|item|item.id==id))
             ),
             "missing {id}"
         );
@@ -124,7 +125,7 @@ pub(in crate::player::player_view) async fn probe_views(
             .as_mut()
             .unwrap()
             .inputs
-            .insert("url".into(), cx.new(|cx| AddressInput::new(url, cx)));
+            .insert("url".into(), AddressInput::inline(url, cx));
     })?;
     click(window, cx, "load").await?;
     click(window, cx, "group").await?;
@@ -476,6 +477,7 @@ pub(in crate::player::player_view) async fn probe_240(
                     .map(|f| (f.snapshot().position_ms, f.drawn()))
                     .collect::<Vec<_>>()
             };
+        let scanning = library::scan_fixture(cx)?;
         let before = window.update(cx, counters)?;
         let start = Instant::now();
         let initial = cpu();
@@ -517,6 +519,9 @@ pub(in crate::player::player_view) async fn probe_240(
             rates.len() == 4 && rates.iter().all(|&(dt, fps)| dt > 0 && fps > 0.),
             "no frames or progress"
         );
+        if let Some(task) = scanning {
+            task.await?;
+        }
         click(window, cx, "controls").await?;
         click(window, cx, "close-all").await?;
         click(window, cx, "stop").await?;
@@ -690,7 +695,7 @@ pub(in crate::player::player_view) async fn probe_240(
     window.update(cx, |v, _, cx| {
         v.plugins.view.as_mut().unwrap().inputs.insert(
             "sources".into(),
-            cx.new(|cx| AddressInput::new("http://127.0.0.1:1/missing".into(), cx)),
+            AddressInput::inline("http://127.0.0.1:1/missing".into(), cx),
         );
     })?;
     click(window, cx, "add").await?;
@@ -728,7 +733,7 @@ pub(in crate::player::player_view) async fn probe_240(
                 .as_mut()
                 .unwrap()
                 .inputs
-                .insert("sources".into(), cx.new(|cx| AddressInput::new(url, cx)));
+                .insert("sources".into(), AddressInput::inline(url, cx));
         })?;
         click(window, cx, "add").await?;
         wait(window, cx, "HTTP playback", |v| {
@@ -778,5 +783,217 @@ pub(in crate::player::player_view) async fn probe_240(
         v.plugins.view.is_none() && v.guest_surfaces.is_empty() && v.guest_frames.is_empty()
     })
     .await?;
+    Ok(())
+}
+
+/// The caller stages the independently built Wasm in the isolated cadence profile.
+pub(in crate::player::player_view) async fn probe_workspace(
+    window: Handle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    const ID: &str = "dev.openplayer.media.library";
+    let key = |value: &'static str| gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(value).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    window.update(cx, |v, _, cx| {
+        v.send("openPlugins", serde_json::Value::Null, cx)
+    })?;
+    wait(window, cx, "library discovery", |v| {
+        !v.plugins.busy && v.plugins.registry.is_some()
+    })
+    .await?;
+    window.update(cx, |v, _, cx| -> Result<()> {
+        let registry = v.plugins.registry.as_ref().unwrap();
+        ensure!(
+            registry.plugin(ID).is_some(),
+            "stage media-library in {:?}",
+            v.controller.plugin_directory()
+        );
+        if !v.is_plugin_enabled(registry, ID) {
+            v.toggle_plugin(ID, cx);
+        }
+        Ok(())
+    })??;
+    window.update(cx, |v, _, cx| {
+        v.controller.set_plugin_playback_control_visible(ID, true);
+        v.send("closeSettings", serde_json::Value::Null, cx);
+        v.send("togglePlaybackPlugin", serde_json::json!(ID), cx);
+    })?;
+    wait(window, cx, "one-click media library", |v| {
+        ready(v) && v.plugins.view.as_ref().unwrap().plugin == ID
+    })
+    .await?;
+    window.update(cx, |v, _, cx| -> Result<()> {
+        let session = v.plugins.view.as_ref().unwrap();
+        ensure!(
+            !session.expanded && !session.collapsed && !v.has_playback_control_popup(),
+            "playback should start docked without an intermediate menu"
+        );
+        let identity = session.identity.clone();
+        v.send("togglePlaybackPlugin", serde_json::json!(ID), cx);
+        ensure!(v.plugins.view.as_ref().unwrap().collapsed);
+        v.send("togglePlaybackPlugin", serde_json::Value::Null, cx);
+        ensure!(v.playback_overflow_open());
+        v.send("choosePlaybackPlugin", serde_json::json!(ID), cx);
+        let restored = v.plugins.view.as_ref().unwrap();
+        ensure!(
+            Arc::ptr_eq(&identity, &restored.identity)
+                && !restored.collapsed
+                && !v.has_playback_control_popup(),
+            "overflow should restore the same sidebar"
+        );
+        let media = PathBuf::from(std::env::var("OPENPLAYER_BENCH_MEDIA")?);
+        v.plugins.view = None;
+        v.invoke_with_event(
+            ID.into(),
+            "open".into(),
+            super::super::ActionOrigin::Playback,
+            ViewEvent::BrowserOpen {
+                folder: true,
+                path: media.parent().unwrap().to_string_lossy().into_owned(),
+            },
+            cx,
+        );
+        Ok(())
+    })??;
+    wait(window, cx, "expanded browser selection", |v| {
+        ready(v) && v.plugins.view.as_ref().unwrap().expanded
+    })
+    .await?;
+    crate::player::player_view::mini_player::probe_mini(window, cx).await?;
+    window.update(cx, |v, _, cx| {
+        let s = v.plugins.view.as_mut().unwrap();
+        s.expanded = true;
+        s.collapsed = false;
+        cx.notify();
+    })?;
+    click(window, cx, "preview").await?;
+    click(window, cx, "back").await?;
+    click(window, cx, "settings").await?;
+    click(window, cx, "density").await?;
+    click(window, cx, "browse").await?;
+    window.update(cx, |v, w, cx| -> Result<()> {
+        let guest = v.plugins.view.as_ref().unwrap();
+        ensure!(
+            guest
+                .components
+                .iter()
+                .any(|item| matches!(item, Component::Page {page} if !page.items.is_empty()))
+        );
+        let destination = guest
+            .components
+            .iter()
+            .find_map(|component| match component {
+                Component::Page { page } => page.items.first()?.page.clone(),
+                _ => None,
+            })
+            .context("No library destination")?;
+        v.keyboard(&key("escape"), w, cx);
+        ensure!(
+            v.plugins
+                .view
+                .as_ref()
+                .is_some_and(|s| !s.expanded && !s.collapsed),
+            "Escape should dock the workspace"
+        );
+        v.guest_event(ViewEvent::Click { id: destination }, cx);
+        Ok(())
+    })??;
+    click(window, cx, "play").await?;
+    wait(window, cx, "resume playback with controls", |v| {
+        v.ui.advancing && !v.guest_blocks_player() && v.has_inline_guest()
+    })
+    .await?;
+    window.update(cx, |v, w, cx| v.keyboard(&key("space"), w, cx))?;
+    wait(window, cx, "pause shortcut", |v| {
+        v.ui.loaded && !v.ui.advancing
+    })
+    .await?;
+    window.update(cx, |v, w, cx| v.keyboard(&key("space"), w, cx))?;
+    wait(window, cx, "resume shortcut", |v| v.ui.advancing).await?;
+    eprintln!("CADENCE end workspace310");
+    Ok(())
+}
+
+pub(in crate::player::player_view) async fn probe_library_start(
+    window: Handle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    wait(window, cx, "blank library on startup", |v| {
+        ready(v)
+            && v.plugins.view.as_ref().is_some_and(|s| {
+                s.expanded
+                    && s.catalog.is_some()
+                    && s.components
+                        .iter()
+                        .any(|c| matches!(c,Component::Choices{items,..} if items.iter().any(|i|i.id=="local")))
+            })
+    })
+    .await?;
+    click(window, cx, "protocol.jellyfin").await?;
+    window.update(cx, |v, _, _| {
+        let session = v.plugins.view.as_ref().unwrap();
+        ensure!(
+            session.inputs.contains_key("catalog-secret") && session.inputs.contains_key("address"),
+            "Missing secure sign-in fields"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    click(window, cx, "settings").await?;
+    click(window, cx, "tmdb").await?;
+    for (id, query) in [("language", "en"), ("catalog-secret", "testkey")] {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+        cx.background_executor()
+            .timer(Duration::from_millis(250))
+            .await;
+        let (handle, position, hwnd) = window.update(cx, |v, w, cx| -> Result<_> {
+            let input = &v.plugins.view.as_ref().unwrap().inputs[id];
+            let position = input.read(cx).probe_center().context("input not painted")?;
+            Ok((w.window_handle(), position, crate::player::hwnd(w)?))
+        })??;
+        handle.update(cx, |_, w, cx| {
+            let button = MouseButton::Left;
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })?;
+        crate::player::player_view::quick_open::address::type_keys(hwnd, cx, query).await?;
+        window.update(cx, |v, w, cx| -> Result<()> {
+            let field = v.plugins.view.as_ref().unwrap().inputs[id].read(cx);
+            ensure!(
+                field.is_focused(w),
+                "click did not focus {id} at {position:?}"
+            );
+            ensure!(
+                field.text().eq_ignore_ascii_case(query),
+                "typing failed in {id}"
+            );
+            ensure!(field.layout_is_current(), "stale display in {id}");
+            Ok(())
+        })??;
+    }
+    click(window, cx, "back").await?;
+    click(window, cx, "sections").await?;
+    click(window, cx, "save-home").await?;
+    click(window, cx, "home").await?;
+    eprintln!("CADENCE end library-start");
     Ok(())
 }

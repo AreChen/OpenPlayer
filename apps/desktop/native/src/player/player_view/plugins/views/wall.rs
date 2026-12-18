@@ -620,6 +620,7 @@ impl PlayerView {
                 surface.remove(window);
             }
         }
+        let background = self.plugin_panel_background(&self.plugins.view.as_ref()?.plugin);
         let session = self.plugins.view.as_mut()?;
         let fullscreen = window.is_fullscreen();
         let top = if fullscreen { 0. } else { 46. };
@@ -849,7 +850,7 @@ impl PlayerView {
                     .py_1()
                     .text_size(px(11.))
                     .text_color(palette.text)
-                    .bg(palette.strong)
+                    .bg(background)
                     .flex()
                     .flex_col()
                     .gap_1();
@@ -903,7 +904,7 @@ impl PlayerView {
                 .flex()
                 .rounded(px(10.))
                 .p_1()
-                .bg(palette.strong)
+                .bg(background)
                 .when(menu, |el| {
                     el.flex_col().min_w(px(116.)).max_h(rect.size.height)
                 })

@@ -100,7 +100,12 @@ fn load_options(media: &Media, resume: f64) -> Option<String> {
         }
     } else if media.is_hls() {
         // Keep live manifests in the HLS demuxer as their media window advances.
-        Some("demuxer=+lavf,demuxer-lavf-format=hls".to_owned())
+        let options = "demuxer=+lavf,demuxer-lavf-format=hls";
+        Some(if resume > 0. {
+            format!("{options},start={resume}")
+        } else {
+            options.to_owned()
+        })
     } else if resume > 0. {
         Some(format!("start={resume}"))
     } else {
@@ -256,6 +261,10 @@ mod tests {
         assert_eq!(
             load_options(&live, 0.).as_deref(),
             Some("demuxer=+lavf,demuxer-lavf-format=hls")
+        );
+        assert_eq!(
+            load_options(&live, 42.5).as_deref(),
+            Some("demuxer=+lavf,demuxer-lavf-format=hls,start=42.5")
         );
         let url = Media::stream("https://example.org/test".into(), "Stream".into());
         assert_eq!(load_options(&url, 0.), None);

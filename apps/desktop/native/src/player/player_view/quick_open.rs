@@ -6,6 +6,7 @@ mod motion;
 mod preview_state;
 pub(super) mod previews;
 mod search;
+mod sources;
 mod view;
 
 use std::{
@@ -15,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{AppContext, Context, Entity, KeyDownEvent, Task, UniformListScrollHandle, Window};
+use gpui::{Context, Entity, KeyDownEvent, Task, UniformListScrollHandle, Window};
 use gpui_ce_motion::MotionState;
 use openplayer_core::PlaybackCommand;
 use serde_json::json;
@@ -62,6 +63,7 @@ pub(super) struct QuickOpen {
     address: Option<Entity<AddressInput>>,
     address_unavailable: bool,
     search: Option<QuickSearch>,
+    remote: Option<sources::Browser>,
     search_motion: MotionState,
     listing_motion: ListingMotion,
     locations: Vec<(QuickLocation, PathBuf)>,
@@ -188,6 +190,7 @@ impl PlayerView {
             address: None,
             address_unavailable: false,
             search: None,
+            remote: None,
             search_motion: MotionState::default(),
             listing_motion: ListingMotion::default(),
             locations,
@@ -212,6 +215,15 @@ impl PlayerView {
         }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
+        if self.quick_open.as_ref().is_some_and(|p| p.remote.is_some()) {
+            match key {
+                "escape" | "backspace" => self.quick_source_back(cx),
+                "left" if modifiers.alt => self.quick_source_back(cx),
+                "f5" => self.load_quick_source(cx),
+                _ => {}
+            }
+            return;
+        }
         if key == "escape"
             && let Some(picker) = &mut self.quick_open
             && (picker.context.take().is_some() || picker.toolbar_menu.take().is_some())
@@ -468,7 +480,7 @@ impl PlayerView {
             return;
         };
         let address = picker.address.get_or_insert_with(|| {
-            cx.new(|cx| AddressInput::new(picker.directory.to_string_lossy().into_owned(), cx))
+            AddressInput::inline(picker.directory.to_string_lossy().into_owned(), cx)
         });
         address.update(cx, |input, cx| input.focus(window, cx));
         self.restore_quick_focus = false;
@@ -502,7 +514,7 @@ impl PlayerView {
         self.navigate_quick_open(path, Navigation::Address, cx);
     }
 
-    fn quick_open_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn quick_open_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
         self.exit_quick_address();
         self.navigate_quick_open(directory, Navigation::NewLocation, cx);
     }

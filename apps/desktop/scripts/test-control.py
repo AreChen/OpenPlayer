@@ -389,18 +389,18 @@ def run(binaries, base, plugins):
             mcp.call("plugin_install", denied=True, path=package, id="dev.invalid")
             mcp.call("plugin_install", denied=True, path=package, id=entry["id"], version="1.0.1-invalid")
             result = mcp.call("plugin_install", path=package, id=entry["id"],
-                              version=entry["version"], enable=True)
+                              version=entry["version"])
             check(result["enabled"] and result["id"] == entry["id"], "Wrong installed state")
             check("plugin_media_library_scan" in mcp.tools(), "Tool list did not refresh")
             mcp.call("plugin_install", denied=True, path=package, id=entry["id"])
             other = str(packages / "capture-tools.opplugin")
             capture = mcp.call("plugin_catalog", path=other)["plugins"][0]
-            check(not mcp.call("plugin_install", path=other, id=capture["id"])["enabled"],
-                  "Installation silently enabled a plugin")
+            check(not mcp.call("plugin_install", path=other, id=capture["id"], enable=False)["enabled"],
+                  "Installation ignored enable=False")
         with desktop(app, isolated), client(server, isolated, fresh) as mcp:
             wait_for("Installed tool lost after restart", lambda: "plugin_media_library_scan" in mcp.tools())
             check(len(mcp.call("plugin_list")["installed"]) == 2, "Packages missing after restart")
-        print("PASS plugin inspection, install, explicit enable, persistence and invalid package rejection", flush=True)
+        print("PASS plugin inspection, install, default enable, explicit disable, persistence and invalid package rejection", flush=True)
 
     media = base / "media"
     fixture(media)

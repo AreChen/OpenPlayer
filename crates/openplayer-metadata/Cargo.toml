@@ -1,0 +1,18 @@
+[package]
+name = "openplayer-metadata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+parking_lot = "0.12"
+regex = "1"
+reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "native-tls", "query", "system-proxy"] }
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"

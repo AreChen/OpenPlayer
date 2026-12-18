@@ -355,6 +355,10 @@ pub struct PluginManifest {
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback_control: Option<PlaybackControl>,
+    /// Background alpha for in-player panels. Omit to follow the player's
+    /// playback controls setting. Does not affect content or window opacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panel_contributions: Vec<PanelContribution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,6 +371,8 @@ pub struct PluginManifest {
     pub provides: Vec<crate::CapabilityProvider>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<crate::CapabilityRequirement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_sources: Vec<crate::SourceDeclaration>,
 }
 
 pub(crate) fn identifier(text: &str) -> bool {
@@ -497,6 +503,12 @@ impl PluginManifest {
                 view.validate(&self.permissions)?;
             }
         }
+        if self
+            .panel_opacity
+            .is_some_and(|alpha| !(0.0..=1.0).contains(&alpha))
+        {
+            return Err("panelOpacity must be between 0 and 1".into());
+        }
         if let Some(control) = &self.playback_control {
             validate_action_references("playback control", &control.actions, &ids)?;
         }
@@ -519,7 +531,8 @@ impl PluginManifest {
                 return Err("browser contributions require browserSelection and a 2.2 view".into());
             }
         }
-        self.validate_extensions()
+        self.validate_extensions()?;
+        self.validate_sources()
     }
 
     pub fn from_json(bytes: &[u8]) -> Result<Self, String> {

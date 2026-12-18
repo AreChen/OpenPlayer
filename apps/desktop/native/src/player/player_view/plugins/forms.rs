@@ -21,6 +21,7 @@ use families::Family;
 
 struct Picker {
     search: Draft,
+    _changes: gpui::Subscription,
     query: Query,
     matches: Vec<usize>,
     scroll: gpui::UniformListScrollHandle,
@@ -50,7 +51,6 @@ pub(super) struct Editor {
 struct Draft {
     key: String,
     field: Entity<AddressInput>,
-    _changes: gpui::Subscription,
 }
 
 type Values = BTreeMap<String, String>;
@@ -167,7 +167,7 @@ impl PlayerView {
             self.focus.focus(window, cx);
             return;
         }
-        let field = cx.new(|cx| AddressInput::new(String::new(), cx));
+        let field = AddressInput::inline(String::new(), cx);
         let changes = cx.observe(&field, |view, input, cx| {
             let Some(text) = input.read(cx).unmarked_text() else {
                 return;
@@ -187,11 +187,8 @@ impl PlayerView {
         form.draft = None;
         field.update(cx, |i, cx| i.focus(window, cx));
         form.picker = Some(Picker {
-            search: Draft {
-                key,
-                field,
-                _changes: changes,
-            },
+            search: Draft { key, field },
+            _changes: changes,
             query: Query::default(),
             matches: vec![],
             scroll: gpui::UniformListScrollHandle::new(),
@@ -516,13 +513,11 @@ impl PlayerView {
                 )
                 .cursor_pointer()
                 .on_click(cx.listener(move |v, _, window, cx| {
-                    let field = cx.new(|cx| AddressInput::new(initial.clone(), cx));
-                    let changes = cx.observe(&field, |_, _, cx| cx.notify());
+                    let field = AddressInput::inline(initial.clone(), cx);
                     field.update(cx, |input, cx| input.focus(window, cx));
                     v.plugins.form.draft = Some(Draft {
                         key: key.clone(),
                         field,
-                        _changes: changes,
                     });
                     cx.notify();
                 })),

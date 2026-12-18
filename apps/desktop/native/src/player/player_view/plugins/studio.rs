@@ -4,7 +4,7 @@ use super::speech;
 use crate::player::player_view::quick_open::address::AddressInput;
 use crate::player::widgets::{command, item_id, text_button};
 use anyhow::{Context as _, Result, ensure};
-use gpui::{AppContext, Entity, Subscription};
+use gpui::Entity;
 use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 use openplayer_plugin_runtime::service::Worker;
 use openplayer_plugin_sdk::{
@@ -101,6 +101,7 @@ struct Live {
     hidden: Option<std::sync::Weak<libmpv2::Mpv>>,
     delay: f64,
     source: String,
+    audio_relay: Option<super::views::library::AudioRelay>,
     private: bool,
 }
 impl Drop for Live {
@@ -137,7 +138,6 @@ struct LanguageInput {
     source: bool,
     field: Entity<AddressInput>,
     invalid: bool,
-    _changes: Subscription,
 }
 #[derive(Default)]
 pub(super) struct Studio {
@@ -830,13 +830,11 @@ impl PlayerView {
                 } else {
                     String::new()
                 };
-                let field = cx.new(|cx| AddressInput::new(initial, cx));
-                let changes = cx.observe(&field, |_, _, cx| cx.notify());
+                let field = AddressInput::inline(initial, cx);
                 s.language_input = Some(LanguageInput {
                     source,
                     field,
                     invalid: false,
-                    _changes: changes,
                 });
             }
             "cancelLanguage" => {}
@@ -995,6 +993,11 @@ impl PlayerView {
         let cfg = &s.config;
         let perms = &manifest.permissions;
         let track = selected(&mpv);
+        let audio_relay = self
+            .plugins
+            .catalog_playback
+            .as_ref()
+            .and_then(|p| p.audio_relay(self.controller.media_generation(), src));
         ensure!(
             perms.contains(&Permission::SubtitleWrite) && perms.contains(&Permission::PlaybackRead),
             "Requires subtitleWrite and playbackRead"
@@ -1002,11 +1005,13 @@ impl PlayerView {
         if cfg.speech {
             ensure!(
                 perms.contains(&Permission::AudioRead)
-                    && Path::new(src).is_absolute()
+                    && (Path::new(src).is_absolute()
+                        || (audio_relay.is_some()
+                            && mpv.get_property::<bool>("seekable").unwrap_or(false)))
                     && track.0 > 0
                     && self.ui.duration > 0.,
                 "{}",
-                self.ui.label("studio.localOnly")
+                self.ui.label("studio.speechSource")
             );
             ensure!(s.local_ready(), "{}", self.ui.label("studio.missingModel"));
         } else {
@@ -1089,6 +1094,7 @@ impl PlayerView {
             hidden: None,
             delay,
             source,
+            audio_relay,
             private,
         });
         let token = s.serial;
@@ -1170,7 +1176,15 @@ impl PlayerView {
             cx.notify();
             return Ok(());
         };
-        if src != live.source || self.controller.private_session() != live.private {
+        if src != live.source
+            || self.controller.private_session() != live.private
+            || (live.audio_relay.is_some()
+                && !self
+                    .plugins
+                    .catalog_playback
+                    .as_ref()
+                    .is_some_and(|p| p.owns_stream(self.controller.media_generation(), src)))
+        {
             self.plugins.studio.stop(true);
             cx.notify();
             return Ok(());
@@ -1442,7 +1456,10 @@ impl PlayerView {
                 return Ok(());
             }
             if l.pending.is_none() {
-                let source = l.source.clone();
+                let source = match &l.audio_relay {
+                    Some(relay) => speech::Input::Relay(relay.clone()),
+                    None => speech::Input::File(l.source.clone()),
+                };
                 let cancel = l.cancelled.clone();
                 let end = (start + span).min(l.media.duration_ms);
                 let (tx, rx) = mpsc::channel();
@@ -2500,8 +2517,8 @@ pub(in crate::player::player_view) async fn probe_studio(
             window.update(cx, |v, _, cx| -> Result<()> {
                 let reg = v.plugins.registry.as_ref().context("Registry")?;
                 ensure!(
-                    !v.is_plugin_enabled(reg, id),
-                    "Local plugin was auto-approved"
+                    v.is_plugin_enabled(reg, id) == (action == "import"),
+                    "Unexpected local plugin state after {action}"
                 );
                 if action == "preview" {
                     ensure!(reg.plugin(id).is_none(), "Preview installed a plugin");
@@ -2516,7 +2533,7 @@ pub(in crate::player::player_view) async fn probe_studio(
                 Ok(())
             })??;
         }
-        eprintln!("CADENCE studio local_package={id} approval_required=true");
+        eprintln!("CADENCE studio local_package={id} enabled_on_install=true");
     }
     for install in [true, false] {
         window.update(cx, |v, _, cx| {
@@ -2535,7 +2552,7 @@ pub(in crate::player::player_view) async fn probe_studio(
                 !v.plugins.busy
                     && v.plugins.registry.as_ref().is_some_and(|r| {
                         r.plugin(example).is_some() == install
-                            && (!install || !v.is_plugin_enabled(r, example))
+                            && (!install || v.is_plugin_enabled(r, example))
                     })
             })? {
                 break;
@@ -2548,7 +2565,9 @@ pub(in crate::player::player_view) async fn probe_studio(
         eprintln!("CADENCE center installed={install}");
     }
     window.update(cx, |v, _, cx| {
-        v.send("togglePlugin", json!(id), cx);
+        if std::env::var_os("OPENPLAYER_TEST_LOCAL_PACKAGE").is_none() {
+            v.send("togglePlugin", json!(id), cx);
+        }
         if std::env::var_os("OPENPLAYER_TEST_IDLE").is_some() {
             v.playback(Cmd::Stop, cx);
         }
@@ -3292,7 +3311,6 @@ pub(in crate::player::player_view) async fn probe_studio(
     }
     window.update(cx, |v, w, cx| -> Result<()> {
         if with_style {
-            v.send("togglePlugin", json!(typography), cx);
             v.show_track_plugin(typography, super::ActionOrigin::Tracks, cx);
             for (key, value) in [
                 ("background", "true"),

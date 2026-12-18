@@ -188,14 +188,14 @@ impl PlayerView {
             cx.stop_propagation();
             return;
         }
-        if self.has_inline_guest() {
+        if self.guest_blocks_player() {
             let action = self.shortcut_action(event);
             if self.wall_key(event, action.as_deref(), window, cx) {
                 cx.stop_propagation();
                 return;
             }
             // An empty wall leaves the original player visible and interactive.
-            if !self.empty_wall()
+            if !(self.empty_wall() || self.workspace_expanded())
                 || !matches!(
                     action.as_deref(),
                     Some(
@@ -212,7 +212,9 @@ impl PlayerView {
                     self.toggle_fullscreen(window, cx);
                 }
                 if key == "escape" {
-                    self.plugins.view = None;
+                    if !self.dock_workspace() {
+                        self.plugins.view = None;
+                    }
                     self.focus.focus(window, cx);
                     cx.notify();
                 }

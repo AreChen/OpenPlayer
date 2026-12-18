@@ -1,6 +1,6 @@
 # Rust plugin SDK 3
 
-SDK 3.0.0 supports both API 2 and API 3 packages. This guide describes the local 3.x development build. Existing Wasm exports, service framing and native video ABI remain unchanged. API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`. `API_VERSION` remains 2 for legacy guests. Select `API_VERSION_3` explicitly.
+This guide describes the local SDK 3.1.0 development build. Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
 ## API 3 manifests and tools
 
@@ -27,28 +27,96 @@ Each provider declares a `capability`, interface `version` and local `tool`. A c
 
 ## Native pages and media
 
-The [page model](../../crates/openplayer-plugin-sdk/src/pages.rs) represents a virtual list or grid with 1–16 columns. The host reduces the number of columns in narrow sidebars. Return a single `Component::Page { page }` with `nativeView`. Supply the page ID, title, layout, zero-based offset, total count and up to 256 visible items. Each item has a unique click ID across the view, title and optional detail, image handle and child page ID. An item sends its child page ID in `ViewEvent::Click` if provided, otherwise its own ID. Use ordinary buttons for back, previous and next, and return the requested window. A `PageRequest` specifies the exact window to validate.
+The [page model](../../crates/openplayer-plugin-sdk/src/pages.rs) supports a virtual list, a grid with 1–16 requested columns or a responsive poster grid. The host reduces the number of columns in narrow sidebars. Return a single `Component::Page { page }` with `nativeView`. Supply the page ID, title, layout, zero-based offset, total count and up to 256 visible items. Each item has a unique click ID across the view, title and optional detail, image handle and child page ID. An item sends its child page ID in `ViewEvent::Click` if provided, otherwise its own ID. Use ordinary buttons for back, previous and next, and return the requested window. A `PageRequest` specifies the exact window to validate.
+
+### Panel background opacity in 3.1
+
+In-player plugin panels inherit **Settings → Appearance → Background opacity for playback controls and plugin panels** (54% by default). All official plugins must omit the top-level manifest field `panelOpacity` so users can adjust them together.
+
+Third-party plugins should inherit the setting unless a panel needs a fixed background for readability. For a fixed 75% background, add `"panelOpacity": 0.75` at the manifest root and set `minimumHostVersion` to `"3.1.0"` or later. The [manifest validator](../../crates/openplayer-plugin-sdk/src/manifest.rs) accepts numbers from `0` (transparent) through `1` (opaque), inclusive. The override requires no additional permission.
+
+Only the panel background changes. Text, buttons and posters retain their own opacity. Detached windows use their own window styling, and the collapsed sidebar arrow follows the title bar. The Media Library sidebar and playback flow have been tested on Windows with D3D11.
+
+### Workspace and posters in 3.1 (in development)
+
+Declare `nativeView` and set `minimumHostVersion` to `"3.1.0"` in the API 3 manifest and in the `openView` action's `view`. Set `view.placement` to `"workspace"` (`Placement::Workspace`). The [host](../../apps/desktop/native/src/player/player_view/plugins/views.rs) opens the workspace expanded when no media is loaded or the browser launches it. Otherwise it opens in the sidebar. Use **Fill player window** or **Dock to sidebar** to switch without reopening the view. Esc docks an expanded workspace. A successful `PlayMedia` request collapses it into the sidebar.
+
+Return `PageLayout::Posters { density }` with an explicit `PosterDensity` value, for example `{"type":"posters","density":"standard"}`. Choose `comfortable`, `standard` or `compact` for progressively smaller posters. The [renderer](../../apps/desktop/native/src/player/player_view/plugins/views/panel.rs) calculates the column count from the available width. In an expanded workspace at least 1024 logical pixels wide, `Component::Tabs` appears on the left. Elsewhere the tabs form a row above the content.
+
+Use `Component::Choices` to present up to twelve `ActionChoice` items. Include a localized title, description, click ID and theme icon per choice. The host arranges one to three columns. The [validator](../../crates/openplayer-plugin-sdk/src/view.rs) defines the supported icon names. `Component::Spotlight` presents a featured item. `Component::Shelf` presents up to 24 cards. A card can specify separate `page` and `play` destinations, a short badge and a progress percentage. A single click opens the destination, while a double click or play button requests playback.
+
+For an API 3 catalog use [CatalogRequest](../../crates/openplayer-plugin-sdk/src/catalog.rs) and handle the resulting JSON `CatalogPage` in `ViewEvent::Completed`. Return `Read` on open. The host requires a click or an authorized tool request for mutations. `PlayGroup` plays an indexed series, a season or a collection in order or shuffled. `Inspect` requests technical metadata on demand. Reserve the input ID `catalog-secret` for a masked host credential field. Never place a credential in a regular field, view state or tool input.
+
+### Media source declarations
+
+An API 3 Wasm package can declare up to 32 [media sources](../../crates/openplayer-plugin-sdk/src/sources.rs). Require a 3.1.0 host, an `openView` action and the `network`, `mediaList`, `nativeView`, `storage` and `playbackRead` permissions. An example manifest fragment follows.
+
+~~~json
+{
+  "mediaSources": [
+    { "id": "team-videos", "name": { "en": "Team videos", "zhCn": "团队视频" }, "protocol": "webdav" }
+  ]
+}
+~~~
+
+Each ID is unique within the package. Put the declaration ID in `CatalogAction::Connect.protocol`. Choose `jellyfin`, `openlist`, `openlist-media` (experimental) or `webdav` for the transport. `local` is reserved. The four transport names can be IDs only for their matching protocol. Store the login in the host credential service and keep endpoints and secrets out of declarations.
+
+For browser integration add `browserSelection`. A connection owner can grant read-only navigation to another authorized plugin using `Configure` with the account connection ID as `target`, `share` as `key` and the receiving plugin ID as `value`. Use `unshare` with the same IDs to revoke it. The recipient uses `Read` in `Section::Remote` with an empty `query.source` to discover shares, then passes the shared ID as `query.source` and a returned directory ID as `query.group` to browse. Page with `offset` and `limit`. The receiving plugin does not get the credentials. Recheck access when either package is disabled or an approval changes.
+
+### Media library requests and permissions
+
+The 3.1 [catalog protocol](../../crates/openplayer-plugin-sdk/src/catalog.rs) transports typed actions and a page query. The [official library guest](https://github.com/AreChen/openplayer-plugins/tree/main/native/media-library) owns navigation and presentation. The host indexes records, enforces permissions, resolves playback and caches images. Return a command for a single window of data.
+
+~~~rust
+use openplayer_plugin_sdk::{CatalogAction, CatalogQuery, CatalogRequest, Section, ViewCommand};
+
+let request = CatalogRequest {
+    action: CatalogAction::Read,
+    query: CatalogQuery {
+        section: Section::Browse,
+        order: "flat".into(),
+        offset: 0,
+        limit: 20,
+        ..Default::default()
+    },
+};
+let command = ViewCommand::Catalog { request: Box::new(request) };
+~~~
+
+An interactive request receives a `CatalogPage` in `ViewEvent::Completed.text`. Read `items`, `total`, `sources`, `feature`, `shelves` and `seasons` as appropriate to the section. Keep `source`, `group` and `item` IDs opaque. Use `Section::Episodes` with the returned group ID and optional season, including zero for specials. A zero limit selects the native default of 36. The SDK accepts limits up to 128, search text up to 512 UTF-8 bytes and a request up to 32 KiB. The official plugin's assistant calls impose smaller limits.
 
 | Permission | Scope |
 |---|---|
-| `mediaList` and `browserSelection` | List an authorized folder with `ListMedia { folder, offset, limit }`. The limit is 1–256. The initial browser folder event can request exactly its selected folder. The host returns JSON `MediaList { items, total }` in `Completed.text`. Request playback with `PlayMedia { id }` using a host-issued ID. |
-| `playbackRead` | Read authorized playback progress. A media item carries `id`, `name`, `positionMs` and `durationMs`. |
-| `frameRead` | Request read access to frame content within a host-authorized scope. Saving screenshots or recording still requires `capture`. |
-| `storage` | A view can save 16 KiB of preferences. With `mediaList` the limit is 512 KiB and a completed listing can save its data. |
+| `nativeView`, `storage`, `mediaList`, `playbackRead` | Required on every catalog request. The index is independent of view state and preference size limits. |
+| `browserSelection` | Select and scan a folder, locate a file, remap a root, choose artwork or restore a library. |
+| `browserSelection` and `openStream` | Play an indexed item by ID. Supply `network` as well for server playback. |
+| `network` | Remote browsing, connection setup, discovery, remote imports and refreshes, synchronized favorites, and TMDB configuration, lookup and matching. |
+| `frameRead` | Allow fallback thumbnails from eligible local video. Saving screenshots still needs `capture`. |
+| `export` | Save a library backup through the native folder chooser. |
 
-For a library view declare `nativeView`, `storage`, `mediaList` and `browserSelection`. Register a `browserFolder` contribution so the user can select a directory and open the view there. A manual scan is limited to the selected directory. Set the image handle to a returned media ID and declare `frameRead` for automatic grid thumbnails. The [host](../../apps/desktop/native/src/player/player_view/plugins/views/library.rs) keeps the plugin's bounded data and its private ID-to-path mapping together in a separate redb file per plugin ID. Existing API 2 preferences use the original store. When uninstalling a library, choose whether to keep its data or remove that database.
+Register a `browserFolder` contribution to start from a selected folder. Preserve native image handles and supply the source ID for scoped queries. A `Read` action is available on open, browser open and playback events. Mutations need a click or an authorized tool. The native interface handles secrets, discovery, file pickers, source removal, configuration, backups and cache clearing. A tool cannot request these actions.
+
+The [host store](../../apps/desktop/native/src/player/player_view/plugins/views/library/store.rs) uses a dedicated `.catalog.redb` per plugin, with records in `media` and configuration in `preferences`. 3.1 starts empty and leaves old snapshots, original files and player history alone. A record belongs to a source and a locator. A title or TMDB ID never joins progress across libraries. Reauthorize roots after restoring a backup and reconnect remote sources. A backup may contain filenames, notes, folder paths and any optional history, artwork or server settings selected by the user.
+
+The [metadata crate](../../crates/openplayer-metadata/src/lib.rs) can parse filenames and adjacent NFO without network access. Keep explicit edits and local artwork ahead of external results. For TMDB matching, provide the credential in the player and select a language or follow the interface. Only the host makes authenticated requests. The client can use English for a missing overview. Ambiguous matches and unmapped absolute episode numbers require review. Use the [TMDB attribution requirements](https://developer.themoviedb.org/docs/faq) when presenting its data. Thumbnail budgets default to 128 MiB of decoded pixels and 2 GiB of disk files. Clearing the cache preserves manually selected images.
+
+For a catalog tool, return `ToolResult::Accepted` and the command together. The host executes it and projects the final result into the tool's closed output schema. See the [3.1 media library tools](media-library-tools.md) for pagination, sample calls, batch recovery and content permissions.
 
 External library calls require AI access and an enabled plugin. Local media paths are checked for unsupported types, nonlocal prefixes and parent traversal. Background scans check cancellation and the original session before saving. Private sessions and residual private queues block assistant requests.
 
-Use `plugin_catalog` to inspect the official catalog, a configured `source` or a local `path`. Call `plugin_install` with the returned `id`, optional pinned `version` and the same source or path. New packages start disabled unless the user requests `enable: true`. This direct operation cannot run inside a saved plan and does not replace existing packages. Check the `installed` array in `plugin_list` before retrying.
+Use `plugin_catalog` to inspect the official catalog, a configured `source` or a local `path`. Call `plugin_install` with the returned `id`, optional pinned `version` and the same source or path. In OpenPlayer 3.1, `enable` defaults to `true`. Pass `"enable": false` to install a plugin and leave it disabled. Check the returned `enabled` value. This direct operation cannot run inside a saved plan and does not replace existing packages. Check the `installed` array in `plugin_list` before retrying.
 
-The Windows x64 integration test uses an independently built Wasm library and temporary files. It verifies scanning a preview, saving, querying, editing, resolving a play request and rejecting a revoked directory. Set `OPENPLAYER_TEST_LIBRARY` to the packaged media library and run `cargo test --locked -p openplayer-desktop --lib -- views::library:: --include-ignored`. Verify native rendering, actual playback and device-specific actions on each target separately.
+Run `cargo test --locked -p openplayer-metadata` for file, cache and loopback HTTP fixtures. For the desktop integration check, set `OPENPLAYER_TEST_LIBRARY` to the independently built media library package and run `cargo test --locked -p openplayer-desktop --lib -- views::library:: --include-ignored`. Verify a recursive scan, paging, protected edits, playback and revocation in an isolated profile.
+
+A previous Windows check on an RTX 3080 Ti used a temporary profile to load a 3.1 Wasm development build, change poster density and play a selected item. Validate the current catalog separately on each target. Loopback responses cannot verify real accounts, network playback or online TMDB matching.
 
 ## Installation and discovery
 
 OpenPlayer 2.0.1 introduced native plugins. This guide covers the API in the current player source. Expand a row in **Settings → Plugins** to see its description, source, permissions and actions. [Release notes](../releases/v2.0.1.md)
 
-Since 2.3.0 the desktop ships the SDK host and no plugin packages. Open **Settings → Plugins → Discover** to fetch compatible stable releases from [the official repository](https://github.com/AreChen/openplayer-plugins/releases). Install individual packages, review their permissions and enable them. On upgrade, reinstall the former bundled tools you use. Saved preferences and runtime directories remain in place. Inspector belongs to the CLI examples and test suite.
+Since 2.3.0 the desktop ships the SDK host and no plugin packages. Open **Settings → Plugins → Discover** to fetch compatible stable releases from [the official repository](https://github.com/AreChen/openplayer-plugins/releases). Review the permissions before installing a package. On upgrade, reinstall the former bundled tools you use. Saved preferences and runtime directories remain in place. Inspector belongs to the CLI examples and test suite.
+
+In OpenPlayer 3.1, the player enables new plugins installed from Discover or imported from a local `.opplugin` after user confirmation. Users can disable a plugin in **Settings → Plugins**. Updates, rollbacks and manual folder rescans follow their existing approval rules. AI access is a separate setting and starts off.
 
 Discover requests the latest stable release's `catalog-v3.json`. A missing index or an index without compatible entries permits fallback to `catalog-v2.json`. When both are absent, the player checks individual release manifests. An invalid digest or identity fails validation. Each index schema matches its manifest API. The player checks source, stable tag, manifest hash, unique ID and asset metadata. For AI-enabled packages the entry includes `skill` with `name`, byte `size` and `sha256:`-prefixed `digest`. The release guide asset for `example.opplugin.json` is `example.SKILL.md`. Installation verifies module and guide bytes before writing them. Keep the ZIP's internal guide at the declared relative path. See the [catalog parser](../../crates/openplayer-plugin-runtime/src/updates/catalog/index.rs).
 
@@ -168,7 +236,7 @@ Use `panel` for a centered form or `sidebar` for a list. GPUI renders labels, te
 | `export` and `playbackRead` | Request `Export` with start and end milliseconds and a recording format. The player validates the current local video and selects the output path. |
 | `storage` | Save up to 16 KiB on click. Preferences belong to the approved package. Explicit settings persist during private playback. Never store playback history or media paths in settings. |
 
-The host checks commands after each call. Only clicks can submit a command or save data. A job returns a completion, failure or cancellation event. The panel shows progress and the cancel button. Closing the view, disabling the plugin or rescanning the registry drops subscriptions and cancels outstanding work. A new Wasm instance handles each event, with no imports, up to 24 MiB memory, 100 million fuel units and 2 MiB per JSON message. Keep state under 512 KiB and the Wasm file within 1 MiB. The original selector keeps its smaller budget. A manifest without views keeps its SDK 2.0 behavior.
+The host checks commands after each call. Use clicks for ordinary mutations. The SDK validates API 3 catalog events and approved tool requests separately. A job returns a completion, failure or cancellation event. The panel shows progress and the cancel button. Closing the view, disabling the plugin or rescanning the registry drops subscriptions and cancels outstanding work. A new Wasm instance handles each event, with no imports, up to 24 MiB memory, 100 million fuel units and 2 MiB per JSON message. Keep state under 512 KiB and the Wasm file within 1 MiB. The original selector keeps its smaller budget. A manifest without views keeps its SDK 2.0 behavior.
 
 Run `openplayer-plugin test PROJECT` to execute Rust tests and exercise the exported functions with idle and loaded states. On Windows the [isolated playback probe](../../tools/benchmarks/windows-effects.ps1) also accepts `-Cases plugins` with a local video longer than 10 seconds. It exports a clip and loads a loopback M3U into the GPUI sidebar.
 
@@ -204,7 +272,7 @@ Upload the named manifest to a stable GitHub Release with a tag matching the man
 
 ## Playback bar controls
 
-Add `playbackControl` to a manifest to offer a control in the player's playback bar. When the control lists multiple actions, the player presents them in the declared order.
+Add `playbackControl` to a manifest to offer a control in the player's playback bar. A single supported `openView` or native panel action opens directly. Clicking a docked sidebar’s playback button again collapses or restores it without resetting the view. When the control lists multiple supported actions, the player presents them in the declared order.
 
 ```json
 {

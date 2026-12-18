@@ -114,6 +114,7 @@ impl ViewportSurface {
 
 impl VideoRenderer {
     pub(in crate::player) fn show_primary(&self, visible: bool) -> Result<()> {
+        let visible = visible && !self.preview_hidden();
         if let Some(surface) = &self.surface {
             surface.portal.platform_surface()?.set_visible(visible)?;
             if let Some(above) = &surface.above {

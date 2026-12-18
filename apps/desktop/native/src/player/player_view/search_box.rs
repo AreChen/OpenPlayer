@@ -13,7 +13,7 @@ pub(in crate::player) struct SearchBox {
 
 impl SearchBox {
     pub(super) fn new(market: bool, cx: &mut Context<PlayerView>) -> Self {
-        let input = cx.new(|cx| AddressInput::new(String::new(), cx));
+        let input = AddressInput::inline(String::new(), cx);
         let changed = cx.observe(&input, move |view, input, cx| {
             if let Some(text) = input.read(cx).unmarked_text() {
                 let field = if market {

@@ -15,9 +15,9 @@ The [3.0.0 development and local acceptance plan](roadmap-3.0.md) covers the fea
 | **2.5.1** | Offer an optional route to 3.x while keeping regular 2.x updates |
 | **3.0.0** | Native MCP, four AI clients, SDK 3 with API 2 compatibility, scheduled tasks and multi-step automation across plugins, upgrades to nine official plugins and a separate media library plugin |
 | **3.0.x** | Stability, performance and compatibility fixes |
-| **3.1.0** | Network media sources, prioritizing NAS, WebDAV, Jellyfin and Emby plugins |
+| **3.1.0** | [Native media center and plugin extensions](roadmap-3.1.zh-CN.md) with Jellyfin, OpenList and WebDAV |
 
-Plans for 3.1.0 are provisional. Plugins may ship earlier on their own schedule.
+3.1.0 does not require backward compatibility or library migration. The media library ships separately.
 
 ## 2.x milestones and technical references
 

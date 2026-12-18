@@ -24,6 +24,8 @@ pub enum Placement {
     QuickPanel,
     Overlay,
     Window,
+    /// Main player content area, switchable to a playback sidebar.
+    Workspace,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -42,6 +44,9 @@ impl View {
             semver::Version::parse(&self.minimum_host_version).map_err(|e| e.to_string())?;
         if version < semver::Version::new(2, 1, 0) || version.major > 3 {
             return Err("native views require a 2.x or 3.x host from 2.1.0".into());
+        }
+        if self.placement == Placement::Workspace && version < semver::Version::new(3, 1, 0) {
+            return Err("workspace views require host 3.1".into());
         }
         if matches!(
             self.placement,
@@ -116,6 +121,23 @@ pub struct ViewRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Component {
+    /// A responsive set of labeled actions with native theme icons.
+    Choices {
+        title: String,
+        description: String,
+        items: Vec<ActionChoice>,
+    },
+    Spotlight {
+        item: crate::PageItem,
+        summary: String,
+        action: String,
+    },
+    Shelf {
+        id: String,
+        title: String,
+        landscape: bool,
+        items: Vec<crate::PageItem>,
+    },
     Page {
         page: crate::NativePage,
     },
@@ -164,6 +186,9 @@ pub enum Component {
     deny_unknown_fields
 )]
 pub enum ViewCommand {
+    Catalog {
+        request: Box<crate::CatalogRequest>,
+    },
     ListMedia {
         folder: String,
         offset: u32,
@@ -202,6 +227,15 @@ pub struct ViewResponse {
     pub command: Option<ViewCommand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<crate::ToolResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionChoice {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub icon: String,
 }
 
 impl ViewResponse {
@@ -245,6 +279,60 @@ impl ViewResponse {
         let mut has_page = false;
         for component in &self.components {
             let (id, label) = match component {
+                Component::Spotlight {
+                    item,
+                    summary,
+                    action,
+                } => {
+                    require(Permission::NativeView)?;
+                    if !crate::manifest::identifier(&item.id)
+                        || !ids.insert(&item.id)
+                        || !valid(&item.title)
+                        || !valid(&item.detail)
+                        || !valid(action)
+                        || summary.len() > 2048
+                        || summary.chars().any(char::is_control)
+                        || item
+                            .image
+                            .as_deref()
+                            .is_some_and(|i| !crate::manifest::identifier(i))
+                        || item
+                            .play
+                            .as_deref()
+                            .is_some_and(|i| !crate::manifest::identifier(i))
+                        || item
+                            .page
+                            .as_deref()
+                            .is_some_and(|i| !crate::manifest::identifier(i))
+                    {
+                        return Err("invalid spotlight".into());
+                    }
+                    continue;
+                }
+                Component::Shelf {
+                    id, title, items, ..
+                } => {
+                    require(Permission::NativeView)?;
+                    if items.len() > 24
+                        || items.iter().any(|item| {
+                            !crate::manifest::identifier(&item.id)
+                                || !ids.insert(&item.id)
+                                || !valid(&item.title)
+                                || !valid(&item.detail)
+                                || item.progress > 100
+                                || !valid(&item.badge)
+                                || [&item.image, &item.page, &item.play]
+                                    .into_iter()
+                                    .any(|key| {
+                                        key.as_deref()
+                                            .is_some_and(|v| !crate::manifest::identifier(v))
+                                    })
+                        })
+                    {
+                        return Err("invalid shelf".into());
+                    }
+                    (id, title)
+                }
                 Component::Page { page } => {
                     require(Permission::NativeView)?;
                     page.validate_component()?;
@@ -252,6 +340,42 @@ impl ViewResponse {
                         || page.items.iter().any(|item| !ids.insert(&item.id))
                     {
                         return Err("duplicate page or page item ID".into());
+                    }
+                    continue;
+                }
+                Component::Choices {
+                    title,
+                    description,
+                    items,
+                } => {
+                    require(Permission::NativeView)?;
+                    if !valid(title)
+                        || !valid(description)
+                        || !(1..=12).contains(&items.len())
+                        || items.iter().any(|item| {
+                            !crate::manifest::identifier(&item.id)
+                                || !ids.insert(&item.id)
+                                || item.title.trim().is_empty()
+                                || !valid(&item.title)
+                                || !valid(&item.description)
+                                || !matches!(
+                                    item.icon.as_str(),
+                                    "folder"
+                                        | "drive"
+                                        | "tv"
+                                        | "stream"
+                                        | "frames"
+                                        | "play"
+                                        | "settings"
+                                        | "category"
+                                        | "bookmark"
+                                        | "search"
+                                        | "home"
+                                        | "plugin"
+                                )
+                        })
+                    {
+                        return Err("invalid choices".into());
                     }
                     continue;
                 }
@@ -325,12 +449,13 @@ impl ViewResponse {
             return Err("expected a result only for a tool event".into());
         }
         let library = permissions.contains(&Permission::MediaList);
+        let catalog = matches!(self.command, Some(ViewCommand::Catalog { .. }));
         let folder_open = matches!((&request.event,&self.command),
             (ViewEvent::BrowserOpen { path, folder:true }, Some(ViewCommand::ListMedia {folder,..})) if path == folder);
         let library_save = library && matches!(request.event, ViewEvent::Completed { .. });
         if !matches!(request.event, ViewEvent::Click { .. })
             && !tool
-            && ((self.command.is_some() && !initial_layout && !folder_open)
+            && ((self.command.is_some() && !initial_layout && !folder_open && !catalog)
                 || (self.save.is_some() && !library_save))
         {
             return Err("action requires a user gesture".into());
@@ -342,6 +467,9 @@ impl ViewResponse {
             }
         }
         match &self.command {
+            Some(ViewCommand::Catalog { request: catalog }) => {
+                catalog.validate(&request.event, permissions)?
+            }
             Some(ViewCommand::ListMedia { folder, limit, .. }) => {
                 require(Permission::MediaList)?;
                 require(Permission::BrowserSelection)?;

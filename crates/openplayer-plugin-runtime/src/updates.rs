@@ -97,6 +97,7 @@ fn download_skill(
     manifest: &PluginManifest,
     tag: &str,
     asset: Option<&ReleaseAsset>,
+    progress: &catalog::InstallProgress,
 ) -> Result<Option<String>> {
     let text = if let Some(asset) = asset {
         let repo = manifest.repository.as_ref().context("Missing repository")?;
@@ -107,6 +108,7 @@ fn download_skill(
             asset,
             MAX_SKILL,
             Instant::now() + NETWORK_TIMEOUT,
+            Some(progress),
         )?;
         Some(String::from_utf8(bytes)?)
     } else {
@@ -169,13 +171,29 @@ impl PluginRegistry {
             }
         }
         select_update(package, repository, releases, |tag, asset, limit| {
-            download(&client, repository, tag, asset, limit, deadline)
+            download(&client, repository, tag, asset, limit, deadline, None)
         })
     }
 
     pub fn install_update(&self, id: &str, update: &PluginUpdate, directory: &Path) -> Result<()> {
+        self.install_update_with_progress(
+            id,
+            update,
+            directory,
+            &catalog::InstallProgress::default(),
+        )
+    }
+
+    pub fn install_update_with_progress(
+        &self,
+        id: &str,
+        update: &PluginUpdate,
+        directory: &Path,
+        progress: &catalog::InstallProgress,
+    ) -> Result<()> {
         let package = self.packages.get(id).context("Unknown plugin")?;
         check_previous(package, update)?;
+        progress.begin(update.guest.as_ref(), update.skill.as_ref());
         let guest = if let Some(asset) = &update.guest {
             let repository = update
                 .manifest
@@ -190,11 +208,17 @@ impl PluginRegistry {
                 asset,
                 super::module_limit(update.manifest.runtime),
                 Instant::now() + NETWORK_TIMEOUT,
+                Some(progress),
             )?)
         } else {
             None
         };
-        let skill = download_skill(&update.manifest, &update.tag, update.skill.as_ref())?;
+        let skill = download_skill(
+            &update.manifest,
+            &update.tag,
+            update.skill.as_ref(),
+            progress,
+        )?;
         store(directory, update, guest, skill, self.bundled)
     }
 }
@@ -280,8 +304,12 @@ fn download(
     asset: &ReleaseAsset,
     limit: usize,
     deadline: Instant,
+    progress: Option<&catalog::InstallProgress>,
 ) -> Result<Vec<u8>> {
-    let get = |asset: &Asset, limit: usize| -> Result<Vec<u8>> {
+    let get = |asset: &Asset,
+               limit: usize,
+               progress: Option<&catalog::InstallProgress>|
+     -> Result<Vec<u8>> {
         let mut url = reqwest::Url::parse("https://github.com/")?;
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Invalid GitHub release URL"))?
@@ -298,7 +326,11 @@ fn download(
             .timeout(remaining_time(deadline)?)
             .send()
             .with_context(|| format!("Download plugin file {}", asset.name))?;
-        let body = small_body(response, limit)?;
+        let body = openplayer_updater::small_body_with_progress(response, limit, |n| {
+            if let Some(p) = progress {
+                p.advance(n);
+            }
+        })?;
         ensure!(
             body.len() == asset.size,
             "Plugin download does not match the release size"
@@ -314,13 +346,13 @@ fn download(
         Some(hash)
     } else if let Some(checksum) = &asset.checksum {
         Some(parse_checksum(
-            &get(checksum, CHECKSUM_LIMIT)?,
+            &get(checksum, CHECKSUM_LIMIT, None)?,
             &asset.file.name,
         )?)
     } else {
         None
     };
-    let body = get(&asset.file, limit)?;
+    let body = get(&asset.file, limit, progress)?;
     if let Some(expected_hash) = expected_hash {
         ensure!(
             Sha256::digest(&body).as_slice() == expected_hash,

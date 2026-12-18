@@ -49,10 +49,10 @@ impl VideoRenderer {
     }
 
     pub(in crate::player) fn draw_subtitles(&mut self, window: &Window) -> Result<()> {
+        let bounds = self.output_bounds(window);
         let Some(layer) = &mut self.subtitles else {
             return Ok(());
         };
-        let bounds = device_bounds(window);
         if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
             return Ok(());
         }

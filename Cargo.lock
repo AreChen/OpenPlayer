@@ -3984,7 +3984,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-automation"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3994,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-backend-mpv"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
@@ -4003,7 +4003,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-control"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -4015,26 +4015,28 @@ dependencies = [
 
 [[package]]
 name = "openplayer-core"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "openplayer-media",
 ]
 
 [[package]]
 name = "openplayer-desktop"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "base64",
  "dirs 6.0.0",
  "embed-resource",
  "futures-util",
+ "getrandom 0.4.3",
  "gpui-base",
  "gpui-ce-motion",
  "gpui-fast",
  "gpui-fast-platform",
  "hex",
  "http",
+ "httparse",
  "ignore",
  "image",
  "jiff",
@@ -4049,9 +4051,11 @@ dependencies = [
  "openplayer-integration",
  "openplayer-media",
  "openplayer-media-tools",
+ "openplayer-metadata",
  "openplayer-plugin-runtime",
  "openplayer-plugin-sdk",
  "openplayer-renderer",
+ "openplayer-sources",
  "openplayer-storage",
  "openplayer-updater",
  "openplayer-video-effects",
@@ -4060,6 +4064,7 @@ dependencies = [
  "redb",
  "reqwest",
  "rusty-leveldb",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
@@ -4076,7 +4081,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-integration"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "jsonc-parser",
  "serde",
@@ -4088,11 +4093,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-media"
-version = "3.0.0"
+version = "3.1.0"
 
 [[package]]
 name = "openplayer-media-tools"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "libc",
  "serde",
@@ -4100,8 +4105,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplayer-metadata"
+version = "3.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "image",
+ "parking_lot",
+ "regex",
+ "reqwest",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "openplayer-plugin"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4114,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-runtime"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4135,7 +4157,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-sdk"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "semver",
  "serde",
@@ -4144,7 +4166,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-renderer"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "libmpv2",
@@ -4154,8 +4176,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplayer-sources"
+version = "3.1.0"
+dependencies = [
+ "base64",
+ "openplayer-plugin-sdk",
+ "percent-encoding",
+ "reqwest",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "openplayer-storage"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "redb",
@@ -4165,7 +4201,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-updater"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4178,7 +4214,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-video-effects"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4959,6 +4995,8 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rustls-pki-types",
+ "serde",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",

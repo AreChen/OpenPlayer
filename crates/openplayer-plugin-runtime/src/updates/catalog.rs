@@ -2,6 +2,37 @@
 use super::*;
 use flate2 as _;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// One installation or update at a time. Only module and skill payloads count.
+#[derive(Default)]
+pub struct InstallProgress {
+    total: AtomicU64,
+    received: AtomicU64,
+}
+
+impl InstallProgress {
+    pub fn bytes(&self) -> (u64, u64) {
+        (
+            self.received.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+    pub(super) fn begin(&self, module: Option<&ReleaseAsset>, skill: Option<&ReleaseAsset>) {
+        self.received.store(0, Ordering::Relaxed);
+        self.total.store(
+            module
+                .into_iter()
+                .chain(skill)
+                .map(|a| a.file.size as u64)
+                .sum(),
+            Ordering::Relaxed,
+        );
+    }
+    pub(super) fn advance(&self, bytes: usize) {
+        self.received.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
 
 /// Validated package, held in memory between preview and approval.
 pub struct LocalPackage {
@@ -155,7 +186,7 @@ impl Listing {
             .map(|r| format!("{}/{}", r.owner, r.name))
             .unwrap_or_else(|| "OpenPlayer SDK".into())
     }
-    fn download(&self) -> Result<Option<Vec<u8>>> {
+    fn download(&self, progress: &InstallProgress) -> Result<Option<Vec<u8>>> {
         let Some(asset) = &self.module else {
             return Ok(self.embedded.map(Vec::from));
         };
@@ -171,6 +202,7 @@ impl Listing {
             asset,
             crate::module_limit(self.manifest.runtime),
             Instant::now() + Duration::from_secs(120),
+            Some(progress),
         )?))
     }
 }
@@ -234,6 +266,7 @@ pub fn discover(source: &str) -> Result<Vec<Listing>> {
                     &asset,
                     MAX_MANIFEST,
                     deadline,
+                    None,
                 )?;
                 let manifest = PluginManifest::from_json(&bytes).map_err(anyhow::Error::msg)?;
                 // An older release may still be compatible with this host or platform.
@@ -336,10 +369,19 @@ impl PluginRegistry {
         self.overrides.contains(id)
     }
     pub fn install(&self, directory: &Path, item: &Listing) -> Result<()> {
+        self.install_with_progress(directory, item, &InstallProgress::default())
+    }
+    pub fn install_with_progress(
+        &self,
+        directory: &Path,
+        item: &Listing,
+        progress: &InstallProgress,
+    ) -> Result<()> {
         let m = &item.manifest;
         m.validate().map_err(anyhow::Error::msg)?;
-        let skill = download_skill(m, &item.tag, item.skill.as_ref())?;
-        self.install_files(directory, m, item.download()?, skill)
+        progress.begin(item.module.as_ref(), item.skill.as_ref());
+        let skill = download_skill(m, &item.tag, item.skill.as_ref(), progress)?;
+        self.install_files(directory, m, item.download(progress)?, skill)
     }
     pub fn install_local(&self, directory: &Path, package: LocalPackage) -> Result<()> {
         let LocalPackage {
@@ -483,6 +525,28 @@ impl PluginRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_counts_module_and_guide_and_resets_between_plugins() {
+        let asset = |size| ReleaseAsset {
+            file: Asset {
+                name: String::new(),
+                state: String::new(),
+                size,
+                digest: None,
+            },
+            checksum: None,
+        };
+        let progress = InstallProgress::default();
+        progress.begin(Some(&asset(16385)), Some(&asset(256)));
+        progress.advance(16384);
+        assert_eq!(progress.bytes(), (16384, 16641));
+        progress.advance(1);
+        progress.advance(256);
+        assert_eq!(progress.bytes(), (16641, 16641));
+        progress.begin(None, Some(&asset(126)));
+        assert_eq!(progress.bytes(), (0, 126));
+    }
+
     #[test]
     fn local_package_requires_exact_entries_and_newer_version() -> Result<()> {
         let root = tempfile::tempdir()?;

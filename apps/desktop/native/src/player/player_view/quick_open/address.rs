@@ -23,26 +23,36 @@ pub(in crate::player::player_view) struct AddressInput {
 }
 
 impl AddressInput {
-    pub(in crate::player::player_view) fn new(text: String, cx: &mut Context<Self>) -> Self {
-        let caret = text.len();
-        Self {
+    pub(in crate::player::player_view) fn inline(
+        text: String,
+        cx: &mut Context<super::PlayerView>,
+    ) -> Entity<Self> {
+        Self::create(text, false, cx)
+    }
+
+    pub(in crate::player::player_view) fn password(
+        cx: &mut Context<super::PlayerView>,
+    ) -> Entity<Self> {
+        Self::create(String::new(), true, cx)
+    }
+
+    fn create(text: String, secret: bool, cx: &mut Context<super::PlayerView>) -> Entity<Self> {
+        let input = cx.new(|cx| Self {
+            caret: text.len(),
             text,
             anchor: 0,
-            caret,
             marked: None,
             focus: cx.focus_handle(),
             geometry: RefCell::new(None),
             dragging: false,
-            secret: false,
-        }
+            secret,
+        });
+        // The player renders input_field inline. Wake its owner on selection,
+        // IME and text changes, even when playback isn't driving repaints.
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        input
     }
 
-    pub(in crate::player::player_view) fn password(cx: &mut Context<Self>) -> Self {
-        Self {
-            secret: true,
-            ..Self::new(String::new(), cx)
-        }
-    }
     fn display_text(&self) -> String {
         // Secret fields only accept ASCII tokens so byte offsets stay aligned.
         if self.secret {
@@ -62,6 +72,11 @@ impl AddressInput {
 
     pub(in crate::player::player_view) fn text(&self) -> &str {
         &self.text
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::player::player_view) fn probe_center(&self) -> Option<Point<Pixels>> {
+        Some(self.geometry.borrow().as_ref()?.viewport.center())
     }
 
     #[cfg(all(test, windows))]
@@ -550,15 +565,27 @@ pub(in crate::player::player_view) async fn type_query(
     field: Entity<AddressInput>,
     query: &str,
 ) -> anyhow::Result<()> {
+    let hwnd = window.update(cx, |_, w, cx| {
+        field.update(cx, |i, cx| i.focus(w, cx));
+        crate::player::hwnd(w)
+    })??;
+    type_keys(hwnd, cx, query).await?;
+    let typed = window.update(cx, |_, _, cx| field.read(cx).text().to_owned())?;
+    anyhow::ensure!(typed.eq_ignore_ascii_case(query), "Keystrokes lost");
+    Ok(())
+}
+
+#[cfg(all(windows, test))]
+pub(in crate::player::player_view) async fn type_keys(
+    hwnd: isize,
+    cx: &mut gpui::AsyncApp,
+    query: &str,
+) -> anyhow::Result<()> {
     use std::time::Duration;
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW},
         WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP},
     };
-    let hwnd = window.update(cx, |_, w, cx| {
-        field.update(cx, |i, cx| i.focus(w, cx));
-        crate::player::hwnd(w)
-    })??;
     cx.background_executor()
         .timer(Duration::from_millis(110))
         .await;
@@ -580,10 +607,5 @@ pub(in crate::player::player_view) async fn type_query(
     cx.background_executor()
         .timer(Duration::from_millis(110))
         .await;
-    let typed = window.update(cx, |_, _, cx| field.read(cx).text().to_owned())?;
-    anyhow::ensure!(
-        typed.eq_ignore_ascii_case(query),
-        "Keystrokes lost: expected {query:?}, got {typed:?}"
-    );
     Ok(())
 }

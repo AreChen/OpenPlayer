@@ -38,6 +38,9 @@ pub(super) use openplayer_video_effects::{
 };
 
 pub(super) struct VideoRenderer {
+    // None follows the window. An empty viewport keeps audio and the clock
+    // running with the workspace preview folded into its transport bar.
+    pub(super) viewport: Option<Bounds<gpui::Pixels>>,
     // The render context must be freed before its owner Mpv is dropped.
     render: RenderContext,
     color: color::ColorState,
@@ -149,7 +152,7 @@ impl VideoSurface {
         immediate: &ID3D11DeviceContext,
         bounds: Bounds<DevicePixels>,
     ) -> Result<bool> {
-        let resized = bounds != self.bounds;
+        let resized = bounds.size != self.bounds.size;
         if resized {
             // Drop any immediate-context references left by the last mpv draw.
             unsafe {
@@ -163,9 +166,11 @@ impl VideoSurface {
                     DXGI_SWAP_CHAIN_FLAG(0),
                 )?;
             }
-            self.portal.platform_surface()?.set_bounds(bounds)?;
-            self.bounds = bounds;
         }
+        // The enhanced chain shares this portal and may have moved it.
+        // GPUI skips identical bounds. Dragging never reallocates buffers.
+        self.portal.platform_surface()?.set_bounds(bounds)?;
+        self.bounds = bounds;
         Ok(resized)
     }
 
@@ -203,6 +208,7 @@ impl VideoRenderer {
         let (render, updates) = RenderContext::new(mpv.clone(), &device)?;
         Ok((
             Self {
+                viewport: None,
                 render,
                 color: color::ColorState::new(mpv),
                 device,
@@ -256,6 +262,30 @@ impl VideoRenderer {
     pub(super) fn plain_video(&self) -> bool {
         self.enhancement.is_none() && self.warming.is_none()
     }
+    pub(super) fn preview_hidden(&self) -> bool {
+        self.viewport
+            .is_some_and(|bounds| bounds.size.width <= px(0.))
+    }
+
+    fn output_bounds(&self, window: &Window) -> Bounds<DevicePixels> {
+        self.viewport.map_or_else(
+            || device_bounds(window),
+            |bounds| bounds.to_device_pixels(window.scale_factor()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn probe_output_bounds(&self) -> Option<Bounds<DevicePixels>> {
+        Some(
+            self.surface
+                .as_ref()?
+                .portal
+                .platform_surface()
+                .ok()?
+                .bounds(),
+        )
+    }
+
     pub(super) fn drain_hidden(&mut self) -> Result<()> {
         self.redraw = true;
         self.hold_enhancement_frame()
@@ -271,11 +301,11 @@ impl VideoRenderer {
         Ok(())
     }
     fn draw_primary(&mut self, window: &Window) -> Result<()> {
+        let bounds = self.output_bounds(window);
         let surface = self
             .surface
             .as_mut()
             .context("missing D3D11 video surface")?;
-        let bounds = device_bounds(window);
         if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
             return Ok(());
         }

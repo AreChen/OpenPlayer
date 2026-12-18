@@ -4,6 +4,7 @@ mod control;
 mod decode;
 mod input;
 mod media_properties;
+mod mini_player;
 mod plugins;
 mod quick_open;
 mod search_box;
@@ -91,6 +92,7 @@ pub(super) struct PlayerView {
     pub(super) control: control::Control,
     plans: control::plans::Plans,
     plugins: plugins::PluginPanel,
+    mini: mini_player::MiniPlayer,
     #[cfg(windows)]
     pub(super) plugin_settings_scroll: gpui::ScrollHandle,
     platform: Rc<dyn Platform>,
@@ -189,6 +191,7 @@ impl PlayerView {
             } else {
                 view.slider_drag = None;
                 view.seek_preview = None;
+                view.mini.cancel_drag();
                 view.suspend_wall_surfaces();
             }
         })
@@ -206,6 +209,7 @@ impl PlayerView {
             } else {
                 view.slider_drag = None;
                 view.seek_preview = None;
+                view.mini.cancel_drag();
             }
             cx.notify();
         })
@@ -249,6 +253,7 @@ impl PlayerView {
             control: control::Control::load(controller.control_profile()),
             controller,
             plugins: plugins::PluginPanel::default(),
+            mini: Default::default(),
             #[cfg(windows)]
             plugin_settings_scroll: gpui::ScrollHandle::new(),
             platform,
@@ -378,7 +383,7 @@ impl PlayerView {
         if self.video_error.is_none()
             && let Some(renderer) = self.renderer.as_mut()
         {
-            if !_window.visibility().is_visible() {
+            if !_window.visibility().is_visible() || renderer.preview_hidden() {
                 if let Err(e) = renderer.drain_hidden() {
                     self.video_error = Some(e.to_string());
                 }
@@ -408,6 +413,9 @@ impl PlayerView {
     fn draw_video(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> anyhow::Result<()> {
         #[cfg(windows)]
         if let Some(renderer) = &mut self.renderer {
+            if renderer.preview_hidden() {
+                return renderer.drain_hidden();
+            }
             renderer.monitor(self.monitor);
             if renderer.sync_color(window, self.controller.picture.sdr_only) {
                 self.plugins.reset_enhancement_support();
@@ -516,6 +524,7 @@ impl PlayerView {
         }
         self.sync_studio_state(&state);
         self.ui = state;
+        self.sync_catalog_playback(cx);
         self.sync_text_track();
         self.deliver_guest_events(view_events, cx);
         self.reconcile_track_plugin(cx);
@@ -1170,16 +1179,7 @@ impl PlayerView {
             minimize.on_click(|_, window, _| window.minimize_window()),
             close.on_click(|_, window, _| window.remove_window()),
         );
-        div()
-            .absolute()
-            .top(px(10.))
-            .right(px(24.))
-            .h(px(30.))
-            .flex()
-            .rounded(px(9.))
-            .overflow_hidden()
-            .bg(palette.titlebar)
-            .occlude()
+        caption_strip(palette, 10.)
             .child(
                 div()
                     .id("titlebar-actions")
@@ -1264,6 +1264,13 @@ impl Render for PlayerView {
             self.focus.focus(window, cx);
         }
         self.sync_playback_core(window, cx);
+        let mini = self.mini_layout(window);
+        if mini.is_none_or(|layout| layout.preview.is_none()) {
+            self.mini.cancel_drag();
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.viewport = mini.map(|layout| layout.preview.unwrap_or_default());
+        }
         if self.video_error.is_none()
             && let Err(error) = self.draw_video(window, cx)
         {
@@ -1281,7 +1288,7 @@ impl Render for PlayerView {
             || self.ui.playlist
             || self.ui.settings.is_some()
             || self.ui.stream.is_some();
-        let body_modal = self.has_inline_guest()
+        let body_modal = self.guest_blocks_player()
             || has_panel
             || self.ui.context.is_some()
             || self.quick_open.is_some()
@@ -1371,7 +1378,9 @@ impl Render for PlayerView {
                                     view.last_pointer = Some(event.position);
                                     view.activity(cx);
                                 }
-                                view.pointer_move(event, window, cx);
+                                if !view.move_mini(event, cx) {
+                                    view.pointer_move(event, window, cx);
+                                }
                             });
                         }
                     },
@@ -1380,6 +1389,10 @@ impl Render for PlayerView {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = release_view.update(cx, |view, cx| {
                             view.drag_origin = None;
+                            if view.finish_mini(event.position, cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
                             if view.slider_drag.is_some() {
                                 view.release_slider(event.position.x, cx);
                                 cx.stop_propagation();
@@ -1396,10 +1409,10 @@ impl Render for PlayerView {
         .size(px(0.));
 
         let palette = self.palette;
-        let mut overlay = div()
+        let mut root = div()
             .id("openplayer")
-            .absolute()
-            .inset_0()
+            .size_full()
+            .bg(rgb(0x000000))
             .font_family(if cfg!(windows) {
                 "Segoe UI"
             } else {
@@ -1411,14 +1424,21 @@ impl Render for PlayerView {
             .on_key_down(cx.listener(Self::keyboard))
             .on_drop(cx.listener(Self::drop_paths))
             .child(pointer_activity);
+        let mut overlay = div().absolute().inset_0();
         #[cfg(unix)]
-        if let Some(frame) = self.renderer.as_ref().and_then(VideoRenderer::frame) {
+        if mini.is_none()
+            && let Some(frame) = self.renderer.as_ref().and_then(VideoRenderer::frame)
+        {
             overlay = overlay.child(gpui::img(frame).absolute().inset_0().size_full());
         }
         let grid = self.video_grid(window, cx);
         let wall_open = grid.is_some();
+        let expanded = self.workspace_expanded();
         if let Some(grid) = grid {
             overlay = overlay.child(grid);
+        } else if expanded {
+            // The workspace replaces the empty-player prompt or audio artwork.
+            overlay = overlay.child(div().absolute().inset_0().bg(palette.surface));
         } else {
             overlay = overlay
                 .child(self.stage(window, cx))
@@ -1538,7 +1558,7 @@ impl Render for PlayerView {
                 .when(!window.is_fullscreen(), |el| {
                     el.child(self.titlebar(window, cx))
                 })
-                .when(!wall_open, |el| {
+                .when(!wall_open && (!expanded || self.ui.audio_only), |el| {
                     el.child(self.transport(target.y_px(), volume_allowed, window, cx))
                 });
             overlay = overlay.child(controls);
@@ -1617,16 +1637,25 @@ impl Render for PlayerView {
         {
             overlay = overlay.child(panel);
         }
+        if let Some(layout) = mini {
+            // The GPUI base scene is below the native video and subtitle surfaces.
+            // Keep the workspace there and defer the interactive preview.
+            root = root.child(overlay);
+            overlay = div()
+                .absolute()
+                .inset_0()
+                .child(self.mini_player(layout, cx));
+        }
+        if let Some(card) = self.next_episode_card(window, cx) {
+            overlay = overlay.child(card);
+        }
         if self.quick_open.is_some() {
             overlay = overlay.child(self.quick_open_view(window, cx));
         }
         if self.media_properties.is_some() {
             overlay = overlay.child(self.media_properties_view(window, cx));
         }
-        div()
-            .size_full()
-            .bg(rgb(0x000000))
-            .child(deferred(overlay).priority(1))
+        root.child(deferred(overlay).priority(1))
     }
 }
 
@@ -1680,6 +1709,19 @@ fn motion(
         window.request_animation_frame();
     }
     frame
+}
+
+fn caption_strip(palette: Palette, top: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(top))
+        .right(px(24.))
+        .h(px(30.))
+        .flex()
+        .rounded(px(9.))
+        .overflow_hidden()
+        .bg(palette.titlebar)
+        .occlude()
 }
 
 fn caption(name: &'static str, palette: Palette) -> Stateful<Div> {

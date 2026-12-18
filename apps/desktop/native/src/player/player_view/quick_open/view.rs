@@ -28,6 +28,9 @@ impl PlayerView {
         let Some(picker) = &mut self.quick_open else {
             return div();
         };
+        if picker.remote.is_some() {
+            return self.quick_source_view(window, cx);
+        }
         let now = self.clock.elapsed();
         let reduced = self.reduced_motion || cx.reduce_motion();
         let search_frame = search_bar_frame(
@@ -88,7 +91,22 @@ impl PlayerView {
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icon("folder", palette.accent, 18.))
-                    .child(self.ui.label(title)),
+                    .child(self.ui.label(title))
+                    .when(
+                        picker.mode == QuickOpenMode::Open && self.has_quick_sources(),
+                        |header| {
+                            header.child(
+                                text_button(
+                                    "quick-network",
+                                    self.ui.label("media.quickOpen.networkSources"),
+                                    palette,
+                                    false,
+                                )
+                                .cursor_pointer()
+                                .on_click(cx.listener(|view, _, _, cx| view.quick_sources(cx))),
+                            )
+                        },
+                    ),
             )
             .child(quick_tooltip(
                 close,

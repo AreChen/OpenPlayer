@@ -1,4 +1,4 @@
-use super::{VideoRenderer, device_bounds};
+use super::VideoRenderer;
 use anyhow::{Context, Result, ensure};
 use gpui::{Bounds, DevicePixels, Window};
 use openplayer_plugin_sdk::FrameGenerationFactor;
@@ -296,7 +296,7 @@ impl VideoRenderer {
         &self,
         window: &Window,
     ) -> Result<EnhancementInitialization> {
-        let bounds = device_bounds(window);
+        let bounds = self.output_bounds(window);
         ensure!(
             bounds.size.width.0 > 0 && bounds.size.height.0 > 0,
             "The video viewport is empty"
@@ -371,11 +371,11 @@ impl VideoRenderer {
                 Err(_) => anyhow::bail!("XeMFG warmup worker exited"),
             }
         }
+        let bounds = self.output_bounds(window);
         let generation = self
             .enhancement
             .as_mut()
             .context("Video enhancement is not active")?;
-        let bounds = device_bounds(window);
         if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
             generation.generation = None;
             return Ok(None);
@@ -389,7 +389,7 @@ impl VideoRenderer {
             }
         }
         let resolution = playback.frame_generation_resolution;
-        let resized = bounds != generation.bounds
+        let resized = bounds.size != generation.bounds.size
             || resolution != generation.config.frame_generation_resolution;
         if resized {
             unsafe {
@@ -401,16 +401,16 @@ impl VideoRenderer {
                 self.retry_requested = true;
                 return Ok(None);
             }
-            self.surface
-                .as_ref()
-                .context("Missing video surface")?
-                .portal
-                .platform_surface()?
-                .set_bounds(bounds)?;
-            generation.bounds = bounds;
             generation.config.frame_generation_resolution = resolution;
             generation.timeline_interrupted = true;
         }
+        self.surface
+            .as_ref()
+            .context("Missing video surface")?
+            .portal
+            .platform_surface()?
+            .set_bounds(bounds)?;
+        generation.bounds = bounds;
         let factor = playback.multiplier;
         let controls = playback.neural_rendering;
         let nr_active = generation.config.neural_rendering().is_some();

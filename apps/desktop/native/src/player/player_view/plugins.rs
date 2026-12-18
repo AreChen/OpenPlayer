@@ -16,9 +16,11 @@ mod playback_controls;
 mod settings;
 mod tracks;
 mod updates;
-mod views;
+pub(super) mod views;
 #[cfg(all(test, windows))]
-pub(super) use views::{probe_240, probe_extensions, probe_views};
+pub(super) use views::{
+    probe_240, probe_extensions, probe_library_start, probe_views, probe_workspace,
+};
 
 #[cfg(windows)]
 pub(super) use frame_generation::EffectChoice;
@@ -44,10 +46,12 @@ pub(super) enum ActionOrigin {
     Settings,
     Playback,
     Tracks,
+    Startup,
 }
 
 #[derive(Default)]
 pub(super) struct PluginPanel {
+    catalog_playback: Option<views::library::Playing>,
     center: center::Center,
     pending_tab: Option<u8>,
     service_job: Option<job::Task>,
@@ -100,6 +104,20 @@ impl PluginPanel {
     }
 }
 impl PlayerView {
+    fn plugin_panel_background(&self, id: &str) -> gpui::Rgba {
+        let global = self.palette.transport;
+        let opacity = self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|r| r.plugin(id))
+            .and_then(|m| m.panel_opacity);
+        gpui::Rgba {
+            a: opacity.unwrap_or(global.a),
+            ..global
+        }
+    }
+
     pub(in crate::player) fn go_to_plugin_tab(&mut self, tab: u8, cx: &mut Context<Self>) {
         self.plugins.studio.close_panel();
         self.plugins.view = None;
@@ -176,7 +194,19 @@ impl PlayerView {
             .init(self.controller.plugin_preference(center::SOURCES));
         self.plugins.service_job = None;
         self.plugins.restore_catalog_updates(&registry);
+        let first_load = self.plugins.registry.is_none();
+        if let Some(old) = &self.plugins.registry {
+            for plugin in old.plugins().filter(|m| views::library::applies(m)) {
+                if registry.approval_key(&plugin.id) != old.approval_key(&plugin.id) {
+                    views::library::cancel_jobs(&self.controller.plugin_directory(), &plugin.id);
+                }
+            }
+        }
         self.plugins.registry = Some(Arc::new(registry));
+        self.sync_source_plugins();
+        if first_load {
+            self.start_catalog(cx);
+        }
         self.schedule_plan(cx);
         self.refresh_control_plugins(cx);
         if let Some(tab) = self.plugins.pending_tab.take()
@@ -201,6 +231,10 @@ impl PlayerView {
         }
         let enabled = self.is_plugin_enabled(registry, id);
         self.controller.set_plugin_enabled(key, !enabled);
+        if enabled {
+            views::library::cancel_jobs(&self.controller.plugin_directory(), id);
+        }
+        self.sync_source_plugins();
         self.refresh_control_plugins(cx);
         if enabled
             && self
@@ -256,6 +290,37 @@ impl PlayerView {
         );
     }
 
+    fn start_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.controller.plugin_preference("workspace.start") else {
+            return;
+        };
+        let Some((plugin, preference)) = settings.split_once(':') else {
+            return;
+        };
+        let Some(registry) = self.plugins.registry.as_ref() else {
+            return;
+        };
+        if !self.is_plugin_enabled(registry, plugin)
+            || !registry.plugin(plugin).is_some_and(views::library::applies)
+            || self.controller.private_session()
+            || self.ui.media.is_some()
+            || self.ui.loaded
+            || self.quick_open.is_some()
+            || self.ui.settings.is_some()
+            || self.plugins.view.is_some()
+            || self.ui.stream.is_some()
+        {
+            return;
+        }
+        match preference {
+            "browser" => self.show_quick_open(super::quick_open::QuickOpenMode::Open, cx),
+            "library" | "last" => {
+                self.run_plugin_action(plugin.into(), "open".into(), ActionOrigin::Startup, cx)
+            }
+            _ => (),
+        }
+    }
+
     fn invoke_with_event(
         &mut self,
         plugin: String,
@@ -309,6 +374,17 @@ impl PlayerView {
                     let Some((action, effect)) = effect else {
                         anyhow::bail!("plugin has no command for this playback state")
                     };
+                    if origin == ActionOrigin::Startup
+                        && (view.ui.loaded
+                            || view.ui.media.is_some()
+                            || view.ui.settings.is_some()
+                            || view.quick_open.is_some()
+                            || view.ui.stream.is_some()
+                            || view.plugins.view.is_some()
+                            || !matches!(effect, HostAction::OpenView { .. }))
+                    {
+                        return Ok(());
+                    }
                     if let HostAction::OpenView { view: spec } = effect {
                         view.open_guest_view(invoked_plugin, action, spec, event, cx);
                         return Ok(());

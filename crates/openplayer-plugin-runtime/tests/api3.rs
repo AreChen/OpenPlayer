@@ -120,10 +120,12 @@ fn host_support_uses_patch_and_major_version_precedence() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut m = sample()?;
     let path = root.path().join("test.opplugin.json");
-    m.minimum_host_version = Some("3.0.0+build".into());
+    let mut host = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+    m.minimum_host_version = Some(format!("{host}+build"));
     write(root.path(), &m, "guide")?;
     assert!(PluginRegistry::check_file(&path).is_ok());
-    m.minimum_host_version = Some("3.0.999999".into());
+    host.patch += 1;
+    m.minimum_host_version = Some(host.to_string());
     write(root.path(), &m, "guide")?;
     assert!(PluginRegistry::check_file(&path).is_err());
     Ok(())

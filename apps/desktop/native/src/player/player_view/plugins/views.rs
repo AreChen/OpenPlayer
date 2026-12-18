@@ -20,18 +20,21 @@ use std::{
 };
 pub(super) mod controls;
 mod feed;
-pub(super) mod library;
+pub(in crate::player::player_view) mod library;
 mod panel;
 #[cfg(all(test, windows))]
 mod probe;
 mod wall;
 mod window;
 #[cfg(all(test, windows))]
-pub(in crate::player::player_view) use probe::{probe_240, probe_extensions, probe_views};
+pub(in crate::player::player_view) use probe::{
+    probe_240, probe_extensions, probe_library_start, probe_views, probe_workspace,
+};
 
 #[derive(Default)]
 struct Work {
-    cancelled: AtomicBool,
+    paused: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     progress: Arc<AtomicU8>,
 }
 
@@ -53,16 +56,39 @@ pub(in crate::player::player_view) struct Session {
     notice: Option<String>,
     entrance: Entrance<()>,
     wall: wall::Wall,
+    page_scroll: Option<panel::PageScroll>,
+    expanded: bool,
     collapsed: bool,
     width: f32,
     resizing: bool,
     sessions_allowed: bool,
+    catalog: Option<library::Active>,
     library: Option<library::Library>,
     covers: BTreeMap<String, Arc<gpui::RenderImage>>,
     cover_batch: Arc<()>,
 }
 
 impl Session {
+    pub(super) fn playback_sidebar(&self, plugin: &str, action: &str) -> bool {
+        self.plugin == plugin
+            && self.action == action
+            && !self.expanded
+            && matches!(
+                self.spec.placement,
+                openplayer_plugin_sdk::Placement::Sidebar
+                    | openplayer_plugin_sdk::Placement::Workspace
+            )
+    }
+
+    pub(super) fn sidebar_visible(&self) -> bool {
+        !self.collapsed
+    }
+
+    pub(super) fn show_sidebar(&mut self, toggle: bool) {
+        self.collapsed = toggle && !self.collapsed;
+        self.resizing = false;
+    }
+
     fn sidebar_width(&self, viewport: f32) -> f32 {
         self.width.clamp(284., 640.).min((viewport - 24.).max(120.))
     }
@@ -133,7 +159,12 @@ impl PlayerView {
         let sessions_allowed = manifest
             .permissions
             .contains(&openplayer_plugin_sdk::Permission::VideoSessions);
-        let library = if library::applies(manifest) {
+        let catalog = (library::applies(manifest)
+            && spec.placement == openplayer_plugin_sdk::Placement::Workspace)
+            .then(|| {
+                library::Active::new(&self.controller.plugin_directory(), manifest, &first_event)
+            });
+        let library = if library::applies(manifest) && catalog.is_none() {
             let mut data =
                 match library::Library::load(&self.controller.plugin_directory(), &plugin) {
                     Ok(data) => data,
@@ -164,14 +195,30 @@ impl PlayerView {
         self.close_playback_control_popup();
         self.send("closeSettings", serde_json::Value::Null, cx);
         self.send("closePanels", serde_json::Value::Null, cx);
+        let state = if catalog.is_some()
+            && matches!(first_event, ViewEvent::Open)
+            && self
+                .controller
+                .plugin_preference("workspace.start")
+                .is_some_and(|s| s == format!("{plugin}:last"))
+        {
+            self.controller
+                .plugin_preference(&format!("workspace.last:{plugin}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         self.plugins.view = Some(Session {
             reads_captions,
             plugin,
             action,
             approval,
             title,
+            page_scroll: None,
+            expanded: spec.placement == openplayer_plugin_sdk::Placement::Workspace
+                && (!self.ui.loaded || matches!(first_event, ViewEvent::BrowserOpen { .. })),
             spec,
-            state: String::new(),
+            state,
             components: vec![],
             controls: Default::default(),
             inputs: BTreeMap::new(),
@@ -186,6 +233,7 @@ impl PlayerView {
             width,
             resizing: false,
             sessions_allowed,
+            catalog,
             library,
             covers: Default::default(),
             cover_batch: Arc::new(()),
@@ -279,6 +327,10 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        // Passwords enter the native credential vault, never the Wasm request or its state.
+        if view.catalog.is_some() {
+            fields.remove("catalog-secret");
+        }
         fields.extend(view.controls.values.clone());
         if let Some(manifest) = registry.plugin(&view.plugin) {
             fields.extend(super::forms::preferences(&self.controller, manifest));
@@ -300,6 +352,7 @@ impl PlayerView {
             fields: fields.clone(),
             state: view.state.clone(),
             preference: match &view.library {
+                _ if view.catalog.is_some() => None,
                 Some(library) => library.data.clone(),
                 None => self.controller.plugin_preference(&view.approval),
             },
@@ -346,7 +399,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let view = self.plugins.view.as_mut().context("View closed")?;
-        if view.library.is_some() {
+        if view.library.is_some() || view.catalog.is_some() {
             ensure!(
                 !self.plugins.busy
                     && self
@@ -359,14 +412,21 @@ impl PlayerView {
                 "Library permission changed"
             );
         }
+        if let Some(ViewCommand::Catalog { request }) = response.command {
+            return self.catalog_command(*request, response.state, cx);
+        }
         let mut inputs = BTreeMap::new();
         for item in &response.components {
             if let Component::Input { id, value, .. } = item {
+                if id == "catalog-secret" && view.catalog.is_some() {
+                    inputs.insert(id.clone(), AddressInput::password(cx));
+                    continue;
+                }
                 let input = view
                     .inputs
                     .remove(id)
                     .filter(|_| fields.get(id) == Some(value))
-                    .unwrap_or_else(|| cx.new(|cx| AddressInput::new(value.clone(), cx)));
+                    .unwrap_or_else(|| AddressInput::inline(value.clone(), cx));
                 inputs.insert(id.clone(), input);
             }
         }
@@ -406,6 +466,13 @@ impl PlayerView {
         {
             view.request_posters(self.private_covers.clone(), cx);
         }
+        if view.catalog.is_some() {
+            view.request_artwork(
+                self.private_covers.clone(),
+                self.controller.private_session(),
+                cx,
+            );
+        }
         let Some(command) = response.command else {
             return Ok(());
         };
@@ -413,6 +480,7 @@ impl PlayerView {
         let exported = matches!(command, ViewCommand::Export { .. });
         let mut listing_folder = None;
         let task = match command {
+            ViewCommand::Catalog { .. } => unreachable!(),
             ViewCommand::ListMedia {
                 folder,
                 offset,
@@ -457,6 +525,10 @@ impl PlayerView {
                     .resolve(&id)?;
                 self.controller
                     .open_ordered(vec![path.to_string_lossy().into_owned()], false)?;
+                if view.spec.placement == openplayer_plugin_sdk::Placement::Workspace {
+                    view.expanded = false;
+                    view.collapsed = true;
+                }
                 self.after_command(cx);
                 return Ok(());
             }

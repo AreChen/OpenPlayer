@@ -6,20 +6,38 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) enum Input {
+    File(String),
+    Relay(super::views::library::AudioRelay),
+}
+
 pub(super) fn audio(
-    source: &str,
+    input: &Input,
     start_ms: u64,
     end_ms: u64,
     aid: i64,
     cancelled: &AtomicBool,
 ) -> Result<String> {
     ensure!(
-        Path::new(source).is_absolute()
-            && Path::new(source).is_file()
-            && start_ms < end_ms
-            && end_ms - start_ms <= 15000,
-        "Local media required"
+        start_ms < end_ms && end_ms - start_ms <= 15000 && aid > 0,
+        "Invalid audio range or track"
     );
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        "Cancelled audio decoding"
+    );
+    let (source, protocols) = match input {
+        Input::File(path) => {
+            ensure!(
+                Path::new(path).is_absolute() && Path::new(path).is_file(),
+                "Local media required"
+            );
+            (path.as_str(), "protocol_whitelist=file")
+        }
+        // The relay handles authentication and rewrites HLS references.
+        // Never forward its URL, HTTP headers or credentials to the worker.
+        Input::Relay(relay) => (relay.url(), "protocol_whitelist=[http,tcp,crypto]"),
+    };
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("audio.pcm");
     let mpv = Mpv::with_initializer(|init| {
@@ -30,8 +48,8 @@ pub(super) fn audio(
             ("ytdl", "no"),
             ("autoload-files", "no"),
             ("access-references", "no"),
-            ("stream-lavf-o", "protocol_whitelist=file"),
-            ("demuxer-lavf-o", "protocol_whitelist=file"),
+            ("stream-lavf-o", protocols),
+            ("demuxer-lavf-o", protocols),
             ("audio-display", "no"),
             ("vid", "no"),
             ("sid", "no"),
@@ -48,9 +66,14 @@ pub(super) fn audio(
         ] {
             init.set_option(key, value)?;
         }
-        if aid > 0 {
-            init.set_option("aid", aid.to_string().as_str())?;
+        if matches!(input, Input::Relay(_)) {
+            // Short look-ahead windows must not fill a second video cache.
+            init.set_option("cache", "no")?;
+            init.set_option("demuxer-readahead-secs", "0")?;
+            init.set_option("network-timeout", "8")?;
+            init.set_option("hr-seek", "yes")?;
         }
+        init.set_option("aid", aid.to_string().as_str())?;
         init.set_option("start", format!("{:.3}", start_ms as f64 / 1000.).as_str())?;
         init.set_option("end", format!("{:.3}", end_ms as f64 / 1000.).as_str())?;
         Ok(())
@@ -74,10 +97,16 @@ pub(super) fn audio(
         }
     }
     drop(mpv);
-    ensure!(file.metadata()?.len() <= 550_000, "Unexpected audio format");
-    Ok(hex::encode(
-        std::fs::read(file).context("Read decoded audio")?,
-    ))
+    // 16 kHz mono s16le. mpv can emit a final packet beyond the requested
+    // boundary. Do not submit overlapping audio for adjacent windows.
+    let bytes = (end_ms - start_ms) * 32;
+    ensure!(
+        file.metadata()?.len() <= bytes + 16_000,
+        "Audio seek failed"
+    );
+    let mut pcm = std::fs::read(file).context("Read decoded audio")?;
+    pcm.truncate(bytes as usize);
+    Ok(hex::encode(pcm))
 }
 
 #[cfg(test)]
@@ -94,7 +123,7 @@ fn pcm_audio_range() {
     wav.resize(n as usize + 44, 5);
     std::fs::write(&path, wav).unwrap();
     let pcm = audio(
-        path.to_str().unwrap(),
+        &Input::File(path.to_str().unwrap().to_owned()),
         1000,
         2000,
         1,

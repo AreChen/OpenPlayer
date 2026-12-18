@@ -1,4 +1,5 @@
 use super::{PlayerView, playback_controls, settings::permission_label, updates::UpdateStatus};
+use crate::player::updates::DownloadProgress;
 use crate::{
     player::{
         theme::icon,
@@ -11,6 +12,121 @@ use gpui::{Animation, AnimationExt, Context, Div, FontWeight, div, prelude::*, p
 use openplayer_plugin_runtime::catalog::{self, Listing};
 use openplayer_plugin_sdk::{PluginManifest, Runtime};
 use serde_json::{Value, json};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+struct Installation {
+    id: String,
+    name: String,
+    tracker: Arc<catalog::InstallProgress>,
+    total: u64,
+    progress: DownloadProgress,
+}
+
+impl PlayerView {
+    pub(super) fn begin_install(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Arc<catalog::InstallProgress> {
+        let tracker = Arc::new(catalog::InstallProgress::default());
+        let zh = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+        let center = &mut self.plugins.center;
+        let name = center
+            .entries
+            .iter()
+            .map(|e| &e.manifest)
+            .chain(center.local.iter().map(|p| p.manifest()))
+            .find(|m| m.id == id)
+            .or_else(|| self.plugins.registry.as_ref()?.plugin(id))
+            .map(|m| m.name.get(zh))
+            .unwrap_or(id)
+            .to_owned();
+        center.installation = Some(Installation {
+            id: id.to_owned(),
+            name,
+            tracker: tracker.clone(),
+            total: 0,
+            progress: DownloadProgress::new(0),
+        });
+        let active = tracker.clone();
+        cx.spawn(async move |owner, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(160))
+                    .await;
+                if !owner
+                    .update(cx, |v, cx| {
+                        let Some(state) = v
+                            .plugins
+                            .center
+                            .installation
+                            .as_mut()
+                            .filter(|s| Arc::ptr_eq(&s.tracker, &active))
+                        else {
+                            return false;
+                        };
+                        let (bytes, total) = active.bytes();
+                        if total != state.total {
+                            state.total = total;
+                            state.progress = DownloadProgress::new(total);
+                        }
+                        state.progress.sample(bytes, Instant::now());
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+        tracker
+    }
+
+    pub(super) fn end_install(&mut self) {
+        self.plugins.center.installation = None;
+    }
+
+    fn install_status(&self, state: &Installation) -> Div {
+        let p = self.palette;
+        let label = self
+            .ui
+            .label(if state.total == 0 || state.progress.fraction() >= 1. {
+                "center.installing"
+            } else {
+                "center.downloading"
+            });
+        let title = if state.name.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} · {}", state.name)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .py_1()
+            .w_full()
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(p.accent)
+                    .child(title),
+            )
+            .when(state.total > 0, |el| {
+                el.child(crate::player::widgets::download_progress(
+                    &state.progress,
+                    p,
+                ))
+            })
+    }
+}
 
 pub(super) const OFFICIAL: &str = "AreChen/openplayer-plugins";
 pub(super) const SOURCES: &str = "center:repositories";
@@ -93,6 +209,7 @@ enum CatalogEvent {
 #[derive(Default)]
 pub(super) struct Center {
     pub(super) page: u8,
+    installation: Option<Installation>,
     category: usize,
     show_sources: bool,
     pub(super) sources: Vec<String>,
@@ -395,7 +512,7 @@ impl PlayerView {
                     return;
                 }
                 let local = if op == "import" {
-                    state.local.take()
+                    state.local.as_ref()
                 } else {
                     None
                 };
@@ -403,6 +520,22 @@ impl PlayerView {
                     self.plugins.studio.revoke();
                     self.plugins.model_transfer = None;
                 }
+                let target = item
+                    .as_ref()
+                    .map(|i| &i.manifest)
+                    .or_else(|| local.map(|p| p.manifest()));
+                let fresh = target.is_some_and(|m| registry.plugin(&m.id).is_none());
+                let target_id = target.map(|m| m.id.clone()).unwrap_or_default();
+                let progress = if matches!(op, "install" | "import" | "all") {
+                    self.begin_install(&target_id, cx)
+                } else {
+                    Arc::default()
+                };
+                let local = if op == "import" {
+                    self.plugins.center.local.take()
+                } else {
+                    None
+                };
                 let root = self.controller.plugin_directory();
                 let operation = op.to_owned();
                 self.plugins.busy = true;
@@ -431,13 +564,15 @@ impl PlayerView {
                             "rollback" => registry.rollback(&root, &id)?,
                             "install" => {
                                 let item = item.context("Missing item")?;
-                                registry.install(&root, &item)?;
+                                registry.install_with_progress(&root, &item, &progress)?;
                                 return Ok(item.manifest.id);
                             }
                             "all" => {
                                 let mut errors = vec![];
                                 for (key, update) in updates {
-                                    if let Err(e) = registry.install_update(&key, &update, &root) {
+                                    if let Err(e) = registry.install_update_with_progress(
+                                        &key, &update, &root, &progress,
+                                    ) {
                                         errors.push(format!("{key} · {e}"))
                                     }
                                 }
@@ -453,7 +588,17 @@ impl PlayerView {
                     let (result, loaded) = work.await;
                     let _ = owner.update(cx, |v, cx| {
                         v.plugins.busy = false;
+                        v.end_install();
                         v.plugins.updates.clear();
+                        let result = result.and_then(|id| {
+                            if fresh {
+                                let key = loaded
+                                    .approval_key(&id)
+                                    .context("Installed plugin failed to load")?;
+                                v.controller.set_plugin_enabled(key, true);
+                            }
+                            Ok(id)
+                        });
                         v.replace_plugin_registry(loaded, cx);
                         match result {
                             Ok(id) => {
@@ -510,6 +655,11 @@ impl PlayerView {
                 true,
             ));
         let mut body = div().flex().flex_col().gap_2().pb_2().child(bar);
+        if let Some(install) = &state.installation
+            && (state.page != 1 || !state.entries.iter().any(|e| e.manifest.id == install.id))
+        {
+            body = body.child(self.install_status(install));
+        }
         if let Some(pkg) = &state.local {
             let m = pkg.manifest();
             let perms = m
@@ -831,6 +981,10 @@ impl PlayerView {
                                     .child(plugin.name.get(zh).to_string()),
                             )
                             .child(action),
+                    )
+                    .when_some(
+                        state.installation.as_ref().filter(|i| i.id == plugin.id),
+                        |el, i| el.child(self.install_status(i)),
                     )
                     .child(div().text_color(p.muted).text_size(px(12.)).child(format!(
                         "{} · v{} · {} · {}",
