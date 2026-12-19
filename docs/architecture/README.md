@@ -52,7 +52,9 @@ cargo test --locked --workspace
 
 ## GitHub releases
 
-Pushing a stable `v2.x.y` or `v3.x.y` tag builds five packages and stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the four installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares uploaded files to the validated artifacts. Stable 2.x keeps the GitHub Latest marker. Publish 2.5.1 before 3.0.0 so users can opt into the major upgrade from Settings. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
+Pushing a stable `v2.x.y` or `v3.x.y` tag builds five full packages and a lightweight Windows update, then stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the four installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares uploaded files to the validated artifacts. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
+
+GitHub Latest tracks the highest stable version. Maintenance releases for older versions keep their direct downloads. Regular in-app updates stay within the installed major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x.
 
 For a verification-only build, leave the dispatch options clear. For a separately approved release, stage a draft and then run the existing `publish` option with its candidate run ID and native acceptance URL.
 

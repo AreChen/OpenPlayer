@@ -15,7 +15,7 @@ const labels = new Map([
   ["x64.dmg", "macOS x64 DMG"],
 ]);
 
-// The repository keeps 2.x marked Latest even while publishing 3.x.
+// Compare within the same major version, independent of the GitHub Latest marker.
 export function previousRelease(tag, releases) {
   return releases.filter(r => !r.draft && !r.prerelease && stable.test(r.tag_name)
     && r.tag_name.split(".")[0] === tag.split(".")[0] && compare(r.tag_name, tag) < 0)

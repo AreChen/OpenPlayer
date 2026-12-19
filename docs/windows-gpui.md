@@ -77,4 +77,4 @@ In windowed mode, OpenPlayer fits the window to the video's aspect ratio within 
 
 OpenPlayer 2.x checks the GitHub release list in the background. To check immediately, open **Settings → About → Check for Updates**. Choose the available update to download, verify and silently install it. Setup closes the running player and launches the updated version. Clients predating 2.3.0 still download the full installer. Settings, playback history and favorites are stored outside the installation directory.
 
-Stable 2.x releases are marked **Latest** on GitHub. The 2.x checker selects compatible stable releases from the releases list. The published 1.6.10 About page can display the latest 2.x release and opens its download link when clicked. [Release workflow](../.github/workflows/release.yml)
+GitHub **Latest** follows the highest stable version. The in-app checker selects compatible releases within the installed major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x. [Release workflow](../.github/workflows/release.yml)

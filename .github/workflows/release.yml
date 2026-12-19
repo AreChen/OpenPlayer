@@ -194,6 +194,9 @@ jobs:
 
   publish:
     name: Publish the verified draft
+    concurrency:
+      group: openplayer-publish-stable
+      cancel-in-progress: false
     needs: [prepare, stage-assets, package-validation]
     if: >-
       !cancelled() &&
@@ -256,7 +259,7 @@ jobs:
           path: release-files
           github-token: ${{ github.token }}
           run-id: ${{ (inputs.publish && inputs.candidate_run_id) || github.run_id }}
-      - name: Publish the verified release and keep stable 2.x as Latest
+      - name: Publish the verified release and mark the highest stable version as Latest
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -278,19 +281,13 @@ jobs:
           diff --brief --recursive release-files uploaded
 
           current="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
-          if [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            test "$(printf '%s\n' "$current" "$RELEASE_TAG" | sort -V | tail -1)" = "$RELEASE_TAG"
-          fi
-          if [[ "$RELEASE_TAG" == v3.* ]]; then
-            # Keep the normal 2.x download path. The 2.5.1 bridge offers 3.x separately.
-            if [[ "$RELEASE_TAG" == v3.0.0 ]]; then
-              gh release view v2.5.1 --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' | grep -qx false
-            fi
-            gh release edit "$RELEASE_TAG" --draft=false --latest=false
-            expected_latest="$current"
-          else
+          [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          expected_latest="$(printf '%s\n' "$current" "$RELEASE_TAG" | sort -V | tail -1)"
+          if [[ "$expected_latest" == "$RELEASE_TAG" ]]; then
             gh release edit "$RELEASE_TAG" --draft=false --latest
-            expected_latest="$RELEASE_TAG"
+          else
+            # Maintenance releases for older versions keep their direct links.
+            gh release edit "$RELEASE_TAG" --draft=false --latest=false
           fi
           gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease' | grep -qx false
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$expected_latest"
