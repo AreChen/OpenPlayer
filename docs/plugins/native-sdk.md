@@ -1,6 +1,6 @@
 # Rust plugin SDK 3
 
-This guide describes the local SDK 3.1.0 development build. Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
+This guide describes the local SDK 3.2.0 development build. Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
 ## API 3 manifests and tools
 
@@ -37,7 +37,7 @@ Third-party plugins should inherit the setting unless a panel needs a fixed back
 
 Only the panel background changes. Text, buttons and posters retain their own opacity. Detached windows use their own window styling, and the collapsed sidebar arrow follows the title bar. The Media Library sidebar and playback flow have been tested on Windows with D3D11.
 
-### Workspace and posters in 3.1 (in development)
+### Workspace and posters in 3.1
 
 Declare `nativeView` and set `minimumHostVersion` to `"3.1.0"` in the API 3 manifest and in the `openView` action's `view`. Set `view.placement` to `"workspace"` (`Placement::Workspace`). The [host](../../apps/desktop/native/src/player/player_view/plugins/views.rs) opens the workspace expanded when no media is loaded or the browser launches it. Otherwise it opens in the sidebar. Use **Fill player window** or **Dock to sidebar** to switch without reopening the view. Esc docks an expanded workspace. A successful `PlayMedia` request collapses it into the sidebar.
 
@@ -59,9 +59,23 @@ An API 3 Wasm package can declare up to 32 [media sources](../../crates/openplay
 }
 ~~~
 
-Each ID is unique within the package. Put the declaration ID in `CatalogAction::Connect.protocol`. Choose `jellyfin`, `openlist`, `openlist-media` (experimental) or `webdav` for the transport. `local` is reserved. The four transport names can be IDs only for their matching protocol. Store the login in the host credential service and keep endpoints and secrets out of declarations.
+Each ID is unique within the package. Put the declaration ID in `CatalogAction::Connect.protocol`. Built-in transports are `jellyfin`, `openlist`, `openlist-media` (experimental) and `webdav`. SDK 3.2 also accepts `plugin` for a custom read-only server. `local` is reserved. The four transport names can be IDs only for their matching protocol. Store the login in the host credential service and keep endpoints and secrets out of declarations.
 
 For browser integration add `browserSelection`. A connection owner can grant read-only navigation to another authorized plugin using `Configure` with the account connection ID as `target`, `share` as `key` and the receiving plugin ID as `value`. Use `unshare` with the same IDs to revoke it. The recipient uses `Read` in `Section::Remote` with an empty `query.source` to discover shares, then passes the shared ID as `query.source` and a returned directory ID as `query.group` to browse. Page with `offset` and `limit`. The receiving plugin does not get the credentials. Recheck access when either package is disabled or an approval changes.
+
+### Read-only HTTP JSON sources in 3.2
+
+Use an API 3 Wasm package with a 3.2.0 minimum host. See the [example manifest](../../tools/plugin-cli/examples/http-source/manifest.json) for the catalog permissions and the additional `browserSelection` and `openStream` grants used by the sample. Install the package, review the grants in **Settings → Plugins**, then open its view and connect to a user-specified server.
+
+Declare `{"id":"shows","name":{"en":"Video","zhCn":"视频"},"protocol":"plugin"}`. Export `export_source!(plan)` in the same module as `export_view!`. The host creates a bounded Wasm instance for each [SourceRequest](../../crates/openplayer-plugin-sdk/src/source_plan.rs). Map list, search, metadata, poster and playback resolution to a relative path under the server base, up to 16 query fields and JSON pointers for the returned records. Keep IDs to one plain path segment. Absolute URLs, traversal, percent escapes and redirects are rejected. The host issues GET requests, handles credentials and returns opaque item IDs to the view.
+
+The [independent sample](../../tools/plugin-cli/examples/http-source/src/lib.rs) uses an anonymous server. Windows tests cover a loopback fixture, playback address resolution and revocation. Test actual servers and playback separately. This transport does not implement arbitrary network protocols.
+
+### Local capability calls in 3.2
+
+Install, approve and enable both plugins. The API 3 Wasm consumer sets `minimumHostVersion` to at least `3.2.0` on the package and the calling view. Declare `requires` and send `ViewCommand::CallCapability` from a button click. A separate API 3 Wasm provider must advertise a matching version in `provides` and expose a tool whose only permission is `nativeView`. Assistant access can stay disabled. Specify a provider, set a preferred provider or keep exactly one eligible provider enabled.
+
+The provider receives only the validated input object and UI language. It cannot save preferences or trigger another command in this call. Handle the JSON result in `ViewEvent::Completed { text }` as well as `Failed` and `Cancelled`. The host bounds execution to five seconds and checks both approvals before delivery. The [CLI pair test](../../tools/plugin-cli/README.md#test-two-local-plugins-together) exercises both guests without editing the installed profile.
 
 ### Media library requests and permissions
 
@@ -98,7 +112,7 @@ Register a `browserFolder` contribution to start from a selected folder. Preserv
 
 The [host store](../../apps/desktop/native/src/player/player_view/plugins/views/library/store.rs) uses a dedicated `.catalog.redb` per plugin, with records in `media` and configuration in `preferences`. 3.1 starts empty and leaves old snapshots, original files and player history alone. A record belongs to a source and a locator. A title or TMDB ID never joins progress across libraries. Reauthorize roots after restoring a backup and reconnect remote sources. A backup may contain filenames, notes, folder paths and any optional history, artwork or server settings selected by the user.
 
-The [metadata crate](../../crates/openplayer-metadata/src/lib.rs) can parse filenames and adjacent NFO without network access. Keep explicit edits and local artwork ahead of external results. For TMDB matching, provide the credential in the player and select a language or follow the interface. Only the host makes authenticated requests. The client can use English for a missing overview. Ambiguous matches and unmapped absolute episode numbers require review. Use the [TMDB attribution requirements](https://developer.themoviedb.org/docs/faq) when presenting its data. Thumbnail budgets default to 128 MiB of decoded pixels and 2 GiB of disk files. Clearing the cache preserves manually selected images.
+The [metadata crate](../../crates/openplayer-metadata/src/lib.rs) can parse filenames and adjacent NFO without network access. Keep explicit edits and local artwork ahead of external results. For TMDB matching, provide the credential in the player and select a language or follow the interface. Only the host makes authenticated requests. The client can use English for a missing overview. Ambiguous matches and unmapped absolute episode numbers require review. Use the [TMDB attribution requirements](https://developer.themoviedb.org/docs/faq) when presenting its data. The shared decoded thumbnail budget is 64 MiB. The disk budget defaults to 2 GiB. Clearing the cache preserves manually selected images.
 
 For a catalog tool, return `ToolResult::Accepted` and the command together. The host executes it and projects the final result into the tool's closed output schema. See the [3.1 media library tools](media-library-tools.md) for pagination, sample calls, batch recovery and content permissions.
 

@@ -10,6 +10,8 @@ authors.workspace = true
 name = "openplayer_desktop_lib"
 
 [dependencies]
+openplayer-catalog = { path = "../../../crates/openplayer-catalog" }
+openplayer-tasks = { path = "../../../crates/openplayer-tasks" }
 openplayer-metadata = { path = "../../../crates/openplayer-metadata" }
 openplayer-sources = { path = "../../../crates/openplayer-sources" }
 openplayer-automation = { path = "../../../crates/openplayer-automation" }
@@ -17,7 +19,6 @@ openplayer-integration = { path = "../../../crates/openplayer-integration" }
 openplayer-media-tools = { path = "../../../crates/openplayer-media-tools" }
 base64 = "0.23"
 redb = "5"
-jiff = "1"
 openplayer-control = { path = "../../../crates/openplayer-control" }
 reqwest = { version = "0.13.3", default-features = false, features = ["http2", "native-tls", "system-proxy"] }
 openplayer-updater = { path = "../../../crates/openplayer-updater" }
@@ -51,6 +52,9 @@ tokio = { version = "1", features = ["time", "sync", "rt", "net", "io-util", "ma
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 unicode-normalization = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+jiff = "1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-platform = { package = "gpui-fast-platform", version = "=0.1.23", default-features = false, features = ["x11", "wayland"] }
 libc = "0.2"
@@ -65,6 +69,8 @@ objc2 = "0.6"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+# Share the scheduler's date types and use Windows' timezone rules.
+time = { version = "0.3", features = ["local-offset"] }
 windows-registry = "0.6"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
 openplayer-video-effects = { path = "../../../crates/openplayer-video-effects" }
@@ -80,7 +86,11 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Ole",
   "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -1,0 +1,91 @@
+{
+  "apiVersion": 3,
+  "id": "example.time-provider",
+  "version": "1.0.0",
+  "minimumHostVersion": "3.2.0",
+  "name": {
+    "en": "Time formatter",
+    "zhCn": "时间格式化服务"
+  },
+  "description": {
+    "en": "Convert milliseconds to minutes and seconds in an isolated local view.",
+    "zhCn": "在独立的本地视图中将毫秒换算为分和秒。"
+  },
+  "author": "OpenPlayer contributors",
+  "ai": {
+    "supported": false
+  },
+  "runtime": "wasm",
+  "permissions": [
+    "nativeView"
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": {
+        "en": "About this provider",
+        "zhCn": "查看服务说明"
+      },
+      "command": {
+        "type": "openView",
+        "view": {
+          "minimumHostVersion": "3.2.0"
+        }
+      }
+    }
+  ],
+  "provides": [
+    {
+      "capability": "example.time.format",
+      "version": "1.0.0",
+      "tool": "format"
+    }
+  ],
+  "tools": [
+    {
+      "id": "format",
+      "action": "open",
+      "description": {
+        "en": "Format elapsed milliseconds as MM:SS.",
+        "zhCn": "将毫秒转换为分和秒。"
+      },
+      "permissions": [
+        "nativeView"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "milliseconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "milliseconds"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "time": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "time"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "input": {
+            "milliseconds": 83000
+          },
+          "output": {
+            "time": "01:23"
+          }
+        }
+      ]
+    }
+  ]
+}

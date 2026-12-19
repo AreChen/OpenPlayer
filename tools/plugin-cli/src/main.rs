@@ -1,4 +1,5 @@
 //! Build trusted local projects. Checking a third-party package never runs Cargo.
+mod pair;
 use anyhow::{Context, Result, bail, ensure};
 use openplayer_plugin_runtime::{PluginRegistry, catalog::LocalPackage};
 use openplayer_plugin_sdk::{PlaybackContext, PluginManifest};
@@ -15,6 +16,7 @@ openplayer-plugin new-service <id> <empty-directory>
 openplayer-plugin build <project>
 openplayer-plugin check <file.opplugin.json|file.opplugin>
 openplayer-plugin test <project>
+openplayer-plugin pair <consumer-project> <provider-project> [button-id]
 openplayer-plugin package <project> <new-output-directory>";
 
 fn main() -> Result<()> {
@@ -38,6 +40,13 @@ fn main() -> Result<()> {
         ("build" | "test", [_, project]) => {
             let path = build(Path::new(project), None, verb == "test")?;
             println!("{}", path.display());
+        }
+        ("pair", [_, consumer, provider, buttons @ ..]) if buttons.len() <= 1 => {
+            let button = buttons
+                .first()
+                .map(|s| s.to_str().context("invalid button ID"))
+                .transpose()?;
+            pair::run(Path::new(consumer), Path::new(provider), button)?;
         }
         ("package", [_, project, directory]) => {
             let path = build(Path::new(project), Some(Path::new(directory)), true)?;
@@ -310,6 +319,22 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
         let approved = registry
             .approval_key(&manifest.id)
             .context("missing approval")?;
+        for source in &manifest.media_sources {
+            if source.protocol == openplayer_plugin_sdk::SourceProtocol::Plugin {
+                let request = openplayer_plugin_sdk::SourceRequest::List {
+                    parent: String::new(),
+                    offset: 0,
+                    limit: 20,
+                };
+                registry.plan_source(&manifest.id, approved, &source.id, &request)?;
+                ensure!(
+                    registry
+                        .plan_source(&manifest.id, "expired", &source.id, &request)
+                        .is_err(),
+                    "stale provider approval"
+                );
+            }
+        }
         for tool in &manifest.tools {
             for example in &tool.examples {
                 let request = openplayer_plugin_sdk::ToolRequest {

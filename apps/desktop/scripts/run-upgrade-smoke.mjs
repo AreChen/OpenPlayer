@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { PackageSmokeHost } from "./package-smoke-host.mjs";
 import { generateMedia, packages, run, sha256, start, waitFor, withFixture, writeEvidence } from "./package-smoke-tools.mjs";
 
@@ -121,6 +122,69 @@ async function attemptUpdate(host, packagePath, mode, media) {
   return { result, requests, downloadedCopy };
 }
 
+// The patch fixture upgrades the player without changing the stdio bridge.
+// Keep two independent clients connected so rewriting or killing it fails CI.
+async function withLiveMcp(host, checks, install) {
+  if (host.packageKind !== "nsis") return install();
+  const binary = join(host.installDirectory, "openplayer-mcp.exe");
+  const profile = resolve(host.directory, "empty-mcp-profile");
+  await mkdir(profile);
+  await utimes(binary, 946684800, 946684800);
+  const before = await stat(binary);
+  const hash = await sha256(binary);
+  const clients = [];
+  try {
+    for (let i = 0; i < 2; i++) {
+      const client = start(binary, ["--profile", profile], { stdio: ["pipe", "pipe", "inherit"] });
+      clients.push(client);
+      const { child } = client;
+      const lines = [];
+      let failure;
+      child.stdin.on("error", error => { failure = error; });
+      createInterface({ input: child.stdout }).on("line", line => lines.push(line));
+      let sequence = 0;
+      client.rpc = async (method, params = {}) => {
+        const id = method.startsWith("notifications/") ? undefined : ++sequence;
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        if (!id) return;
+        const reply = await waitFor(`MCP ${child.pid} ${method}`, () => {
+          if (failure) throw failure;
+          assert.equal(child.exitCode ?? child.signalCode, null, "MCP exited during upgrade");
+          while (lines.length) {
+            const message = JSON.parse(lines.shift());
+            if (message.method?.startsWith("notifications/")) continue;
+            assert.equal(message.id, id);
+            assert.ok("result" in message, JSON.stringify(message.error));
+            return message;
+          }
+        }, 10_000);
+        return reply.result;
+      };
+      const info = await client.rpc("initialize", {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "upgrade-smoke", version: "1" },
+      });
+      assert.equal(info.serverInfo.name, "openplayer");
+      await client.rpc("notifications/initialized");
+    }
+    const probe = () => Promise.all(clients.map(async client => {
+      await client.rpc("ping");
+      assert.deepEqual((await client.rpc("tools/list")).tools, []);
+    }));
+    await probe();
+    const result = await install();
+    await probe();
+    assert.equal((await stat(binary)).mtimeMs, before.mtimeMs, "upgrade rewrote the MCP bridge");
+    assert.equal(await sha256(binary), hash, "upgrade changed the MCP bridge");
+    checks.reusedMcp = { connections: clients.length, sha256: hash };
+    return result;
+  } finally {
+    for (const { child } of clients) child.stdin.end();
+    const timer = setTimeout(() => clients.forEach(({ child }) => child.kill()), 3_000);
+    await Promise.allSettled(clients.map(client => client.finished));
+    clearTimeout(timer);
+  }
+}
+
 async function verifyRelaunch(host, packagePath, media) {
   const file = join(host.directory, "relaunch.status");
   let result;
@@ -229,7 +293,8 @@ try {
         assert.equal((await readFile(`${upgrade}.sha256`, "utf8")).trim(), `${digest}  ${lite}`);
         result.checks.lightweightUpdate = { name: lite, sha256: digest };
       }
-      const { downloadedCopy, ...install } = await attemptUpdate(host, upgrade, "install", media.video);
+      const { downloadedCopy, ...install } = await withLiveMcp(host, result.checks,
+        () => attemptUpdate(host, upgrade, "install", media.video));
       result.checks.install = install;
       if (host.packageKind === "dmg") {
         // macOS presents the downloaded DMG in Finder. Perform the operator's

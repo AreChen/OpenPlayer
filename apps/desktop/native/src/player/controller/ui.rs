@@ -488,6 +488,7 @@ impl Controller {
             }
             "clearHistory" => {
                 let history = self.store()?.clear().map_err(anyhow::Error::msg)?;
+                self.cleared_at = self.ui.loaded.then_some(self.ui.position);
                 self.set_history(history);
             }
             "frameBackward" => self.execute(PlaybackCommand::FrameBackward)?,
@@ -598,6 +599,7 @@ impl Controller {
                     && let Some(mpv) = self.mpv.clone()
                 {
                     mpv.command("sub-add", &[path, "select"])?;
+                    self.subtitle_selected = true;
                     self.refresh_tracks(&mpv);
                 }
             }

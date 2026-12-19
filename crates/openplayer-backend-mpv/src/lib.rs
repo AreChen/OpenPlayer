@@ -12,8 +12,39 @@ pub const LOCAL_RECORDING_PREROLL: &str = "4MiB";
 
 /// Configure the main player. The caller must attach a render context before loading.
 pub fn create_player() -> libmpv2::Result<Mpv> {
+    primary(None)
+}
+
+/// Skip unrelated interop probes when the target is already known.
+/// The hwdec policy still selects the decoder independently.
+#[cfg(windows)]
+pub fn create_d3d11_player() -> libmpv2::Result<Mpv> {
+    primary(Some("d3d11va"))
+}
+
+fn primary(interop: Option<&str>) -> libmpv2::Result<Mpv> {
     let mpv = Mpv::with_initializer(|init| {
         init.set_option("vo", "libmpv")?;
+        if let Some(backend) = interop {
+            let _ = init.set_option("gpu-hwdec-interop", backend);
+            // With config disabled, ~~cache may have no absolute expansion.
+            // Only compiled GPU programs live here. Missing or read-only cache
+            // directories must never prevent playback.
+            #[cfg(windows)]
+            if let Some(root) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+                && root.is_absolute()
+            {
+                let cache = root
+                    .join("dev.openplayer.app")
+                    .join("cache")
+                    .join("shaders");
+                if let Some(dir) = cache.to_str()
+                    && std::fs::create_dir_all(&cache).is_ok()
+                {
+                    let _ = init.set_option("gpu-shader-cache-dir", dir);
+                }
+            }
+        }
         let _ = init.set_option("audio-fallback-to-null", true);
         #[cfg(unix)]
         let _ = init.set_option("sws-allow-zimg", false);
@@ -58,6 +89,8 @@ pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
             init.set_option(key, value)?;
         }
         let _ = init.set_option("audio-fallback-to-null", true);
+        #[cfg(windows)]
+        let _ = init.set_option("gpu-hwdec-interop", "d3d11va");
         if network {
             // mpv parses comma-separated key/value pairs. Keep the complete
             // libavformat protocol list in a single value, including HLS over TLS.

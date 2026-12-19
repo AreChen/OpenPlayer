@@ -36,6 +36,9 @@ fn authenticate(store: &Store, account: &Source, secret: String) -> Result<Arc<d
         protocol.as_str() == account.protocol,
         "Source declaration changed"
     );
+    if protocol == Protocol::Plugin {
+        return registry::planned(store, account, &secret);
+    }
     Ok(Arc::from(login(&Connection {
         protocol,
         endpoint: account.endpoint.clone(),

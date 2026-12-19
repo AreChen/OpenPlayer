@@ -15,7 +15,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -100,18 +100,26 @@ class Client:
         self.child = child
         self.seq = 0
         self.lines = Queue()
+        self.changed = Event()
         Thread(target=self._drain, daemon=True).start()
         info = self.rpc("initialize", {
             "protocolVersion": "2025-11-25", "capabilities": {},
             "clientInfo": {"name": "openplayer-smoke", "version": "1"},
         })
         check(info["serverInfo"]["name"] == "openplayer", "Wrong MCP endpoint")
+        check(info["capabilities"]["tools"]["listChanged"], "MCP tool notifications unavailable")
         self.send({"method": "notifications/initialized"})
 
     def _drain(self):
-        for line in self.child.stdout:
-            self.lines.put(line)
-        self.lines.put(None)
+        try:
+            for line in self.child.stdout:
+                msg = json.loads(line)
+                if msg.get("method") == "notifications/tools/list_changed" and "id" not in msg:
+                    self.changed.set()
+                else:
+                    self.lines.put(msg)
+        finally:
+            self.lines.put(None)
 
     def send(self, data):
         message = json.dumps({"jsonrpc": "2.0", **data}) + "\n"
@@ -122,11 +130,10 @@ class Client:
         self.seq += 1
         self.send({"id": self.seq, "method": method, "params": params or {}})
         try:
-            line = self.lines.get(timeout=30)
+            msg = self.lines.get(timeout=30)
         except Empty as exc:
             raise TimeoutError(f"MCP timeout on {method}") from exc
-        check(line, "MCP exited unexpectedly")
-        msg = json.loads(line)
+        check(msg, "MCP exited unexpectedly")
         check(msg.get("id") == self.seq and "result" in msg, f"Invalid reply to {method}")
         return msg["result"]
 
@@ -388,9 +395,11 @@ def run(binaries, base, plugins):
                   "Unexpected package metadata")
             mcp.call("plugin_install", denied=True, path=package, id="dev.invalid")
             mcp.call("plugin_install", denied=True, path=package, id=entry["id"], version="1.0.1-invalid")
+            mcp.changed.clear()
             result = mcp.call("plugin_install", path=package, id=entry["id"],
                               version=entry["version"])
             check(result["enabled"] and result["id"] == entry["id"], "Wrong installed state")
+            check(mcp.changed.wait(8), "No tool list notification after enabling a plugin")
             check("plugin_media_library_scan" in mcp.tools(), "Tool list did not refresh")
             mcp.call("plugin_install", denied=True, path=package, id=entry["id"])
             other = str(packages / "capture-tools.opplugin")
@@ -422,10 +431,20 @@ def run(binaries, base, plugins):
         check(len(json.loads(prepared.stdout)) == 10, "Incomplete plugin fixture")
         check((profile / "captures").is_dir(), "Update the smoke fixture to isolate capture output")
     (profile / "control.json").write_text(json.dumps(policy), encoding="utf-8")
-    with desktop(app, env), client(server, env, profile) as mcp:
-        exercise(mcp, root, _getfinalpathname(str(outside)), profile / "captures" if plugins else None)
-        if plugins:
-            exercise_plugins(mcp, root)
+    with client(server, env, profile) as mcp:
+        check(not mcp.tools(), "Unexpected tools before the desktop opened")
+        with desktop(app, env):
+            check(mcp.changed.wait(8), "No tool notification on startup")
+            exercise(mcp, root, _getfinalpathname(str(outside)), profile / "captures" if plugins else None)
+            if plugins:
+                exercise_plugins(mcp, root)
+        check(not mcp.tools(), "Tools remained available after shutdown")
+        mcp.changed.clear()
+        with desktop(app, env):
+            check(mcp.changed.wait(8), "No tool notification on restart")
+            check("player_state" in mcp.tools(), "Tool list did not recover on the original connection")
+            mcp.call("player_state")
+        print("PASS stdio session survived desktop restart", flush=True)
 
 
 if __name__ == "__main__":

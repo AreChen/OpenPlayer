@@ -1,24 +1,30 @@
 use std::{
     collections::{HashMap, VecDeque},
+    ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use gpui::{App, Context, RenderImage, Task};
+use gpui::{App, Bounds, Context, MouseButton, MouseMoveEvent, Pixels, Task};
+use tokio::sync::watch;
 
 use super::{
-    DirectoryEntries, PlayerView,
-    previews::{HOVER_INTERVAL, MAX_PENDING, PreviewFrames, PreviewWorker},
+    DirectoryEntries, EntryKind, Listing, PlayerView,
+    previews::{
+        HOVER_FRAME_COUNT, HOVER_INTERVAL, MAX_PENDING, PreviewFrames, PreviewWorker, VideoCover,
+        supports_preview,
+    },
 };
 
 const MAX_COVERS: usize = 64;
 const HOVER_DELAY: Duration = Duration::from_millis(360);
+const SCRUB_INTERVAL: Duration = Duration::from_millis(100);
+const SCRUB_STEPS: u8 = 32;
 
 #[derive(Default)]
 pub(super) struct QuickPreviews {
     worker: Option<PreviewWorker>,
-    covers: VecDeque<(PathBuf, Option<Arc<RenderImage>>)>,
+    covers: VecDeque<(PathBuf, Option<VideoCover>)>,
     visible: Vec<PathBuf>,
     cover_jobs: HashMap<PathBuf, Task<()>>,
     hover: Option<Hover>,
@@ -26,12 +32,44 @@ pub(super) struct QuickPreviews {
 
 struct Hover {
     path: PathBuf,
+    entered: Instant,
+    anchor_x: f32,
+    scrub: Option<watch::Sender<u8>>,
     frames: PreviewFrames,
     frame: usize,
-    _job: Task<()>,
+    loop_len: usize,
+    job: Task<()>,
+}
+
+fn scrub_step(x: f32, width: f32) -> u8 {
+    ((x / width.max(1.) * f32::from(SCRUB_STEPS)) as u8).min(SCRUB_STEPS - 1)
+}
+
+// Use the center of each bucket, never the end-of-file timestamp.
+fn scrub_fraction(step: u8) -> f32 {
+    (f32::from(step) + 0.5) / f32::from(SCRUB_STEPS)
 }
 
 impl QuickPreviews {
+    fn changed_paths(
+        &self,
+        entries: &Listing,
+        range: Range<usize>,
+        directory: Option<&Path>,
+    ) -> Option<Vec<PathBuf>> {
+        let paths = || {
+            entries
+                .range(range.start, range.end)
+                .filter(|entry| {
+                    entry.kind == EntryKind::Video
+                        && directory.is_none_or(|dir| entry.path.parent() == Some(dir))
+                        && supports_preview(&entry.path)
+                })
+                .map(|entry| &entry.path)
+        };
+        (!self.visible.iter().eq(paths())).then(|| paths().cloned().collect())
+    }
+
     pub(super) fn clear_visible(&mut self, cx: &mut App) {
         self.visible.clear();
         self.cover_jobs.clear();
@@ -47,8 +85,8 @@ impl QuickPreviews {
             else {
                 break;
             };
-            if let Some((_, Some(image))) = self.covers.remove(index) {
-                release_images(vec![image], cx);
+            if let Some((_, Some(cover))) = self.covers.remove(index) {
+                release_images(vec![cover.image], cx);
             }
         }
     }
@@ -67,7 +105,7 @@ impl QuickPreviews {
         release_images(
             self.covers
                 .drain(..)
-                .filter_map(|(_, image)| image)
+                .filter_map(|(_, cover)| cover.map(|cover| cover.image))
                 .collect(),
             cx,
         );
@@ -75,41 +113,57 @@ impl QuickPreviews {
 }
 
 impl PlayerView {
-    pub(super) fn quick_thumbnail(&self, path: &Path) -> Option<Arc<RenderImage>> {
+    pub(super) fn quick_hovering(&self, path: &Path) -> bool {
+        self.quick_open
+            .as_ref()
+            .and_then(|picker| picker.previews.hover.as_ref())
+            .is_some_and(|hover| hover.path == path)
+    }
+
+    pub(super) fn quick_hover_progress(&self, path: &Path) -> Option<f32> {
+        let hover = self.quick_open.as_ref()?.previews.hover.as_ref()?;
+        if hover.path != path {
+            return None;
+        }
+        if let Some(scrub) = &hover.scrub {
+            return Some(scrub_fraction(*scrub.borrow()));
+        }
+        (!hover.frames.is_empty() && hover.loop_len > 1)
+            .then(|| (hover.frame + 1) as f32 / hover.loop_len as f32)
+    }
+
+    pub(super) fn quick_thumbnail(&self, path: &Path) -> Option<VideoCover> {
         let previews = &self.quick_open.as_ref()?.previews;
+        let cover = previews
+            .covers
+            .iter()
+            .find(|(cached, _)| cached == path)
+            .and_then(|(_, cover)| cover.as_ref());
         if let Some(hover) = &previews.hover
             && hover.path == path
             && let Some(image) = hover.frames.get(hover.frame)
         {
-            return Some(image.clone());
+            return Some(VideoCover {
+                image: image.clone(),
+                info: cover.map(|cover| cover.info).unwrap_or_default(),
+            });
         }
-        previews
-            .covers
-            .iter()
-            .find_map(|(cached, image)| (cached == path).then(|| image.clone()).flatten())
+        cover.cloned()
     }
 
-    pub(super) fn queue_quick_thumbnails(
-        &mut self,
-        mut paths: Vec<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn queue_quick_thumbnails(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
-        if picker.showing_search_results() {
-            if let DirectoryEntries::Ready(entries) = picker.visible_entries() {
-                paths.retain(|path| {
-                    entries
-                        .range(0, entries.len())
-                        .any(|entry| &entry.path == path)
-                });
-            } else {
-                paths.clear();
-            }
-        } else if !picker.show_media_favorites {
-            paths.retain(|path| path.parent() == Some(picker.directory.as_path()));
-        }
+        // Resolve the visible range after paint, using the latest search batch and sort.
+        let DirectoryEntries::Ready(entries) = picker.visible_entries() else {
+            return;
+        };
+        let directory = (!picker.showing_search_results() && !picker.show_media_favorites)
+            .then_some(picker.directory.as_path());
+        let Some(paths) = picker.previews.changed_paths(entries, range, directory) else {
+            return;
+        };
         let previews = &mut picker.previews;
         if let Some(hover) = &previews.hover
             && !paths.contains(&hover.path)
@@ -117,9 +171,6 @@ impl PlayerView {
             previews.clear_hover(cx);
         }
         previews.cover_jobs.retain(|path, _| paths.contains(path));
-        if previews.visible == paths {
-            return;
-        }
         previews.visible = paths;
         previews.trim(cx);
         self.request_covers(cx);
@@ -143,15 +194,12 @@ impl PlayerView {
             let worker = previews
                 .worker
                 .get_or_insert_with(|| PreviewWorker::new(self.private_covers.clone()));
-            let Some(reply) = worker.request(path.clone(), false, cache.clone()) else {
+            let Some(reply) = worker.cover(path.clone(), cache.clone()) else {
                 break;
             };
             let request_path = path.clone();
             let task = cx.spawn(async move |view, cx| {
-                let image = reply
-                    .await
-                    .ok()
-                    .and_then(|frames| frames.into_iter().next());
+                let image = reply.await.ok().flatten();
                 let _ = view.update(cx, |view, cx| {
                     let Some(picker) = &mut view.quick_open else {
                         return;
@@ -180,9 +228,10 @@ impl PlayerView {
         &mut self,
         path: &Path,
         entered: bool,
+        anchor_x: f32,
         cx: &mut Context<Self>,
     ) {
-        if self.reduced_motion || cx.reduce_motion() {
+        if entered && (self.reduced_motion || cx.reduce_motion()) {
             return;
         }
         let Some(picker) = &mut self.quick_open else {
@@ -217,44 +266,58 @@ impl PlayerView {
         let timer = cx.background_executor().clone();
         let job = cx.spawn(async move |view, cx| {
             timer.timer(HOVER_DELAY).await;
-            let Some(reply) = worker.request(request_path.clone(), true, None) else {
-                return;
-            };
-            let Ok(frames) = reply.await else {
-                return;
-            };
-            if frames.len() < 2 {
-                return;
-            }
-            let count = frames.len();
-            let attached = view.update(cx, |view, cx| {
-                if let Some(hover) = view
-                    .quick_open
-                    .as_mut()
-                    .and_then(|picker| picker.previews.hover.as_mut())
-                    && hover.path == request_path
-                {
-                    hover.frames = frames;
-                    cx.notify();
-                    return true;
+            // The cover may still be queued when hovering a large folder.
+            // Wait for its chosen position instead of racing a duplicate seek.
+            let info = loop {
+                let Ok(Some(cover)) = view.update(cx, |view, _| {
+                    let previews = &view.quick_open.as_ref()?.previews;
+                    if let Some((_, cover)) = previews
+                        .covers
+                        .iter()
+                        .find(|(path, _)| *path == request_path)
+                    {
+                        return cover.as_ref().map(|cover| Some(cover.info));
+                    }
+                    previews.visible.contains(&request_path).then_some(None)
+                }) else {
+                    return;
+                };
+                if let Some(info) = cover {
+                    break info;
                 }
-                false
-            });
-            if !attached.unwrap_or(false) {
+                timer.timer(SCRUB_INTERVAL).await;
+            };
+            let Some(mut stream) = worker.hover(request_path.clone(), info) else {
                 return;
-            }
-            let mut frame = 0;
+            };
             loop {
-                timer.timer(HOVER_INTERVAL).await;
-                frame = (frame + 1) % count;
+                // Display the first frame immediately. Once the stream ends, loop
+                // the sampled frames at their original cadence without decoding again.
+                let frame = stream.recv().await;
                 let active = view.update(cx, |view, cx| {
                     if let Some(hover) = view
                         .quick_open
                         .as_mut()
                         .and_then(|picker| picker.previews.hover.as_mut())
                         && hover.path == request_path
+                        && hover.scrub.is_none()
                     {
-                        hover.frame = frame;
+                        if view.reduced_motion || cx.reduce_motion() {
+                            hover.loop_len = 0;
+                            cx.notify();
+                            return false;
+                        }
+                        if let Some(frame) = frame {
+                            hover.frame = hover.frames.len();
+                            hover.frames.push(frame);
+                        } else {
+                            hover.loop_len = hover.frames.len();
+                            if hover.loop_len < 2 {
+                                cx.notify();
+                                return false;
+                            }
+                            hover.frame = (hover.frame + 1) % hover.loop_len;
+                        }
                         cx.notify();
                         return true;
                     }
@@ -263,13 +326,101 @@ impl PlayerView {
                 if !active.unwrap_or(false) {
                     break;
                 }
+                timer.timer(HOVER_INTERVAL).await;
             }
         });
         previews.hover = Some(Hover {
             path,
+            entered: Instant::now(),
+            anchor_x,
+            scrub: None,
             frames: Vec::new(),
             frame: 0,
-            _job: job,
+            loop_len: HOVER_FRAME_COUNT,
+            job,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn quick_preview_scrub(
+        &mut self,
+        path: &Path,
+        bounds: Bounds<Pixels>,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reduced_motion || cx.reduce_motion() || !bounds.contains(&event.position) {
+            return;
+        }
+        let Some(picker) = &mut self.quick_open else {
+            return;
+        };
+        let Some(hover) = picker.previews.hover.as_mut().filter(|h| h.path == path) else {
+            return;
+        };
+        let x = f32::from(event.position.x);
+        // Entering a card and stopping should still give the normal autoplay.
+        if event.pressed_button != Some(MouseButton::Left)
+            && hover.entered.elapsed() < HOVER_DELAY / 2
+        {
+            hover.anchor_x = x;
+            return;
+        }
+        let step = scrub_step(x - f32::from(bounds.origin.x), f32::from(bounds.size.width));
+        if let Some(scrub) = &hover.scrub {
+            let previous = *scrub.borrow();
+            if previous != step && scrub.send(step).is_ok() {
+                cx.notify();
+            }
+            return;
+        }
+        if (x - hover.anchor_x).abs() < 6. {
+            return;
+        }
+        let Some(worker) = picker.previews.worker.clone() else {
+            return;
+        };
+        let path = path.to_owned();
+        let (scrub, mut positions) = watch::channel(step);
+        hover.scrub = Some(scrub);
+        let timer = cx.background_executor().clone();
+        // Replace the autoplay task and keep only the latest requested position.
+        // Dropping this task on exit also closes the in-flight decoder's reply.
+        hover.job = cx.spawn(async move |view, cx| {
+            loop {
+                timer.timer(SCRUB_INTERVAL).await;
+                let step = *positions.borrow_and_update();
+                if let Some(reply) = worker.scrub(path.clone(), f64::from(scrub_fraction(step)))
+                    && let Ok(frames) = reply.await
+                    && !frames.is_empty()
+                {
+                    let active = view.update(cx, |view, cx| {
+                        let Some(hover) = view
+                            .quick_open
+                            .as_mut()
+                            .and_then(|picker| picker.previews.hover.as_mut())
+                            .filter(|hover| hover.path == path)
+                        else {
+                            return false;
+                        };
+                        if view.reduced_motion || cx.reduce_motion() || hover.scrub.is_none() {
+                            return false;
+                        }
+                        if *positions.borrow() == step {
+                            release_images(std::mem::replace(&mut hover.frames, frames), cx);
+                            hover.frame = 0;
+                            cx.notify();
+                        }
+                        true
+                    });
+                    if !active.unwrap_or(false) {
+                        break;
+                    }
+                }
+                if positions.changed().await.is_err() {
+                    break;
+                }
+            }
         });
         cx.notify();
     }
@@ -282,5 +433,53 @@ fn release_images(images: PreviewFrames, cx: &mut App) {
                 cx.drop_image(image, None);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{BrowserOptions, Entry, Filter, QuickOpenMode, Sort};
+    use super::*;
+
+    #[test]
+    fn horizontal_scrub_coalesces_nearby_pixels_and_avoids_eof() {
+        assert_eq!(scrub_step(-2., 320.), 0);
+        assert_eq!(scrub_step(160., 320.), scrub_step(169., 320.));
+        assert_ne!(scrub_step(160., 320.), scrub_step(170., 320.));
+        assert_eq!(scrub_step(321., 320.), SCRUB_STEPS - 1);
+        assert!(scrub_fraction(0) > 0.);
+        assert!(scrub_fraction(SCRUB_STEPS - 1) < 1.);
+    }
+
+    #[test]
+    fn viewport_tracks_visible_paths_across_search_batches_and_navigation() {
+        let root = std::env::temp_dir();
+        let first = root.join("a/movie.mp4");
+        let second = root.join("b/movie.mp4");
+        let filter = Filter::new(QuickOpenMode::Open, BrowserOptions::default());
+        let mut listing = Listing::new(Vec::new(), Sort::default(), filter);
+        listing.append_hits(vec![
+            Entry::new(root.join("song.wav"), EntryKind::Audio, None),
+            Entry::new(first.clone(), EntryKind::Video, None),
+        ]);
+        let previews = QuickPreviews {
+            visible: QuickPreviews::default()
+                .changed_paths(&listing, 0..2, None)
+                .unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(previews.visible, [first]);
+        listing.append_hits(vec![Entry::new(second.clone(), EntryKind::Video, None)]);
+        assert!(previews.changed_paths(&listing, 0..2, None).is_none());
+        assert_eq!(
+            previews.changed_paths(&listing, 2..5, None).unwrap(),
+            [second]
+        );
+        assert!(
+            previews
+                .changed_paths(&listing, 0..2, Some(&root))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

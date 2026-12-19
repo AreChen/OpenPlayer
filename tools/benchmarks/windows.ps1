@@ -5,11 +5,13 @@ param(
     [string]$Media,
     [ValidateRange(1, 50)][int]$Runs = 3,
     [ValidateRange(1, 60)][int]$SettleSeconds = 3,
-    [ValidateRange(1, 60)][int]$SampleSeconds = 4
+    [ValidateRange(1, 60)][int]$SampleSeconds = 4,
+    [switch]$FrameTimings
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run this benchmark on a Windows desktop.' }
+if ($FrameTimings -and !$Media) { throw 'Frame timings require a video supplied with -Media.' }
 # Avoid a WMI query on every tick. EX2 extends PROCESS_MEMORY_COUNTERS_EX
 # with PrivateWorkingSetSize on recent Windows builds.
 if (-not ('OpenPlayerBench.Memory' -as [type])) {
@@ -57,6 +59,8 @@ $machine = @{
     settleSeconds = $SettleSeconds
     sampleSeconds = $SampleSeconds
     sampleIntervalMs = 250
+    frameTimings = $FrameTimings.IsPresent
+    frameTimingScope = 'main to first new source frame Present return; nearest-rank intervals between subsequent returns, including settling. Not display refreshes.'
 }
 $machine | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$output/environment.json"
 Write-Host "OpenPlayer $($machine.player) measurements in $output"
@@ -69,6 +73,11 @@ function Measure-PlayerRun([int]$Run) {
     $start.UseShellExecute = $false
     $start.Environment['APPDATA'] = $profileRoot
     $start.Environment['OPENPLAYER_WINDOWS_SMOKE_PROFILE'] = 'benchmark'
+    if ($FrameTimings) {
+        $start.Environment['OPENPLAYER_FRAME_TIMINGS'] = '1'
+    } else {
+        [void]$start.Environment.Remove('OPENPLAYER_FRAME_TIMINGS')
+    }
     if ($Media) { $start.ArgumentList.Add($Media) }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($start)
@@ -128,6 +137,29 @@ function Measure-PlayerRun([int]$Run) {
     }
     $series | Export-Csv -LiteralPath "$output/memory.csv" -Append
     $sorted = $series.privateWorkingSetMiB | Sort-Object
+    $first = $p95 = $p99 = $count = $null
+    if ($FrameTimings) {
+        # Optional on older builds. Preserve raw nanosecond timestamps for
+        # validation without measuring file writes in the player render loop.
+        $path = Join-Path $profileRoot 'source-presents-ns.json'
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $times = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -NoEnumerate
+            if (!$times.Count) { throw 'No primary video source frames submitted.' }
+            $first = [math]::Round($times[0] / 1e6, 3)
+            $count = $times.Count - 1
+            if ($count) {
+                $gaps = [long[]]::new($count)
+                for ($i = 0; $i -lt $count; $i++) {
+                    $gaps[$i] = $times[$i + 1] - $times[$i]
+                }
+                [array]::Sort($gaps)
+                $p95 = [math]::Round($gaps[[math]::Ceiling($count * 0.95) - 1] / 1e6, 3)
+                $p99 = [math]::Round($gaps[[math]::Ceiling($count * 0.99) - 1] / 1e6, 3)
+            }
+        } else {
+            Write-Warning 'This player did not provide frame timings. The optional columns will be empty.'
+        }
+    }
     [pscustomobject]@{
         run = $Run
         responsiveWindowMs = $windowMs
@@ -135,6 +167,10 @@ function Measure-PlayerRun([int]$Run) {
         medianPrivateWorkingSetMiB = $sorted[2 * $SampleSeconds]
         cpuPercent = [math]::Round($cpuPercent, 3)
         playbackSeconds = $progress
+        firstSourcePresentMs = $first
+        sourceIntervalP95Ms = $p95
+        sourceIntervalP99Ms = $p99
+        sourceIntervals = $count
     }
 }
 

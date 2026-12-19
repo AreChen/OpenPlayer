@@ -335,7 +335,6 @@ struct LibraryJob {
     cancel: Arc<AtomicBool>,
     generation: u64,
     chinese: bool,
-    playing: bool,
 }
 
 impl LibraryJob {
@@ -398,7 +397,6 @@ impl LibraryJob {
             cancelled: &job.cancelled,
             progress: &job.progress,
             history: &self.history,
-            playing: self.playing,
         };
         let ctx = engine::Request {
             scan,
@@ -472,7 +470,6 @@ impl PlayerView {
             history: self.controller.plugin_history(),
             chinese: locale::resolve_language(&self.ui.language) == "zh-CN",
             cancel,
-            playing: self.ui.advancing,
         };
         job.check(self).map_err(|e| e.to_string())?;
         let work = cx.background_executor().spawn(async move {
@@ -508,7 +505,6 @@ pub(in crate::player::player_view) fn scan_fixture(
             cancelled: &job.cancelled,
             progress: &job.progress,
             history: &[],
-            playing: true,
         };
         let count = scan.local(scan::local_source(&dir, "Fixture", "", true)?)?;
         eprintln!("CADENCE scanned {count} files in {:?}", started.elapsed());
@@ -555,7 +551,6 @@ mod tests {
             cancel: Arc::default(),
             generation: 0,
             chinese: false,
-            playing: false,
         };
         let request = |tool: &str, input| ToolRequest {
             tool: tool.into(),

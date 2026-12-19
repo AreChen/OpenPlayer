@@ -1,6 +1,14 @@
 #[cfg(windows)]
 mod defaults;
 #[cfg(windows)]
+mod picker;
+#[cfg(windows)]
+pub(crate) use registration::{AssociationResult, apply_default_formats};
+#[cfg(windows)]
+mod play_verb;
+#[cfg(windows)]
+pub(crate) use play_verb::{play_verb_enabled, set_play_verb_enabled};
+#[cfg(windows)]
 mod registration;
 #[cfg(windows)]
 mod registry;

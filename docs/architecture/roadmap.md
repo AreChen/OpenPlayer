@@ -1,14 +1,14 @@
 # OpenPlayer architecture and roadmap
 
-[简体中文](roadmap.zh-CN.md) · [Current architecture and builds](README.md) · [Released SDK](../plugins/native-sdk.md) · [Regression checks](regression-checks.md)
+[简体中文](roadmap.zh-CN.md) · [Current architecture and builds](README.md) · [SDK guide](../plugins/native-sdk.md) · [Regression checks](regression-checks.md)
 
-Opening a file should start playback with minimal overhead. OpenPlayer starts libmpv on demand. AI models, compute runtimes and separate services should load only when a feature needs them. OpenPlayer 2.x uses Rust and GPUI Fast for the native app. libmpv remains the sole playback engine.
+Opening a file should start playback with minimal overhead. OpenPlayer starts libmpv on demand. AI models, compute runtimes and separate services should load only when a feature needs them. OpenPlayer uses Rust and GPUI Fast for the native app. libmpv remains the sole playback engine.
 
-**[2.5.0](../releases/v2.5.0.md) has shipped with playback refinements and Windows picture controls.** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
+**[3.1.1](../releases/v3.1.1.md) is the baseline for the [3.2.0 local test build](../releases/v3.2.0.md).** Windows gets the first rendering and performance work. macOS and Linux retain the shared playback experience, UI, data and plugin contracts. Performance figures guide comparisons on the same machine. They never gate CI or publication.
 
-## Upcoming releases
+## Releases and current work
 
-The [3.0.0 development and local acceptance plan](roadmap-3.0.md) covers the features originally proposed for 2.6.0. The maintainer will try local builds before the stable release. There will be no public Beta or RC.
+The [3.0.0 development and local acceptance plan](roadmap-3.0.md) covers the features originally proposed for 2.6.0. The maintainer tests local builds before publication.
 
 | Version | Scope |
 | --- | --- |
@@ -16,8 +16,10 @@ The [3.0.0 development and local acceptance plan](roadmap-3.0.md) covers the fea
 | **3.0.0** | Native MCP, four AI clients, SDK 3 with API 2 compatibility, scheduled tasks and multi-step automation across plugins, upgrades to nine official plugins and a separate media library plugin |
 | **3.0.x** | Stability, performance and compatibility fixes |
 | **3.1.0** | [Native media center and plugin extensions](roadmap-3.1.zh-CN.md) with Jellyfin, OpenList and WebDAV |
+| **3.1.1** | Reduce retained memory and share the decoded thumbnail budget |
+| **3.2.0 · local test** | Index large libraries, pace background jobs during playback, move history writes and subtitle discovery off the UI thread, and test local Wasm calls and read-only HTTP JSON sources |
 
-3.1.0 does not require backward compatibility or library migration. The media library ships separately.
+The media library ships separately. The 3.2 test build keeps 3.1 libraries. It still loads the full local index on reopen. Measure [host queries and Windows presentation](../../tools/benchmarks/README.md) separately.
 
 ## 2.x milestones and technical references
 

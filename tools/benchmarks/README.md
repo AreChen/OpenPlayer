@@ -1,5 +1,18 @@
 # Windows playback measurements
 
+## Library queries and history submission
+
+Run the two ignored probes from the checkout root with the pinned libmpv on PATH. Use the same build flags on both revisions, alternate their order and keep measurements local.
+
+~~~powershell
+cargo test --release --locked -p openplayer-desktop --lib measure_catalog_scaling -- --ignored --nocapture
+cargo test --release --locked -p openplayer-storage measure_history_submission -- --ignored --nocapture
+~~~
+
+The catalog probe inserts 10,000, 50,000 and 100,000 synthetic records across two sources. It drops the store, reopens it and builds the home page without flushing the OS cache. It measures the first browse, a jump near the end with the same filter, and a new pinyin query. Each first call is followed by 20 repetitions. A page jump can reuse sorting, and a repeated query can reuse a hit list. Timings exclude network, Wasm, decoding and drawing.
+
+The history probe alternates synchronous persistence and queued updates on a populated store. It discards five warm-ups and measures 50 updates per path. Compare the foreground latency separately from draining the worker and closing the database.
+
 ## Folder reopening
 
 With the pinned libmpv on PATH, run the following command several times from the repository root. The first run creates 10,000 empty files under `target/benchmarks/folder-open/fixture` before timing begins. Use the reported `cached` flag to separate a fresh scan from reuse in a new process. The timer covers the listing and sort, excluding process startup, thumbnail decoding and UI painting.
@@ -26,12 +39,14 @@ ffmpeg -n -f lavfi -i 'testsrc2=size=1920x1080:rate=30' -an -t 30 -c:v libx264 -
 ./tools/benchmarks/windows.ps1
 ./tools/benchmarks/windows.ps1 -Media $clip
 
-# Repeat with a release-mode development binary
+# Match the Windows installer profile when testing a local development build
 $env:RUSTFLAGS = '-Ctarget-feature=+crt-static'
-cargo build --locked --release -p openplayer-desktop
+cargo --config apps/desktop/scripts/windows-release.toml build --locked --release -p openplayer-desktop --bin openplayer-desktop
 ./tools/benchmarks/windows.ps1 -Player target/release/openplayer-desktop.exe
 ./tools/benchmarks/windows.ps1 -Player target/release/openplayer-desktop.exe -Media $clip
 ~~~
+
+For a Windows development build with the source frame probe, add `-FrameTimings` to a `-Media` run. Use the same probe on both builds. The script reads `source-presents-ns.json` after normal exit. Earlier binaries without the probe leave these columns empty.
 
 The default is three launches per invocation. Use `-Runs 1` to interleave builds. For close comparisons, stage each executable in the same test directory beside the same libmpv DLL. Record GPU selection, viewport and decoder separately. Use `-SettleSeconds` and `-SampleSeconds` to vary the default 3 s settling period and 4 s sample period.
 
@@ -43,6 +58,8 @@ Each directory contains `environment.json` with hardware, driver and binary iden
 | `medianPrivateWorkingSetMiB` | Median private resident memory across the sample interval, including both endpoints. Excludes shared pages and GPU memory. |
 | `privateWorkingSetMiB` | Last reading, retained to compare with older reports. |
 | `cpuPercent` | Process CPU time over the sample interval as a percentage of total logical CPU capacity. |
+| `firstSourcePresentMs` | From Rust main entry to the first successful D3D11 Present return for a new source frame. The display may refresh later. |
+| `sourceIntervalP95Ms`, `sourceIntervalP99Ms`, `sourceIntervals` | Nearest-rank gaps between successful submissions and the sample count. Includes settling, excludes forced redraws and synthetic frames. |
 | `playbackSeconds` | Position read from the isolated history after closing a media run. This verifies clock progress. Use the [presentation checks](../../docs/architecture/regression-checks.md) for visible motion, dropped frames and A/V sync. |
 
 Report each scenario separately with the number of runs, range and median. Keep raw samples local. Repeat on the same host before attributing a difference to a code change.

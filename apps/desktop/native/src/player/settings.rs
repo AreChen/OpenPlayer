@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 #[cfg(windows)]
 pub(super) use explorer::ExplorerPreview;
+#[cfg(windows)]
+pub(super) const ASSOCIATIONS: &str = "associations";
 
 use super::{
     player_view::{EditTarget, PlayerView},
@@ -137,13 +139,30 @@ impl PlayerView {
             }
         }
         #[cfg(windows)]
-        for name in ["defaultPlayerTitle", "title", "register", "defaultApps"] {
+        for (name, alias, keywords) in [
+            (
+                "defaultPlayerTitle",
+                "defaultApps",
+                "Windows 格式 打开方式 默认应用 default apps file type open with",
+            ),
+            (
+                "verbTitle",
+                "verbLabel",
+                "右键菜单 资源管理器 context menu explorer",
+            ),
+            ("title", "register", "Windows 缩略图 缩略图预览 thumbnails"),
+        ] {
             let key = format!("settings.shellPreview.{name}");
+            let alias = format!("settings.shellPreview.{alias}");
             add(
-                "playback",
+                ASSOCIATIONS,
                 &key,
                 self.ui.label(&key).to_string(),
-                "Windows 文件关联 资源管理器 file associations",
+                &format!(
+                    "{keywords} {} {}",
+                    label("zh-CN", &alias),
+                    label("en-US", &alias)
+                ),
             );
         }
         for (section, extra) in [
@@ -217,6 +236,8 @@ impl PlayerView {
             ("appearance", "palette"),
             ("playback", "play"),
             #[cfg(windows)]
+            (ASSOCIATIONS, "file"),
+            #[cfg(windows)]
             ("picture", "tracks"),
             ("toolbar", "mediaTracks"),
             ("shortcuts", "settings"),
@@ -236,6 +257,14 @@ impl PlayerView {
         } else {
             match section {
                 "playback" => self.playback_settings(cx),
+                #[cfg(windows)]
+                ASSOCIATIONS => div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.default_app_settings(cx))
+                    .child(self.play_verb_settings(cx))
+                    .child(self.explorer_settings(cx)),
                 #[cfg(windows)]
                 "picture" => self.picture_settings(cx),
                 "toolbar" => self.toolbar_settings(cx),
@@ -446,7 +475,7 @@ impl PlayerView {
                                                             )),
                                                     )
                                                 })
-                                                .child(div().min_w_0().truncate().child(
+                                                .child(div().flex_1().min_w_0().child(
                                                     ui.label(&format!("settings.nav.{id}")),
                                                 )),
                                             "settingsSection",
@@ -754,14 +783,11 @@ impl PlayerView {
                 ui.quiet_keyboard,
             ),
         ];
-        let panel = div()
+        div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(heading(ui.label("settings.playback.title"), palette));
-        #[cfg(windows)]
-        let panel = panel.child(self.default_app_settings(cx));
-        let panel = panel
+            .child(heading(ui.label("settings.playback.title"), palette))
             .children(
                 options
                     .into_iter()
@@ -807,10 +833,7 @@ impl PlayerView {
                         !ui.history.is_empty(),
                         cx,
                     )),
-            );
-        #[cfg(windows)]
-        let panel = panel.child(self.explorer_settings(cx));
-        panel
+            )
     }
 
     fn shortcut_settings(&self, cx: &Context<Self>) -> Div {

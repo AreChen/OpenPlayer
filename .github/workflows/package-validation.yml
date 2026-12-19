@@ -46,6 +46,13 @@ jobs:
           name: openplayer-${{ matrix.platform }}
           path: candidate
 
+      - name: Compare candidate package sizes with the previous stable release
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node apps/desktop/scripts/package-sizes.mjs "$PACKAGE_TAG" candidate --github
+
       - name: Prepare Windows audio and media fixtures
         if: runner.os == 'Windows'
         shell: pwsh
@@ -82,11 +89,15 @@ jobs:
         env:
           OPENPLAYER_ENABLE_TEST_UPDATES: "1"
         run: |
+          config=()
           case "$RUNNER_OS" in
-            Windows) export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Ctarget-feature=+crt-static" ;;
+            Windows)
+              export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Ctarget-feature=+crt-static"
+              config=(--config apps/desktop/scripts/windows-release.toml)
+              ;;
             macOS) export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-headerpad_max_install_names" ;;
           esac
-          cargo build --locked --release -p openplayer-desktop --example package-profile
+          cargo "${config[@]}" build --locked --release -p openplayer-desktop --example package-profile
 
       - name: Install Linux desktop test tools
         if: runner.os == 'Linux'

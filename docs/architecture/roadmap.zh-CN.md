@@ -1,12 +1,12 @@
 # OpenPlayer 技术架构与开发路线图
 
-[English](roadmap.md) · [当前架构与构建](README.md) · [已发布的 SDK](../plugins/native-sdk.md) · [回归检查](regression-checks.md)
+[English](roadmap.md) · [当前架构与构建](README.md) · [SDK 指南](../plugins/native-sdk.md) · [回归检查](regression-checks.md)
 
-OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，用户启用相应功能时才加载 AI 模型、计算运行库或独立服务。2.x 继续使用 Rust、GPUI Fast 和 libmpv，保持原生界面。libmpv 是唯一播放内核。
+OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，用户启用相应功能时才加载 AI 模型、计算运行库或独立服务。播放器继续使用 Rust、GPUI Fast 和 libmpv，保持原生界面。libmpv 是唯一播放内核。
 
-**[2.5.0](../releases/v2.5.0.md) 已发布，包含播放体验优化和 Windows 画面调节。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
+**[3.2.0 本地测试版](../releases/v3.2.0.md)以 [3.1.1](../releases/v3.1.1.md) 为对照。** 优先在 Windows 验证渲染和性能改进。macOS 和 Linux 保持基础播放、界面、数据和插件协议兼容。性能数字只供同机对照，不决定 CI 或发版结果。
 
-## 接下来的版本
+## 版本与当前工作
 
 [3.0.0 开发与本地验收计划](roadmap-3.0.zh-CN.md)收录原定 2.6.0 的功能。开发期间使用本地测试包，正式发布前由项目维护者在本机试用，不公开发布 Beta 或 RC。
 
@@ -16,8 +16,10 @@ OpenPlayer 的基础体验是打开即播。普通播放按需启动 libmpv，�
 | **3.0.0** | 原生 MCP、四种 AI 客户端、SDK 3 与 API 2 兼容、定时任务与高级跨插件自动化、九个现有官方插件升级及独立媒体库插件 |
 | **3.0.x** | 稳定性、性能和兼容性修复 |
 | **3.1.0** | [原生媒体中心与插件扩展](roadmap-3.1.zh-CN.md)，首批接入 Jellyfin、OpenList 与 WebDAV |
+| **3.1.1** | 降低内存驻留，统一缩略图解码缓存预算 |
+| **3.2.0 · 本地测试** | 优化大库索引，播放时调节后台负载，异步写入历史和查找外挂字幕，验证本地 Wasm 能力调用与只读 HTTP JSON 媒体源 |
 
-3.1.0 按新设计开发，不要求兼容旧版或导入旧库。媒体库独立发布。
+媒体库插件独立发布。3.2 测试版沿用 3.1 媒体库，重开时仍加载完整本地索引。[宿主查询与 Windows 视频呈现](../../tools/benchmarks/README.md)分别测量。
 
 ## 2.x 里程碑与技术参考
 

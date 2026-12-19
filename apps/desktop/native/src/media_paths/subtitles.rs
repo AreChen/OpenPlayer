@@ -15,7 +15,10 @@ pub(crate) fn is_supported_subtitle_path(path: &Path) -> bool {
         })
 }
 
-pub(crate) fn discover_sidecar_subtitles(media_path: &Path) -> Vec<PathBuf> {
+pub(crate) fn discover_sidecar_subtitles(
+    media_path: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Vec<PathBuf> {
     let Some(parent) = media_path.parent() else {
         return Vec::new();
     };
@@ -27,6 +30,7 @@ pub(crate) fn discover_sidecar_subtitles(media_path: &Path) -> Vec<PathBuf> {
     };
 
     let mut subtitles: Vec<_> = entries
+        .take_while(|_| !cancelled())
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| is_supported_subtitle_path(path))

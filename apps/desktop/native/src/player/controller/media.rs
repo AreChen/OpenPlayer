@@ -1,8 +1,15 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use libmpv2::Mpv;
 
-use crate::media_paths::discover_sidecar_subtitles;
+use crate::{media_paths::discover_sidecar_subtitles, playback_store::PlaybackStore};
 use openplayer_backend_mpv::track_count;
 
 // Windows canonical paths have an extended prefix that libmpv removes when
@@ -24,11 +31,127 @@ pub(super) fn same_local_path(left: &Path, right: &Path) -> bool {
     left == right || path_key(left) == path_key(right)
 }
 
-pub(super) fn load_sidecar_subtitles(mpv: &Mpv, media_path: &Path) -> Vec<i64> {
-    let Some(media_path) = std::path::absolute(media_path).ok() else {
-        return Vec::new();
-    };
-    let sidecars = discover_sidecar_subtitles(&media_path);
+/// A slow disk may still be finishing the previous read. Keep one scan in
+/// flight and replace the queued request on each subsequent media change.
+#[derive(Default)]
+pub(super) struct Sidecars {
+    state: Arc<Mutex<ScanState>>,
+    cancellation: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Default)]
+struct ScanState {
+    running: bool,
+    next: Option<Request>,
+    ready: Option<Discovered>,
+}
+
+struct Request {
+    generation: u64,
+    path: String,
+    store: Option<PathBuf>,
+    cancelled: Arc<AtomicBool>,
+}
+
+pub(super) struct Discovered {
+    generation: u64,
+    pub paths: Vec<PathBuf>,
+    pub saved: Option<Option<i64>>,
+}
+
+impl Sidecars {
+    pub fn request(&mut self, generation: u64, path: String, store: Option<PathBuf>) {
+        self.cancel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.cancellation = Some(cancelled.clone());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.next = Some(Request {
+            generation,
+            path,
+            store,
+            cancelled,
+        });
+        if !state.running {
+            let shared = self.state.clone();
+            match std::thread::Builder::new()
+                .name("subtitle-discovery".into())
+                .spawn(move || scan(shared))
+            {
+                Ok(_) => state.running = true,
+                Err(err) => {
+                    state.next = None;
+                    self.cancellation = None;
+                    eprintln!("OpenPlayer subtitle discovery: {err}");
+                }
+            }
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.cancellation.is_some()
+    }
+
+    pub fn take(&mut self, generation: u64) -> Option<Discovered> {
+        self.cancellation.as_ref()?;
+        let result = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ready
+            .take()?;
+        self.cancellation = None;
+        (result.generation == generation).then_some(result)
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(token) = self.cancellation.take() {
+            token.store(true, Ordering::Release);
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.next = None;
+            state.ready = None;
+        }
+    }
+}
+
+impl Drop for Sidecars {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn scan(shared: Arc<Mutex<ScanState>>) {
+    loop {
+        let request = {
+            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(request) = state.next.take() else {
+                state.running = false;
+                return;
+            };
+            request
+        };
+        let cancelled = || request.cancelled.load(Ordering::Acquire);
+        let paths = std::path::absolute(&request.path)
+            .map(|path| discover_sidecar_subtitles(&path, cancelled))
+            .unwrap_or_default();
+        let saved = request
+            .store
+            .filter(|path| !cancelled() && path.is_file())
+            .and_then(|path| PlaybackStore::open(path).ok())
+            .and_then(|db| db.media_settings(&request.path).ok())
+            .filter(|saved| saved.has_subtitle_track_selection)
+            .map(|saved| saved.subtitle_track_id);
+        let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+        if !cancelled() {
+            state.ready = Some(Discovered {
+                generation: request.generation,
+                paths,
+                saved,
+            });
+        }
+    }
+}
+
+pub(super) fn load_sidecar_subtitles(mpv: &Mpv, sidecars: &[PathBuf]) -> Vec<i64> {
     if sidecars.is_empty() {
         return Vec::new();
     }
@@ -36,7 +159,7 @@ pub(super) fn load_sidecar_subtitles(mpv: &Mpv, media_path: &Path) -> Vec<i64> {
     let mut tracks = external_subtitles(mpv);
     // Keep IDs mpv assigned to existing tracks so remembered selections still resolve.
     let mut added = false;
-    for path in &sidecars {
+    for path in sidecars {
         if !tracks.contains_key(&path_key(path)) {
             added |= mpv
                 .command("sub-add", &[&path.to_string_lossy(), "auto"])
@@ -101,6 +224,34 @@ mod tests {
     use openplayer_media::Media;
 
     use super::*;
+
+    #[test]
+    fn only_current_media_can_deliver_sidecar_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("video.mp4").to_string_lossy().into_owned();
+        let subtitle = temp.path().join("video.srt");
+        fs::write(&subtitle, []).unwrap();
+        let mut loader = Sidecars::default();
+        loader.request(1, file.clone(), None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while loader.pending() {
+            assert!(Instant::now() < deadline);
+            assert!(loader.take(2).is_none(), "stale request must be ignored");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for generation in 2..=20 {
+            loader.request(generation, file.clone(), None);
+        }
+        loop {
+            if let Some(current) = loader.take(20) {
+                assert_eq!(current.paths, [subtitle]);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!loader.pending());
+    }
 
     #[test]
     #[cfg(windows)]
@@ -176,7 +327,8 @@ mod tests {
             !existing.is_empty(),
             "mpv should already have one of the exact matches"
         );
-        let ordered = load_sidecar_subtitles(&mpv, &video);
+        let paths = discover_sidecar_subtitles(&video, || false);
+        let ordered = load_sidecar_subtitles(&mpv, &paths);
         let tracks = external_subtitles(&mpv);
         let expected: Vec<_> = names
             .into_iter()
@@ -187,7 +339,7 @@ mod tests {
         for (path, id) in existing {
             assert_eq!(tracks[&path], id);
         }
-        assert_eq!(load_sidecar_subtitles(&mpv, &video), ordered);
+        assert_eq!(load_sidecar_subtitles(&mpv, &paths), ordered);
         assert_eq!(subtitle_tracks(&mpv).count(), names.len());
 
         drop(mpv);

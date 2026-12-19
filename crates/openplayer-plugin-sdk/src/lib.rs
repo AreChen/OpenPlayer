@@ -33,9 +33,13 @@ mod pages;
 #[cfg(feature = "manifest")]
 pub use catalog::*;
 #[cfg(feature = "manifest")]
+mod source_plan;
+#[cfg(feature = "manifest")]
 mod sources;
 #[cfg(feature = "manifest")]
 pub use pages::*;
+#[cfg(feature = "manifest")]
+pub use source_plan::*;
 #[cfg(feature = "manifest")]
 pub use sources::*;
 #[cfg(feature = "manifest")]

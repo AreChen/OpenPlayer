@@ -34,7 +34,9 @@ Var ReuseMpv
 !define MUI_WELCOMEPAGE_TITLE "$(OpenPlayerUpdateTitle)"
 !define MUI_WELCOMEPAGE_TEXT "$(OpenPlayerUpdateText)"
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateDirectory
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateOptions
+!insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateOptions
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\openplayer-desktop.exe"
@@ -53,6 +55,14 @@ LangString OpenPlayerFinishLaunch ${LANG_ENGLISH} "Launch OpenPlayer now"
 LangString OpenPlayerFinishLaunch ${LANG_SIMPCHINESE} "立即打开 OpenPlayer"
 LangString OpenPlayerFinishDefault ${LANG_ENGLISH} "Choose default apps in Windows Settings"
 LangString OpenPlayerFinishDefault ${LANG_SIMPCHINESE} "打开 Windows 默认应用设置"
+LangString OpenPlayerComponent ${LANG_ENGLISH} "OpenPlayer with the built-in media browser."
+LangString OpenPlayerComponent ${LANG_SIMPCHINESE} "OpenPlayer 播放器和内置媒体浏览器。"
+LangString OpenPlayerThumbnails ${LANG_ENGLISH} "File Explorer thumbnails"
+LangString OpenPlayerThumbnails ${LANG_SIMPCHINESE} "Windows 文件资源管理器缩略图"
+LangString OpenPlayerThumbnailsMissing ${LANG_ENGLISH} "File Explorer thumbnails (requires Media Feature Pack)"
+LangString OpenPlayerThumbnailsMissing ${LANG_SIMPCHINESE} "资源管理器缩略图（需要媒体功能包）"
+LangString OpenPlayerThumbnailsDescription ${LANG_ENGLISH} "Pick a clearer frame for MP4, M4V, MOV, MKV and WebM using Windows codecs. Keeps third-party providers and default apps."
+LangString OpenPlayerThumbnailsDescription ${LANG_SIMPCHINESE} "使用 Windows 解码器为 MP4、M4V、MOV、MKV 和 WebM 选取清晰画面。保留第三方缩略图提供程序和默认应用。"
 LangString OpenPlayerUpdateTitle ${LANG_ENGLISH} "Update OpenPlayer"
 LangString OpenPlayerUpdateTitle ${LANG_SIMPCHINESE} "更新 OpenPlayer"
 LangString OpenPlayerUpdateText ${LANG_ENGLISH} "Continue to install OpenPlayer ${PRODUCT_VERSION}. Setup will close the running player and keep your settings, playback history and favorites."
@@ -70,7 +80,10 @@ LangString OpenPlayerMpvError ${LANG_ENGLISH} "Could not unpack or verify libmpv
 LangString OpenPlayerMpvError ${LANG_SIMPCHINESE} "无法解压或校验 libmpv。请检查磁盘空间后重新安装。"
 !endif
 !include /CHARSET=UTF8 "openplayer-process.nsh"
+!include "openplayer-hash.nsh"
 !include "openplayer-mpv.nsh"
+!include /CHARSET=UTF8 "openplayer-mcp.nsh"
+!include /CHARSET=UTF8 "openplayer-thumbnails.nsh"
 !insertmacro OpenPlayerProcessFunctions "" 0x40000000
 !insertmacro OpenPlayerProcessFunctions "un." 0x40010000
 
@@ -92,6 +105,7 @@ Function .onInit
   !insertmacro BeginOpenPlayerSetup
   SetShellVarContext current
   SetRegView 64
+  Call SelectInstalledComponents
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/UPDATE" $1
@@ -145,7 +159,7 @@ Function SkipRegularInstallWelcome
   ${EndIf}
 FunctionEnd
 
-Function SkipUpdateDirectory
+Function SkipUpdateOptions
   ${If} $IsUpdate == 1
     Abort
   ${EndIf}
@@ -165,24 +179,52 @@ FunctionEnd
 !macro RegisterMediaExtension EXT
   WriteRegStr HKCU "${CAPABILITIES}\FileAssociations" ".${EXT}" "${MEDIA_CLASS}"
   WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${MEDIA_CLASS}" ""
+  StrCpy $0 "Software\Classes\SystemFileAssociations\.${EXT}\shell\OpenPlayer.Play"
+  Call UpdatePlayVerb
 !macroend
 !macro UnregisterMediaExtension EXT
   DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${MEDIA_CLASS}"
   DeleteRegKey /ifempty HKCU "Software\Classes\.${EXT}\OpenWithProgids"
+  StrCpy $0 "Software\Classes\SystemFileAssociations\.${EXT}\shell\OpenPlayer.Play"
+  Call un.RemovePlayVerb
 !macroend
 !include "${MEDIA_ASSOCIATIONS}"
 
-Section "OpenPlayer"
+# Only maintain an existing, opted-in command whose owner marker still
+# matches the command line. A separate or modified verb is left alone.
+Function UpdatePlayVerb
+  ReadRegStr $1 HKCU "$0" "OpenPlayerPath"
+  ${If} $1 != ""
+    ReadRegStr $2 HKCU "$0\command" ""
+    ${If} $2 == '"$1" "%1"'
+    ${AndIf} $1 != "$INSTDIR\openplayer-desktop.exe"
+      WriteRegStr HKCU "$0\command" "" '"$INSTDIR\openplayer-desktop.exe" "%1"'
+      WriteRegStr HKCU "$0" "Icon" '"$INSTDIR\openplayer-desktop.exe",0'
+      WriteRegStr HKCU "$0" "OpenPlayerPath" "$INSTDIR\openplayer-desktop.exe"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+FunctionEnd
+
+Function un.RemovePlayVerb
+  ReadRegStr $1 HKCU "$0" "OpenPlayerPath"
+  ${If} $1 == "$INSTDIR\openplayer-desktop.exe"
+    ReadRegStr $2 HKCU "$0\command" ""
+    ${If} $2 == '"$1" "%1"'
+      DeleteRegKey HKCU "$0"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+FunctionEnd
+
+Section "OpenPlayer" SEC_PLAYER
+  SectionIn RO
   SetShellVarContext current
   SetRegView 64
   Call EnsureOpenPlayerStopped
   Call InstallBundledMpv
   SetOutPath "$INSTDIR"
-  Delete "$INSTDIR\openplayer-mcp.old"
-  IfFileExists "$INSTDIR\openplayer-mcp.exe" 0 +2
-    Rename "$INSTDIR\openplayer-mcp.exe" "$INSTDIR\openplayer-mcp.old"
-  File /oname=openplayer-mcp.exe "${MCP_EXE}"
-  Delete "$INSTDIR\openplayer-mcp.old"
+  Call InstallOpenPlayerMcp
   File /oname=openplayer-desktop.exe "${PLAYER_EXE}"
   SetOutPath "$INSTDIR\licenses"
 !ifndef LITE_UPDATE
@@ -210,14 +252,49 @@ Section "OpenPlayer"
   WriteRegStr HKCU "${CAPABILITIES}" "ApplicationIcon" "$INSTDIR\openplayer-desktop.exe,0"
   WriteRegStr HKCU "Software\RegisteredApplications" "${REGISTERED_APP_NAME}" "${CAPABILITIES}"
   !insertmacro RegisterMediaExtensions
+SectionEnd
+
+Section /o "$(OpenPlayerThumbnails)" SEC_THUMBNAILS
+  Call InstallThumbnailProvider
+SectionEnd
+
+Section -ShellMetadata
   !insertmacro OP_REGISTER_MEDIA_SHELL_METADATA
+  # Restore any original user override only after the system fallback runs.
+  ${IfNot} ${SectionIsSelected} ${SEC_THUMBNAILS}
+    Call RemoveThumbnailProvider
+  ${EndIf}
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
+
+Function SelectInstalledComponents
+  # Windows N may be missing Media Foundation. Check the native x64 DLLs
+  # even when the installer itself runs under WOW64.
+!if ${NSIS_PTR_SIZE} <= 4
+  StrCpy $0 "$WINDIR\Sysnative"
+!else
+  StrCpy $0 "$SYSDIR"
+!endif
+  ${IfNot} ${FileExists} "$0\mfplat.dll"
+  ${OrIfNot} ${FileExists} "$0\mfreadwrite.dll"
+    SectionSetFlags ${SEC_THUMBNAILS} ${SF_RO}
+    SectionSetText ${SEC_THUMBNAILS} "$(OpenPlayerThumbnailsMissing)"
+    Return
+  ${EndIf}
+  !insertmacro OP_SELECT_THUMBNAILS
+FunctionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_PLAYER} "$(OpenPlayerComponent)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_THUMBNAILS} "$(OpenPlayerThumbnailsDescription)"
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
   SetShellVarContext current
   SetRegView 64
   Call un.EnsureOpenPlayerStopped
+  Call un.RemoveOpenPlayerMcp
+  Call un.RemoveThumbnailProvider
   Delete "$SMPROGRAMS\OpenPlayer.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${REGISTERED_APP_NAME}"
@@ -229,8 +306,6 @@ Section "Uninstall"
   Delete "$INSTDIR\licenses\zstd-LICENSE.txt"
   RMDir "$INSTDIR\licenses"
   Delete "$INSTDIR\libmpv-2.dll"
-  Delete "$INSTDIR\openplayer-mcp.exe"
-  Delete "$INSTDIR\openplayer-mcp.old"
   Delete "$INSTDIR\openplayer-desktop.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

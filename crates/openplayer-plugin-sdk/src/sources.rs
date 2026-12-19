@@ -14,6 +14,8 @@ pub enum SourceProtocol {
     #[serde(rename = "openlist-media")]
     OpenListMedia,
     WebDav,
+    /// A sandboxed Wasm request planner for a read-only HTTP JSON server.
+    Plugin,
 }
 
 impl SourceProtocol {
@@ -23,6 +25,7 @@ impl SourceProtocol {
             Self::OpenList => "openlist",
             Self::OpenListMedia => "openlist-media",
             Self::WebDav => "webdav",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -72,6 +75,19 @@ impl PluginManifest {
                     .into(),
             );
         }
+        if self
+            .media_sources
+            .iter()
+            .any(|s| s.protocol == SourceProtocol::Plugin)
+            && (self.runtime != Some(crate::Runtime::Wasm)
+                || !self
+                    .minimum_host_version
+                    .as_deref()
+                    .and_then(|v| semver::Version::parse(v).ok())
+                    .is_some_and(|v| v >= semver::Version::new(3, 2, 0)))
+        {
+            return Err("plugin sources require an API 3 Wasm view and host 3.2".into());
+        }
         let mut ids = HashSet::new();
         if self.media_sources.len() > 32
             || self.media_sources.iter().any(|s| {
@@ -81,7 +97,7 @@ impl PluginManifest {
                     || s.id == "local"
                     || (matches!(
                         s.id.as_str(),
-                        "jellyfin" | "openlist" | "openlist-media" | "webdav"
+                        "jellyfin" | "openlist" | "openlist-media" | "webdav" | "plugin"
                     ) && s.id != s.protocol.as_str())
             })
         {

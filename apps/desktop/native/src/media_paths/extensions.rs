@@ -1,5 +1,6 @@
 use std::path::Path;
 
+// Kept in ASCII order for allocation-free lookup during directory scans.
 pub(crate) const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
     "3g2", "3gp", "3gp2", "3gpp", "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr",
     "ape", "asf", "au", "avi", "awb", "caf", "dff", "divx", "dsf", "dts", "dtshd", "dv", "dvr-ms",
@@ -13,11 +14,13 @@ pub(crate) const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
 pub(crate) fn is_supported_media_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .map(|extension| {
-            let extension = extension.to_ascii_lowercase();
+        .is_some_and(|extension| {
             SUPPORTED_MEDIA_EXTENSIONS
-                .iter()
-                .any(|supported| *supported == extension)
+                .binary_search_by(|supported| {
+                    supported
+                        .bytes()
+                        .cmp(extension.bytes().map(|b| b.to_ascii_lowercase()))
+                })
+                .is_ok()
         })
-        .unwrap_or(false)
 }

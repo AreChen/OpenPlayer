@@ -1,11 +1,37 @@
 use super::{Guest, PluginRegistry};
 use anyhow::{Context, Result, ensure};
 use openplayer_plugin_sdk::{
-    HostAction, Permission, PluginManifest, ViewEvent, ViewRequest, ViewResponse,
+    API_VERSION_3, CapabilityRequest, HostAction, Permission, PluginManifest, Runtime, ToolResult,
+    ViewCommand, ViewEvent, ViewRequest, ViewResponse,
 };
 use wasmi::{ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType};
 
 const LIMIT: usize = 2 * 1024 * 1024;
+
+fn local_caller(manifest: &PluginManifest, capability: &str) -> bool {
+    manifest.api_version == API_VERSION_3
+        && manifest.runtime == Some(Runtime::Wasm)
+        && manifest.permissions.contains(&Permission::NativeView)
+        && manifest
+            .minimum_host_version
+            .as_deref()
+            .and_then(|v| semver::Version::parse(v).ok())
+            .is_some_and(|v| v >= semver::Version::new(3, 2, 0))
+        && manifest.requires.iter().any(|r| r.capability == capability)
+}
+
+fn local_result(response: ViewResponse) -> Result<ToolResult> {
+    ensure!(
+        response.command.is_none() && response.save.is_none(),
+        "local tools cannot request side effects"
+    );
+    let result = response.result.context("missing local result")?;
+    ensure!(
+        !matches!(result, ToolResult::Accepted),
+        "local tools must finish directly"
+    );
+    Ok(result)
+}
 
 impl PluginRegistry {
     /// Use the same numeric version ordering in the marketplace and the loader.
@@ -66,7 +92,16 @@ pub(super) fn check_exports(module: &Module) -> Result<(), String> {
 
 impl Guest {
     fn dispatch(&self, input: &[u8]) -> Result<ViewResponse> {
-        ensure!(input.len() <= LIMIT, "view request exceeds 2 MiB");
+        self.dispatch_json(input, "openplayer_view_event_v2", LIMIT)
+    }
+
+    fn dispatch_json<T: serde::de::DeserializeOwned>(
+        &self,
+        input: &[u8],
+        entry: &str,
+        bound: usize,
+    ) -> Result<T> {
+        ensure!(input.len() <= bound, "guest request too large");
         let module = self
             .module
             .get_or_init(|| Self::compile(&self.bytes, true))
@@ -87,14 +122,14 @@ impl Guest {
             .get_memory(&store, "memory")
             .context("missing view memory")?;
         let allocate = instance.get_typed_func::<u32, u32>(&store, "openplayer_view_buffer_v2")?;
-        let handle = instance.get_typed_func::<u32, u64>(&store, "openplayer_view_event_v2")?;
+        let handle = instance.get_typed_func::<u32, u64>(&store, entry)?;
         let len = input.len() as u32;
         let offset = allocate.call(&mut store, len)?;
         memory.write(&mut store, offset as usize, input)?;
         let result = handle.call(&mut store, len)?;
         let length = result as u32 as usize;
         ensure!(
-            (1..=LIMIT).contains(&length),
+            (1..=bound).contains(&length),
             "invalid view response length"
         );
         let mut bytes = vec![0; length];
@@ -104,12 +139,118 @@ impl Guest {
 }
 
 impl PluginRegistry {
+    /// Execute only the approved package's pure source planner. No view state,
+    /// credentials, playback context, server responses or transport handles.
+    pub fn plan_source(
+        &self,
+        plugin: &str,
+        approval: &str,
+        declaration: &str,
+        request: &openplayer_plugin_sdk::SourceRequest,
+    ) -> Result<openplayer_plugin_sdk::SourcePlan> {
+        let package = self.packages.get(plugin).context("Missing provider")?;
+        ensure!(
+            package.approval_key == approval
+                && package
+                    .manifest
+                    .media_sources
+                    .iter()
+                    .any(|source| source.id == declaration
+                        && source.protocol == openplayer_plugin_sdk::SourceProtocol::Plugin),
+            "Unapproved source"
+        );
+        let plan: openplayer_plugin_sdk::SourcePlan = package
+            .guest
+            .as_ref()
+            .context("Missing guest")?
+            .dispatch_json(
+                &serde_json::to_vec(&(declaration, request))?,
+                "openplayer_source_v3",
+                16 * 1024,
+            )?;
+        plan.validate().map_err(anyhow::Error::msg)?;
+        Ok(plan)
+    }
+
     pub fn dispatch_view(&self, plugin: &str, request: ViewRequest) -> Result<ViewResponse> {
         ensure!(
             !matches!(request.event, ViewEvent::Tool { .. }),
             "tool event requires explicit approval"
         );
         self.dispatch_view_inner(plugin, request)
+    }
+
+    /// Match a local-only provider before choosing between enabled packages.
+    /// This only inspects declarations. The desktop must also check activation.
+    pub fn supports_local_capability(
+        &self,
+        caller: &str,
+        provider: &str,
+        capability: &str,
+    ) -> bool {
+        let (Some(source), Some(target)) = (self.plugin(caller), self.plugin(provider)) else {
+            return false;
+        };
+        if caller == provider
+            || !local_caller(source, capability)
+            || target.runtime != Some(Runtime::Wasm)
+            || target.api_version != API_VERSION_3
+        {
+            return false;
+        }
+        target.provides.iter().any(|offer| {
+            offer.capability == capability
+                && source.requires.iter().any(|r| r.matches(offer))
+                && target
+                    .tools
+                    .iter()
+                    .any(|t| t.id == offer.tool && t.permissions == [Permission::NativeView])
+        })
+    }
+
+    /// Run a pure Wasm tool from an authorized click. The caller supplies a
+    /// snapshot of both approvals and must recheck them before delivering data.
+    /// This route never shares host state, calls a service or applies commands.
+    pub fn dispatch_local_capability(
+        &self,
+        caller: &str,
+        caller_approval: &str,
+        provider: &str,
+        provider_approval: &str,
+        request: &CapabilityRequest,
+        chinese: bool,
+    ) -> Result<ToolResult> {
+        ensure!(
+            self.supports_local_capability(caller, provider, &request.capability),
+            "capability requires an independent, local view tool"
+        );
+        let call = self
+            .resolve_capability(
+                caller,
+                caller_approval,
+                provider,
+                provider_approval,
+                request,
+            )
+            .map_err(anyhow::Error::msg)?;
+        let tool = self
+            .plugin(provider)
+            .context("missing provider")?
+            .tools
+            .iter()
+            .find(|t| t.id == call.tool)
+            .context("missing provider tool")?;
+        let response = self.dispatch_tool_view(
+            provider,
+            provider_approval,
+            ViewRequest {
+                chinese,
+                action: tool.action.clone(),
+                event: ViewEvent::Tool { request: call },
+                ..Default::default()
+            },
+        )?;
+        local_result(response)
     }
 
     /// Only dispatch an event after the host checks activation, caller grants,
@@ -194,6 +335,14 @@ impl PluginRegistry {
         response
             .validate(&request, permissions)
             .map_err(anyhow::Error::msg)?;
+        if let Some(ViewCommand::CallCapability { request: call }) = &response.command {
+            ensure!(
+                local_caller(manifest, &call.capability)
+                    && semver::Version::parse(&view.minimum_host_version)?
+                        >= semver::Version::new(3, 2, 0),
+                "local calls require a declared capability and a 3.2 view"
+            );
+        }
         if let Some(tool) = tool {
             let result = response.result.as_ref().context("missing tool result")?;
             tool.validate_result(result).map_err(anyhow::Error::msg)?;
@@ -235,5 +384,98 @@ impl PluginRegistry {
             );
         }
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn local_tools_cannot_return_commands_pending_results_or_saves() {
+        let mut response = ViewResponse::default();
+        assert!(local_result(response.clone()).is_err());
+        response.result = Some(ToolResult::Accepted);
+        assert!(local_result(response.clone()).is_err());
+        response.result = Some(ToolResult::Succeeded { output: json!({}) });
+        assert!(local_result(response.clone()).is_ok());
+        response.save = Some("text".into());
+        assert!(local_result(response.clone()).is_err());
+        response.save = None;
+        response.command = Some(ViewCommand::Transcript);
+        assert!(local_result(response).is_err());
+    }
+
+    #[test]
+    fn local_providers_check_approvals_versions_and_grants_without_ai() -> Result<()> {
+        let mut registry = PluginRegistry::default();
+        let caller = "example.time-consumer";
+        let provider = "example.time-provider";
+        for bytes in [
+            include_bytes!("../../../tools/plugin-cli/examples/time-consumer/manifest.json")
+                .as_slice(),
+            include_bytes!("../../../tools/plugin-cli/examples/time-provider/manifest.json")
+                .as_slice(),
+        ] {
+            let manifest = PluginManifest::from_json(bytes).map_err(anyhow::Error::msg)?;
+            assert!(!manifest.ai.as_ref().unwrap().supported);
+            // These are rejection tests. Never put either example guest in a release.
+            registry
+                .add(manifest, Some(vec![]), None, false)
+                .map_err(anyhow::Error::msg)?;
+        }
+        let mut request = CapabilityRequest {
+            capability: "example.time.format".into(),
+            provider: None,
+            input: json!({"milliseconds":83000}),
+        };
+        let supports = |r: &PluginRegistry| {
+            r.supports_local_capability(caller, provider, "example.time.format")
+        };
+        assert!(supports(&registry));
+        let a = registry.approval_key(caller).unwrap();
+        let b = registry.approval_key(provider).unwrap();
+        let dispatch = |a, b, req: &CapabilityRequest| {
+            registry.dispatch_local_capability(caller, a, provider, b, req, false)
+        };
+        assert!(
+            dispatch("revoked", b, &request)
+                .unwrap_err()
+                .to_string()
+                .contains("approval")
+        );
+        assert!(
+            dispatch(a, "revoked", &request)
+                .unwrap_err()
+                .to_string()
+                .contains("approval")
+        );
+        request.input = json!({"other":0});
+        assert!(
+            dispatch(a, b, &request)
+                .unwrap_err()
+                .to_string()
+                .contains("schema")
+        );
+        let target = &mut registry.packages.get_mut(provider).unwrap().manifest;
+        target.provides[0].version = "2.0.0".into();
+        assert!(!supports(&registry));
+        let target = &mut registry.packages.get_mut(provider).unwrap().manifest;
+        target.provides[0].version = "1.0.0".into();
+        target.tools[0].permissions.push(Permission::PlaybackRead);
+        assert!(!supports(&registry));
+        registry.packages.get_mut(provider).unwrap().manifest.tools[0]
+            .permissions
+            .pop();
+        assert!(supports(&registry));
+        registry
+            .packages
+            .get_mut(caller)
+            .unwrap()
+            .manifest
+            .minimum_host_version = Some("3.1.0".into());
+        assert!(!supports(&registry));
+        Ok(())
     }
 }

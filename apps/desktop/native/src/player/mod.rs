@@ -128,6 +128,18 @@ fn run_player() -> Result<()> {
 
     #[cfg(windows)]
     let preference = remote_gpu::Preference::for_remote_session();
+    #[cfg(windows)]
+    let preparation =
+        (!options.media.is_empty()).then(|| video::PreparedVideo::start(options.adapter));
+    let startup_files = (!options.media.is_empty()).then(|| {
+        player_view::FileRequest::start(
+            options
+                .media
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        )
+    });
     let platform = gpui_platform::current_platform(false);
     let app = gpui::Application::with_platform(platform.clone()).with_assets(theme::Assets);
     #[cfg(target_os = "macos")]
@@ -174,16 +186,24 @@ fn run_player() -> Result<()> {
                     }
                 })
                 .detach();
-                let controller = Controller::new(options.media);
+                let controller = Controller::new(Vec::new());
                 cx.new(|cx| {
-                    PlayerView::new(
+                    let mut player = PlayerView::new(
                         options.adapter,
                         controller,
                         platform,
                         options.update_smoke,
                         window,
                         cx,
-                    )
+                    );
+                    #[cfg(windows)]
+                    {
+                        player.video_preparation = preparation;
+                    }
+                    if let Some(files) = startup_files {
+                        player.open_files(files, false, cx);
+                    }
+                    player
                 })
             },
         );

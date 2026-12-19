@@ -30,9 +30,34 @@ Windows setup stores libmpv as a separate Zstd level 22 payload. The standalone 
 
 The installer is created in `target/release/bundle/nsis/`. The package includes libmpv and uses a statically linked Visual C++ runtime. The finish page offers two independent options. **Launch OpenPlayer now** is selected by default. **Choose default apps in Windows Settings** opens the system settings page. During upgrade and removal, the installer closes the process that is using the files in the selected installation directory.
 
+The Windows packaging script passes [windows-release.toml](../apps/desktop/scripts/windows-release.toml) to Cargo for the player and MCP binaries. The Windows upgrade fixture uses the same settings. This keeps the release profile for macOS, Linux, plugins and the separate Zstd unpacker unchanged. Running with `-SkipBuild` reuses the existing binaries, including their original compiler settings.
+
+The [MCP bridge version](../crates/openplayer-control/Cargo.toml) is independent of the desktop version. Bump it for required bridge fixes, dependency security fixes affecting the bridge or incompatible transport changes. Desktop tools and schemas can change independently. Full and OTA installers reuse the exact payload or a same-version bridge matching its recorded SHA-256. Setup verifies a staged replacement before swapping it into place. A locked file triggers bounded retries and checks each process image against the exact installation path. The Windows upgrade fixture keeps two stdio clients open and verifies that the file and both connections survive a desktop patch.
+
+## Compare package sizes
+
+After building, adjust the tags to match your local packages. Omit the previous tag to show only current sizes. To compare two builds of the same version, repeat the tag and give the directory containing the earlier packages.
+
+~~~powershell
+node apps/desktop/scripts/package-sizes.mjs v3.2.0 target/release/bundle/nsis v3.1.1
+node apps/desktop/scripts/package-sizes.mjs v3.2.0 target/release/bundle/nsis v3.2.0 C:\Builds\previous
+~~~
+
+The [release validation jobs](../.github/workflows/package-validation.yml) report the actual candidate downloads for each platform. The comparison uses the highest earlier stable version in the same major series. Only the Windows job downloads the previous full installer to inspect the compressed player, MCP and libmpv blocks with 7-Zip. These blocks are already counted in setup. OTA is a separate download. A missing baseline or unavailable 7-Zip leaves the remaining measurements visible. Sizes are informational and do not block releases. Ordinary CI runs the [report tests](../apps/desktop/scripts/package-sizes.test.mjs) without building extra packages.
+
 ## Default player
 
-Open **Settings → Playback → Default Player** to check how many supported file types currently open with OpenPlayer. Choose **Open Windows Default Apps**, then select OpenPlayer for the file types you want. The File Explorer preview controls register thumbnails and media metadata for the selected formats.
+Open **Settings → File associations** to see all supported extensions. A play icon marks formats that already open with OpenPlayer. Hover over an extension to see its current handler. Choose **All**, **Common**, **Video**, **Audio**, **Other apps** or **Unset** to replace the selection while keeping the full list visible. Adjust individual checkboxes and click **Apply**.
+
+OpenPlayer registers the selected formats as supported types for the current user. It can supply a file class when both the effective handler and the registered class are missing. Existing classes and Windows user choices are preserved. If confirmation is needed, Settings opens once for the remaining formats. Returning to OpenPlayer refreshes the counts and keeps only unresolved items checked. **Change in Windows** opens Settings directly.
+
+**File Explorer context menu → Enable for all** adds a separate **Play with OpenPlayer** command to supported media types for the current user. Windows 11 may list the command under **Show more options**. The switch manages only OpenPlayer’s own verb under `SystemFileAssociations`. It leaves double-click defaults alone. Turning it off or uninstalling removes the command.
+
+On supported Windows 11 builds OpenPlayer opens its [Default Apps page](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings). When only one type remains, it uses UI Automation to locate that row in the foreground Settings window. The row identifiers can change across Windows builds. If navigation is unavailable, select the format manually on the Windows page. [Windows requires user confirmation](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/default-apps-platform) and OpenPlayer never selects an app or confirms the dialog for you.
+
+File Explorer preview registration is independent of default apps. During interactive setup, select **File Explorer thumbnails** to use the [optional provider](../tools/windows-thumbnail-provider/) for MP4, M4V, MOV, MKV and WebM. It is off by default. Updates keep the selection. Run full setup again and clear the checkbox to restore the previous handlers. The installer leaves third-party providers alone.
+
+Windows loads the small COM DLL on demand in the standard isolated thumbnail host. It reads a stream through Media Foundation without starting OpenPlayer. Results depend on installed Windows codecs. Explorer caches static images, so use a fresh filename to compare frame choices. OpenPlayer's media browser has its own cache and uses libmpv independently of this option. Hover for a short preview or move horizontally across the picture to scrub. Reduced motion disables both interactions.
 
 ## Search
 

@@ -54,6 +54,7 @@ pub(in crate::player) struct Control {
     pub message: Option<&'static str>,
     deferred_sync: bool,
     generation: Arc<AtomicBool>,
+    blocked: bool,
     media_busy: bool,
     streams: BTreeMap<String, String>,
     jobs: Vec<std::sync::Weak<AtomicBool>>,
@@ -77,6 +78,7 @@ impl Control {
             deferred_sync: false,
             message: None,
             generation: Default::default(),
+            blocked: false,
             media_busy: false,
             streams: Default::default(),
             jobs: vec![],
@@ -93,7 +95,23 @@ impl Control {
         true
     }
 
-    pub(super) fn invalidate(&mut self) {
+    /// Revoked even if a package is re-enabled before an in-flight call returns.
+    pub(super) fn approval_epoch(&self) -> Arc<AtomicBool> {
+        self.generation.clone()
+    }
+
+    pub(super) fn update_privacy(&mut self, blocked: bool, incognito_changed: bool) {
+        // Leaving incognito can keep a private queue blocked until the next open.
+        if self.blocked != blocked || incognito_changed {
+            self.blocked = blocked;
+            self.invalidate();
+        }
+    }
+
+    fn invalidate(&mut self) {
+        if let Some(server) = &self.server {
+            server.tools_changed();
+        }
         self.streams.clear();
         for job in self.jobs.drain(..).filter_map(|job| job.upgrade()) {
             job.store(true, Ordering::Release)

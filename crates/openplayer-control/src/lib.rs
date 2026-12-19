@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
@@ -24,6 +24,12 @@ const FILE: &str = "ai-session.json";
 pub const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(120);
+
+/// Only a cache invalidation hint. Every tool request still reads and authenticates
+/// against the current session, even when its timestamp hasn't changed.
+pub fn tools_revision(profile: &Path) -> Option<SystemTime> {
+    fs::metadata(profile.join(FILE)).ok()?.modified().ok()
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "method", deny_unknown_fields)]
@@ -89,6 +95,7 @@ impl Drop for Registration {
 
 pub struct Server {
     stop: Option<oneshot::Sender<()>>,
+    changes: mpsc::Sender<()>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Server {
@@ -100,6 +107,11 @@ impl Drop for Server {
     }
 }
 impl Server {
+    /// Coalesce changes without doing any filesystem work on the caller's thread.
+    pub fn tools_changed(&self) {
+        let _ = self.changes.try_send(());
+    }
+
     pub fn start(profile: &Path) -> io::Result<(Self, mpsc::Receiver<Call>)> {
         fs::create_dir_all(profile)?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
@@ -134,12 +146,14 @@ impl Server {
         }
         temp.write_all(&serde_json::to_vec(&registration.1)?)?;
         temp.persist(profile.join(FILE))?;
+        let (changes, changed) = mpsc::channel(1);
         let (stop, mut stopping) = oneshot::channel();
         let (tx, rx) = mpsc::channel(16);
         let worker=thread::Builder::new().name("openplayer-ipc".into()).spawn(move||{
             let registration_guard=registration;
             let secret=registration_guard.1.secret.clone();
             runtime.block_on(async move{
+                tokio::spawn(mark_changes(registration_guard.0.join(FILE), registration_guard.1.name.clone(), changed));
                 let slots=std::sync::Arc::new(tokio::sync::Semaphore::new(16));
                 #[cfg(windows)]
                 let mut listener=listener;
@@ -171,10 +185,23 @@ impl Server {
         Ok((
             Self {
                 stop: Some(stop),
+                changes,
                 worker: Some(worker),
             },
             rx,
         ))
+    }
+}
+
+// A persistent handle would block Windows from replacing the registration on restart.
+async fn mark_changes(path: PathBuf, session: String, mut changes: mpsc::Receiver<()>) {
+    while changes.recv().await.is_some() {
+        if let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&path)
+            && let Ok(address) = serde_json::from_reader::<_, Address>(io::BufReader::new(&file))
+            && address.name == session
+        {
+            let _ = file.set_modified(SystemTime::now());
+        }
     }
 }
 
@@ -260,6 +287,30 @@ pub async fn exchange(profile: &Path, request: Request) -> io::Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tool_changes_are_visible_without_requests_or_replacing_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        assert!(tools_revision(profile).is_none());
+        let (server, mut receiver) = Server::start(profile).unwrap();
+        let registration = fs::read(profile.join(FILE)).unwrap();
+        let initial = tools_revision(profile).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        server.tools_changed();
+        timeout(Duration::from_secs(3), async {
+            while tools_revision(profile) == Some(initial) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(registration, fs::read(profile.join(FILE)).unwrap());
+        assert!(receiver.try_recv().is_err());
+        drop(server);
+        assert!(tools_revision(profile).is_none());
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn scoped_round_trip_and_revocation() {
         let dir = tempfile::tempdir().unwrap();

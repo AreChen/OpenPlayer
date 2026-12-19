@@ -1,0 +1,50 @@
+{
+  "apiVersion": 3,
+  "id": "example.http-source",
+  "version": "1.0.0",
+  "minimumHostVersion": "3.2.0",
+  "name": {
+    "en": "Independent video source",
+    "zhCn": "独立视频源"
+  },
+  "author": "OpenPlayer contributors",
+  "runtime": "wasm",
+  "ai": {
+    "supported": false
+  },
+  "permissions": [
+    "nativeView",
+    "storage",
+    "mediaList",
+    "playbackRead",
+    "network",
+    "browserSelection",
+    "openStream"
+  ],
+  "mediaSources": [
+    {
+      "id": "shows",
+      "name": {
+        "en": "Video server",
+        "zhCn": "视频服务器"
+      },
+      "protocol": "plugin"
+    }
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": {
+        "en": "Browse server",
+        "zhCn": "浏览视频服务器"
+      },
+      "command": {
+        "type": "openView",
+        "view": {
+          "minimumHostVersion": "3.2.0",
+          "placement": "workspace"
+        }
+      }
+    }
+  ]
+}

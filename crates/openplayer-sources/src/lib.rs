@@ -8,6 +8,8 @@ mod discovery;
 mod http;
 mod jellyfin;
 mod openlist;
+mod planned;
+pub use planned::planned_provider;
 mod registration;
 mod webdav;
 
@@ -25,6 +27,7 @@ pub fn login(connection: &Connection) -> Result<Box<dyn Provider>> {
             Ok(Box::new(openlist::OpenList::login(http, connection)?))
         }
         Protocol::WebDav => Ok(Box::new(webdav::WebDav::login(http, connection)?)),
+        Protocol::Plugin => Err(Error::Unsupported),
     }
 }
 

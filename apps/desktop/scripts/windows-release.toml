@@ -1,0 +1,7 @@
+# Loaded only for Windows packaging and its upgrade fixture.
+# Keep unwinding enabled for the host's panic boundaries.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

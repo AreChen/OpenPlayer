@@ -456,7 +456,11 @@ impl PlayerView {
         let Some((mpv, _)) = self.controller.plugin_media() else {
             return Ok(());
         };
-        let sid = mpv.get_property::<i64>("sid").unwrap_or(0);
+        let sid = self
+            .plugins
+            .studio
+            .styled_track
+            .refresh(&mpv, self.controller.media_generation());
         let live = self.plugins.studio.live.is_some();
         if !live && (sid <= 0 || self.plugins.studio.styled_track.authored_ass(&mpv, sid)) {
             return self.restore_effect_subtitles(window);
@@ -470,7 +474,13 @@ impl PlayerView {
                 .attach_subtitles(window)?;
             cx.spawn(async move |view, cx| {
                 while updates.recv().await.is_some() {
-                    if view.update(cx, |_, cx| cx.notify()).is_err() {
+                    if view
+                        .update(cx, |v, cx| {
+                            v.plugins.studio.styled_track.invalidate_output();
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -489,12 +499,18 @@ impl PlayerView {
                 mpv.set_property("sub-visibility", false)?;
                 l.hidden = Some(Arc::downgrade(&mpv));
             }
-        } else if attaching || mpv.get_property::<bool>("sub-visibility")? {
-            // Ordinary cue changes arrive through on_video_update. Avoid layout and
-            // polling sub-text on extra GPUI paints between source frames.
-            self.sync_text_track();
+        } else {
+            // A new track or a visibility change may arrive between source frames.
+            // Keep native text off the effect surface even on these extra paints.
+            let studio = &mut self.plugins.studio;
+            studio.styled_track.sync(
+                &mpv,
+                self.renderer.as_ref().and_then(|r| r.subtitle_target()),
+                self.controller.subtitle_style(),
+                if self.chrome_visible { 134. } else { 34. },
+            );
             ensure!(
-                !mpv.get_property::<bool>("sub-visibility")?,
+                studio.styled_track.isolated() || !mpv.get_property::<bool>("sub-visibility")?,
                 "The selected subtitle track cannot be separated from the video"
             );
         }
@@ -525,6 +541,8 @@ impl PlayerView {
             && !self.ui.audio_only
             && let Some((mpv, _)) = self.controller.plugin_media()
         {
+            s.styled_track
+                .refresh(&mpv, self.controller.media_generation());
             s.styled_track.sync(
                 &mpv,
                 output.as_ref(),
@@ -532,6 +550,11 @@ impl PlayerView {
                 if self.chrome_visible { 134. } else { 34. },
             );
         } else {
+            #[cfg(windows)]
+            if self.renderer.as_ref().is_some_and(|r| !r.plain_video()) && self.ui.loaded {
+                s.styled_track.release();
+                return;
+            }
             s.styled_track.clear();
         }
     }
@@ -1204,10 +1227,12 @@ impl PlayerView {
             .filter(|v| v.is_finite())
             .unwrap_or(self.ui.position);
         let pos = (position * 1000.) as u64;
-        let current = selected(&mpv);
         let speech = self.plugins.studio.config.speech;
-        if (speech && live.track.0 != current.0)
-            || (!speech && (live.track.1 != current.1 || live.delay != self.ui.subtitle_delay))
+        let current = mpv
+            .get_property::<i64>(if speech { "aid" } else { "sid" })
+            .unwrap_or(0);
+        if (speech && live.track.0 != current)
+            || (!speech && (live.track.1 != current || live.delay != self.ui.subtitle_delay))
         {
             self.plugins.studio.stop(true);
             return self.start_studio(cx);
@@ -1454,7 +1479,7 @@ impl PlayerView {
                     Some(relay) => speech::Input::Relay(relay.clone()),
                     None => speech::Input::File(l.source.clone()),
                 };
-                l.decoder.insert(speech::Decoder::new(source, current.0)?)
+                l.decoder.insert(speech::Decoder::new(source, current)?)
             };
             let end = (start + span).min(l.media.duration_ms);
             let Some(data) = decoder.poll(start, end)? else {

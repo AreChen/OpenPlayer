@@ -38,15 +38,16 @@ pub(super) struct Scan<'a> {
     pub cancelled: &'a AtomicBool,
     pub progress: &'a AtomicU8,
     pub history: &'a [PlaybackHistoryEntry],
-    pub playing: bool,
 }
 
 impl Scan<'_> {
     pub fn checkpoint(&self, n: usize) -> Result<()> {
         tasks::pause_point(self.store, self.cancelled);
         ensure!(!self.cancelled.load(Ordering::Acquire), "Cancelled");
-        if n > 0 && n.is_multiple_of(64) && self.playing {
-            std::thread::sleep(Duration::from_millis(8));
+        let delay = openplayer_tasks::BACKGROUND.load().scan_delay(n);
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+            ensure!(!self.cancelled.load(Ordering::Acquire), "Cancelled");
         }
         Ok(())
     }
@@ -73,15 +74,22 @@ impl Scan<'_> {
                 Some((path, h))
             })
             .collect();
-        let mut queue = vec![root.to_owned()];
-        let mut files = Vec::new();
-        let mut sidecar_dirs = HashMap::<PathBuf, String>::new();
-        while let Some(dir) = queue.pop() {
+        // Process a directory as soon as its sidecar digest is known. Only the
+        // pending directories, IDs and changed records outlive this batch.
+        // Commit once after a complete scan so cancellation cannot mark files missing.
+        let mut queue = vec![(root.to_owned(), String::new())];
+        let added = now();
+        let mut seen = HashSet::new();
+        let mut updates = Vec::new();
+        let mut total = 0usize;
+        let mut completed = 0usize;
+        while let Some((dir, parent)) = queue.pop() {
+            let children_start = queue.len();
             self.checkpoint(0)?;
             let mut batch = Vec::new();
             let mut sidecars = Vec::new();
-            for entry in fs::read_dir(&dir)? {
-                self.checkpoint(0)?;
+            for (ordinal, entry) in fs::read_dir(&dir)?.enumerate() {
+                self.checkpoint(ordinal)?;
                 let entry = entry?;
                 let path = entry.path();
                 let kind = entry.file_type()?;
@@ -100,7 +108,7 @@ impl Scan<'_> {
                     && path.canonicalize()? == path
                     && path.starts_with(root)
                 {
-                    queue.push(path);
+                    queue.push((path, String::new()));
                 } else if kind.is_file() && path.to_str().is_some() {
                     if previews::is_video_file(&path) {
                         batch.push((path, stamp(&entry.metadata()?)));
@@ -120,92 +128,86 @@ impl Scan<'_> {
             } else {
                 key('d', &[&sidecars.join("|")])
             };
-            let parent = dir
-                .parent()
-                .and_then(|path| sidecar_dirs.get(path))
-                .cloned()
-                .unwrap_or_default();
+            for (_, parent_digest) in &mut queue[children_start..] {
+                parent_digest.clone_from(&digest);
+            }
             let has_sidecars = !digest.is_empty() || !parent.is_empty();
-            files.extend(batch.into_iter().map(|(p, stamp)| {
-                (
-                    p,
-                    format!("art2-{parent}-{digest}-{stamp}-{}", source.category),
-                    has_sidecars,
-                )
-            }));
-            sidecar_dirs.insert(dir, digest);
-        }
-        self.progress.store(10, Ordering::Relaxed);
-        let total = files.len();
-        let added = now();
-        let mut seen = HashSet::with_capacity(total);
-        let mut updates = Vec::new();
-        for (index, (path, signature, has_sidecars)) in files.into_iter().enumerate() {
-            self.checkpoint(index)?;
-            self.progress
-                .store((10 + 80 * index / total) as u8, Ordering::Relaxed);
-            let locator = path
-                .strip_prefix(root)?
-                .to_str()
-                .context("Invalid media path")?;
-            let id = key('m', &[&source.id, locator]);
-            seen.insert(id.clone());
-            let prev = history.get(&path);
-            let existing = {
-                let data = self.store.read()?;
-                if data.config.excluded.contains(&id) {
-                    continue;
+            let directories = completed + 1 + queue.len();
+            let batch_size = batch.len();
+            for (index, (path, stamp)) in batch.into_iter().enumerate() {
+                self.checkpoint(total)?;
+                total += 1;
+                if index.is_multiple_of(64) {
+                    let estimate = (90 * completed + 90 * index / batch_size) / directories;
+                    self.progress.fetch_max(estimate as u8, Ordering::Relaxed);
                 }
-                let row = data.records.get(&id);
-                if row.is_some_and(|r| {
-                    r.signature == signature
-                        && !r.missing
-                        && prev.is_none_or(|h| {
-                            r.position == (h.position * 1000.) as u64
-                                && r.duration == (h.duration * 1000.) as u64
-                        })
-                }) {
-                    continue;
-                }
-                row.cloned()
-            };
-            ensure!(path.canonicalize()? == path, "Media path changed");
-            let mut entry = existing.unwrap_or_else(|| Record {
-                id,
-                source: source.id.clone(),
-                locator: locator.into(),
-                added,
-                name: clean(
-                    path.file_name().and_then(|n| n.to_str()).unwrap_or("Video"),
-                    512,
-                ),
-                ..Default::default()
-            });
-            if entry.signature != signature {
-                let mut meta = if has_sidecars {
-                    read_sidecars_in(&path, root)
-                } else {
-                    openplayer_metadata::Metadata::default()
-                };
-                if entry.meta.tmdb_id.is_some() {
-                    meta.fill_missing(&entry.meta);
-                }
-                meta.fill_missing(&parse_filename(path.to_str().unwrap()));
-                if matches!(source.category.as_str(), "course" | "课程") {
-                    meta.kind = Kind::Course;
-                    if meta.series.is_empty() {
-                        meta.series = source.label.clone();
+                let signature = format!("art2-{parent}-{digest}-{stamp}-{}", source.category);
+                let locator = path
+                    .strip_prefix(root)?
+                    .to_str()
+                    .context("Invalid media path")?;
+                let id = key('m', &[&source.id, locator]);
+                seen.insert(id.clone());
+                let prev = history.get(&path);
+                let existing = {
+                    let data = self.store.read()?;
+                    if data.config.excluded.contains(&id) {
+                        continue;
                     }
+                    let row = data.records.get(&id);
+                    if row.is_some_and(|r| {
+                        r.signature == signature
+                            && !r.missing
+                            && prev.is_none_or(|h| {
+                                r.position == (h.position * 1000.) as u64
+                                    && r.duration == (h.duration * 1000.) as u64
+                            })
+                    }) {
+                        continue;
+                    }
+                    row.cloned()
+                };
+                ensure!(path.canonicalize()? == path, "Media path changed");
+                let mut entry = existing.unwrap_or_else(|| Record {
+                    id,
+                    source: source.id.clone(),
+                    locator: locator.into(),
+                    added,
+                    name: clean(
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("Video"),
+                        512,
+                    ),
+                    ..Default::default()
+                });
+                if entry.signature != signature {
+                    let mut meta = if has_sidecars {
+                        read_sidecars_in(&path, root)
+                    } else {
+                        openplayer_metadata::Metadata::default()
+                    };
+                    if entry.meta.tmdb_id.is_some() {
+                        meta.fill_missing(&entry.meta);
+                    }
+                    meta.fill_missing(&parse_filename(path.to_str().unwrap()));
+                    if matches!(source.category.as_str(), "course" | "课程") {
+                        meta.kind = Kind::Course;
+                        if meta.series.is_empty() {
+                            meta.series = source.label.clone();
+                        }
+                    }
+                    entry.meta = meta;
+                    entry.signature = signature;
                 }
-                entry.meta = meta;
-                entry.signature = signature;
+                if let Some(h) = prev {
+                    entry.position = (h.position * 1000.) as u64;
+                    entry.duration = (h.duration * 1000.) as u64;
+                }
+                entry.missing = false;
+                updates.push(entry);
             }
-            if let Some(h) = prev {
-                entry.position = (h.position * 1000.) as u64;
-                entry.duration = (h.duration * 1000.) as u64;
-            }
-            entry.missing = false;
-            updates.push(entry);
+            completed += 1;
+            self.progress
+                .fetch_max((90 * completed / directories) as u8, Ordering::Relaxed);
         }
         self.commit(source, seen, updates, None)?;
         Ok(total)

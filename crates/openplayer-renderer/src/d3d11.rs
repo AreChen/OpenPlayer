@@ -118,6 +118,8 @@ impl RenderContext {
             ] {
                 init.set_option(key, value)?;
             }
+            // An OSD-only layer never imports decoded GPU frames.
+            let _ = init.set_option("gpu-hwdec-interop", "no");
             Ok(())
         })?);
         let (render, updates) = Self::new(mpv.clone(), device)?;

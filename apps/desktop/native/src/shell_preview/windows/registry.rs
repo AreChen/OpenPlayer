@@ -1,8 +1,8 @@
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_NONE, REG_SZ, RegCloseKey, RegCreateKeyW,
-    RegSetValueExW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, REG_NONE, REG_SZ, RRF_RT_ANY, RegCloseKey,
+    RegCreateKeyW, RegGetValueW, RegSetValueExW,
 };
 
 use super::wide_null;
@@ -48,27 +48,29 @@ pub(super) fn write_reg_none(subkey: &str, value_name: &str) -> Result<(), Strin
     Ok(())
 }
 
-pub(super) fn write_reg_dword(subkey: &str, value_name: &str, value: u32) -> Result<(), String> {
-    let key = create_current_user_key(subkey)?;
-    let name_w = wide_null(value_name);
-    let value_bytes = value.to_le_bytes();
+/// The merged view includes installed system codecs and per-user thumbnail providers.
+/// Only add a fallback when the default value is genuinely missing.
+pub(super) fn add_handler_if_missing(class_key: &str, handler: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    let key = wide_null(class_key);
     let status = unsafe {
-        RegSetValueExW(
-            key,
-            name_w.as_ptr(),
-            0,
-            REG_DWORD,
-            value_bytes.as_ptr(),
-            value_bytes.len() as u32,
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            key.as_ptr(),
+            null(),
+            RRF_RT_ANY,
+            null_mut(),
+            null_mut(),
+            null_mut(),
         )
     };
-    close_key(key);
-
-    if status != 0 {
-        return Err(reg_write_error(subkey, value_name, status));
+    match status {
+        0 => Ok(()),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => {
+            write_reg_string(&format!(r"Software\Classes\{class_key}"), "", handler)
+        }
+        _ => Err(format!("failed to query {class_key}: code {status}")),
     }
-
-    Ok(())
 }
 
 pub(super) fn notify_shell_association_changed() {

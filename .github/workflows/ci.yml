@@ -50,6 +50,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           node apps/desktop/scripts/verify-release.mjs
+          node --test apps/desktop/scripts/package-sizes.test.mjs
           git diff-tree --check HEAD^ HEAD
       - name: Build the Rust SDK guest example
         if: runner.os == 'Linux'
@@ -69,16 +70,19 @@ jobs:
           cargo clippy --locked --manifest-path "$inspector/Cargo.toml" --all-targets -- -D warnings
           "$cli" package "$inspector" "$RUNNER_TEMP/inspector"
           "$cli" check "$RUNNER_TEMP/inspector/example.inspector.opplugin.json"
+          "$cli" pair tools/plugin-cli/examples/time-consumer tools/plugin-cli/examples/time-provider
+          "$cli" test tools/plugin-cli/examples/http-source
+          cargo test --locked -p openplayer-desktop --lib independent_wasm_source_end_to_end -- --ignored
       - name: Check native runtime dependencies
         shell: bash
         run: |
           cargo tree --locked -p openplayer-desktop -e normal,build --prefix none > "$RUNNER_TEMP/runtime-deps.txt"
           if grep -E '^(tauri|tao|wry|webview2|webkit2gtk)(-| )' "$RUNNER_TEMP/runtime-deps.txt"; then exit 1; fi
-          cargo tree --locked -p openplayer-core -p openplayer-media -e normal,build --prefix none > "$RUNNER_TEMP/core-deps.txt"
+          cargo tree --locked -p openplayer-core -p openplayer-media -p openplayer-catalog -p openplayer-tasks -e normal,build --prefix none > "$RUNNER_TEMP/core-deps.txt"
           if grep -E '^(gpui|libmpv2|redb|openplayer-desktop|openplayer-backend-mpv)(-| )' "$RUNNER_TEMP/core-deps.txt"; then exit 1; fi
           cargo tree --locked -p openplayer-renderer -p openplayer-video-effects -e normal,build --prefix none > "$RUNNER_TEMP/render-deps.txt"
           if grep -E '^(gpui|redb|openplayer-desktop)(-| )' "$RUNNER_TEMP/render-deps.txt"; then exit 1; fi
-          cargo tree --locked -p openplayer-plugin-runtime -p openplayer-plugin -p openplayer-updater -p openplayer-storage -e normal,build --prefix none > "$RUNNER_TEMP/plugin-deps.txt"
+          cargo tree --locked -p openplayer-plugin-runtime -p openplayer-plugin -p openplayer-updater -p openplayer-storage -p openplayer-sources -p openplayer-metadata -e normal,build --prefix none > "$RUNNER_TEMP/plugin-deps.txt"
           if grep -E '^(gpui|libmpv2|openplayer-desktop|openplayer-renderer|openplayer-backend-mpv)(-| )' "$RUNNER_TEMP/plugin-deps.txt"; then exit 1; fi
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace

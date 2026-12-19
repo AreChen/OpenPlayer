@@ -145,7 +145,10 @@ fn load(catalog: &bridge::Active, id: &str) -> Result<Image> {
                 if let Ok(bytes) = show_art(store.provider(&source)?.as_ref(), &record, wide) {
                     return Ok(bytes);
                 }
-            } else if matches!(source.protocol.as_str(), "jellyfin" | "openlist-media") {
+            } else if matches!(
+                source.protocol.as_str(),
+                "jellyfin" | "openlist-media" | "plugin"
+            ) {
                 if wide
                     && record.meta.series.is_empty()
                     && source.protocol == "jellyfin"
@@ -251,7 +254,7 @@ impl Session {
                         })
                     })
                 })
-                .buffer_unordered(4);
+                .buffer_unordered(openplayer_tasks::BACKGROUND.load().artwork_workers());
             while let Some(Some((id, result))) = pending.next().await {
                 if Arc::strong_count(&batch) < 2 {
                     break;

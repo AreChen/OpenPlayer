@@ -2,44 +2,42 @@
 !define OP_LEGACY_IMAGE_HANDLER_GUID "{BB2E617C-0920-11D1-9A0B-00C04FC2D6C1}"
 !define OP_PROPERTY_THUMBNAIL_HANDLER_CLSID "{9DBD2C50-62AD-11D0-B806-00C04FD706EC}"
 
-!macro OP_REGISTER_VIDEO_THUMBNAIL EXT MIME
-  WriteRegStr HKCU "Software\Classes\.${EXT}" "PerceivedType" "video"
-  WriteRegStr HKCU "Software\Classes\.${EXT}" "Content Type" "${MIME}"
-  WriteRegStr HKCU "Software\Classes\.${EXT}\ShellEx\${OP_THUMBNAIL_HANDLER_GUID}" "" "${OP_PROPERTY_THUMBNAIL_HANDLER_CLSID}"
-  WriteRegStr HKCU "Software\Classes\.${EXT}\ShellEx\${OP_LEGACY_IMAGE_HANDLER_GUID}" "" "${OP_PROPERTY_THUMBNAIL_HANDLER_CLSID}"
+# Keep system and third-party providers. This must match registration.rs.
+!macro OP_FALLBACK_THUMBNAIL EXT GUID
+  ClearErrors
+  ReadRegStr $0 HKCR ".${EXT}\ShellEx\${GUID}" ""
+  IfErrors 0 +2
+    WriteRegStr HKCU "Software\Classes\.${EXT}\ShellEx\${GUID}" "" "${OP_PROPERTY_THUMBNAIL_HANDLER_CLSID}"
 !macroend
 
-!macro OP_REGISTER_AUDIO_METADATA EXT MIME
-  WriteRegStr HKCU "Software\Classes\.${EXT}" "PerceivedType" "audio"
+!macro OP_REGISTER_MEDIA_TYPE EXT MIME KIND
+  WriteRegStr HKCU "Software\Classes\.${EXT}" "PerceivedType" "${KIND}"
   WriteRegStr HKCU "Software\Classes\.${EXT}" "Content Type" "${MIME}"
-  WriteRegStr HKCU "Software\Classes\.${EXT}\ShellEx\${OP_THUMBNAIL_HANDLER_GUID}" "" "${OP_PROPERTY_THUMBNAIL_HANDLER_CLSID}"
-  WriteRegStr HKCU "Software\Classes\.${EXT}\ShellEx\${OP_LEGACY_IMAGE_HANDLER_GUID}" "" "${OP_PROPERTY_THUMBNAIL_HANDLER_CLSID}"
+  !insertmacro OP_FALLBACK_THUMBNAIL "${EXT}" "${OP_THUMBNAIL_HANDLER_GUID}"
+  !insertmacro OP_FALLBACK_THUMBNAIL "${EXT}" "${OP_LEGACY_IMAGE_HANDLER_GUID}"
 !macroend
 
 !macro OP_REGISTER_MEDIA_SHELL_METADATA
-  WriteRegDWORD HKCU "Software\Classes\SystemFileAssociations\video" "Treatment" 3
-  WriteRegDWORD HKCU "Software\Classes\SystemFileAssociations\video" "ThumbnailCutoff" 1
+  !insertmacro OP_REGISTER_MEDIA_TYPE "3gp" "video/3gpp" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "avi" "video/avi" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "flv" "video/x-flv" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "m2ts" "video/vnd.dlna.mpeg-tts" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "m4v" "video/mp4" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "mkv" "video/x-matroska" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "mov" "video/quicktime" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "mp4" "video/mp4" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "mpeg" "video/mpeg" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "mpg" "video/mpeg" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "ogv" "video/ogg" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "webm" "video/webm" "video"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "wmv" "video/x-ms-wmv" "video"
 
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "3gp" "video/3gpp"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "avi" "video/avi"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "flv" "video/x-flv"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "m2ts" "video/vnd.dlna.mpeg-tts"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "m4v" "video/mp4"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "mkv" "video/x-matroska"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "mov" "video/quicktime"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "mp4" "video/mp4"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "mpeg" "video/mpeg"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "mpg" "video/mpeg"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "ogv" "video/ogg"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "webm" "video/webm"
-  !insertmacro OP_REGISTER_VIDEO_THUMBNAIL "wmv" "video/x-ms-wmv"
-
-  !insertmacro OP_REGISTER_AUDIO_METADATA "aac" "audio/aac"
-  !insertmacro OP_REGISTER_AUDIO_METADATA "flac" "audio/flac"
-  !insertmacro OP_REGISTER_AUDIO_METADATA "m4a" "audio/mp4"
-  !insertmacro OP_REGISTER_AUDIO_METADATA "mp3" "audio/mpeg"
-  !insertmacro OP_REGISTER_AUDIO_METADATA "oga" "audio/ogg"
-  !insertmacro OP_REGISTER_AUDIO_METADATA "ogg" "audio/ogg"
-  !insertmacro OP_REGISTER_AUDIO_METADATA "opus" "audio/ogg"
-  !insertmacro OP_REGISTER_AUDIO_METADATA "wav" "audio/wav"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "aac" "audio/aac" "audio"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "flac" "audio/flac" "audio"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "m4a" "audio/mp4" "audio"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "mp3" "audio/mpeg" "audio"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "oga" "audio/ogg" "audio"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "ogg" "audio/ogg" "audio"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "opus" "audio/ogg" "audio"
+  !insertmacro OP_REGISTER_MEDIA_TYPE "wav" "audio/wav" "audio"
 !macroend

@@ -1,6 +1,7 @@
 //! The database lives beside plugin data. Only the host ever sees file names,
 //! source identifiers, credentials or stream locators in their original form.
 use super::*;
+use openplayer_catalog::{Entry, Newest, Pages};
 use openplayer_metadata::{Kind, Metadata};
 use redb::ReadableTableMetadata;
 use std::{
@@ -120,6 +121,18 @@ pub(super) enum SeriesKey<'a> {
     Title(&'a str, &'a str),
 }
 
+impl Entry for Record {
+    fn source(&self) -> &str {
+        &self.source
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn added(&self) -> u64 {
+        self.added
+    }
+}
+
 impl Record {
     pub fn title(&self) -> &str {
         if let Some(title) = self.manual_title.as_deref() {
@@ -169,10 +182,11 @@ impl Record {
         }
     }
     pub fn rebuild(&mut self) {
+        let title = self.title();
         self.search = crate::player::search::SearchIndex::new(
             &[
                 self.name.as_str(),
-                self.title(),
+                if title == self.name { "" } else { title },
                 &self.meta.series,
                 &self.meta.original_title,
                 &self.meta.collection,
@@ -215,22 +229,12 @@ pub(super) struct Index {
     pub shows: HashMap<String, Shows>,
     pub config: Config,
     pub records: HashMap<String, Record>,
-    pub newest: Vec<String>,
+    pub newest: Newest,
+    pub pages: Pages<CatalogQuery>,
     pub revision: u64,
 }
 
 impl Index {
-    fn sort(&mut self) {
-        self.newest = self.records.keys().cloned().collect();
-        self.newest.sort_unstable_by(|a, b| {
-            let a = &self.records[a];
-            let b = &self.records[b];
-            b.added
-                .cmp(&a.added)
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-    }
     fn load(path: &Path) -> Result<Self> {
         if !path.try_exists()? {
             return Ok(Self::default());
@@ -255,19 +259,67 @@ impl Index {
             }
         }
         let records = txn.open_table(RECORDS)?;
-        index.records.reserve(records.len()?.try_into()?);
-        for pair in records.iter()? {
-            let (id, data) = pair?;
-            let mut record: Record = serde_json::from_slice(data.value())?;
+        let len = records.len()?.try_into()?;
+        index.records.reserve(len);
+        let decode = |id: &str, data: &[u8]| -> Result<Record> {
+            let mut record: Record = serde_json::from_slice(data)?;
             record.validate()?;
             ensure!(
-                id.value() == record.id && index.config.sources.contains_key(&record.source),
+                id == record.id && index.config.sources.contains_key(&record.source),
                 "Invalid index"
             );
             record.rebuild();
-            index.records.insert(record.id.clone(), record);
+            Ok(record)
+        };
+        if len < 8192
+            || openplayer_tasks::BACKGROUND.load() != openplayer_tasks::Load::Idle
+            || !std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+        {
+            for pair in records.iter()? {
+                let (id, data) = pair?;
+                let record = decode(id.value(), data.value())?;
+                index.records.insert(record.id.clone(), record);
+            }
+        } else {
+            // IDs are m followed by hexadecimal hash digits. Split one read
+            // snapshot into disjoint ranges, including any invalid keys so a
+            // corrupt record still fails validation. Bound temporary storage
+            // to batches rather than cloning a complete second catalog.
+            let ranges = [records.range(.."m8")?, records.range("m8"..)?];
+            std::thread::scope(|scope| -> Result<()> {
+                let (tx, rx) = std::sync::mpsc::sync_channel(2);
+                let workers = ranges.map(|range| {
+                    let tx = tx.clone();
+                    scope.spawn(move || -> Result<()> {
+                        let mut batch = Vec::with_capacity(128);
+                        for pair in range {
+                            let (id, data) = pair?;
+                            batch.push(decode(id.value(), data.value())?);
+                            if batch.len() == 128 {
+                                tx.send(batch)
+                                    .map_err(|_| anyhow::anyhow!("Catalog closed"))?;
+                                batch = Vec::with_capacity(128);
+                            }
+                        }
+                        tx.send(batch)
+                            .map_err(|_| anyhow::anyhow!("Catalog closed"))
+                    })
+                });
+                drop(tx);
+                for batch in rx {
+                    for record in batch {
+                        index.records.insert(record.id.clone(), record);
+                    }
+                }
+                for worker in workers {
+                    worker
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("Catalog worker failed"))??;
+                }
+                Ok(())
+            })?;
         }
-        index.sort();
+        index.newest = Newest::build(&index.records);
         Ok(index)
     }
 }
@@ -365,13 +417,6 @@ impl Store {
         if !settings && patch.edits.is_empty() && patch.shows.is_none() {
             return Ok(());
         }
-        let reorder = patch
-            .edits
-            .iter()
-            .any(|(id, item)| match (old.records.get(id), item) {
-                (Some(a), Some(b)) => a.added != b.added || a.name != b.name,
-                _ => true,
-            });
         let removed: Vec<_> = old
             .shows
             .keys()
@@ -422,16 +467,14 @@ impl Store {
             current.shows.remove(&id);
         }
         current.config = patch.config;
-        for (id, item) in patch.edits {
-            if let Some(item) = item {
-                current.records.insert(id, item);
-            } else {
-                current.records.remove(&id);
-            }
-        }
-        if reorder {
-            current.sort();
-        }
+        let Index {
+            newest,
+            records,
+            pages,
+            ..
+        } = &mut *current;
+        pages.clear();
+        newest.apply(records, patch.edits);
         current.revision += 1;
         Ok(())
     }

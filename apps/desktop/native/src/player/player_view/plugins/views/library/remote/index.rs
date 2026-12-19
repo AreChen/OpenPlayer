@@ -201,7 +201,7 @@ impl Scan<'_> {
 
 pub(super) fn playable(source: &Source, item: &Item) -> bool {
     match source.protocol.as_str() {
-        "jellyfin" | "openlist-media" => matches!(
+        "jellyfin" | "openlist-media" | "plugin" => matches!(
             item.kind.as_str(),
             "Movie" | "Episode" | "Video" | "MusicVideo" | "Trailer"
         ),

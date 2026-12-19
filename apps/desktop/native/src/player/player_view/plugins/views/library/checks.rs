@@ -1,6 +1,8 @@
 use super::{store::*, *};
 use std::time::Instant;
 
+mod scaling;
+
 fn context<'a>(store: &'a Store, job: &'a Work) -> engine::Request<'a> {
     engine::Request {
         scan: Scan {
@@ -8,7 +10,6 @@ fn context<'a>(store: &'a Store, job: &'a Work) -> engine::Request<'a> {
             cancelled: &job.cancelled,
             progress: &job.progress,
             history: &[],
-            playing: false,
         },
         private: false,
         zh: true,
@@ -31,7 +32,7 @@ fn incremental_scan_preserves_manual_fields_and_keeps_offline_records() -> Resul
     let ctx = context(&store, &job);
     let source = scan::local_source(&media, "Local", "series", true)?;
     ctx.scan.local(source.clone())?;
-    let id = store.read()?.newest[0].clone();
+    let id = store.read()?.newest.id_at(0).to_owned();
     store.update(&id, |r| {
         r.manual_title = Some("Edited".into());
         r.favorite = true;
@@ -141,6 +142,75 @@ fn ten_thousand_entries_are_isolated_paged_and_persisted() -> Result<()> {
 }
 
 #[test]
+fn browse_reuses_positions_but_never_stale_display_or_edited_results() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::get(dir.path(), "test.pages");
+    let source = key('s', &["local"]);
+    let episode = key('m', &[&source, "episode"]);
+    store.change(|_, patch| {
+        patch.config.sources.insert(
+            source.clone(),
+            Source {
+                id: source.clone(),
+                protocol: "local".into(),
+                ..Default::default()
+            },
+        );
+        for (n, name) in ["episode", "movie"].into_iter().enumerate() {
+            let mut record = Record {
+                id: key('m', &[&source, name]),
+                locator: name.into(),
+                name: name.into(),
+                source: source.clone(),
+                ..Default::default()
+            };
+            record.meta.year = Some(2020 - n as u32);
+            if n == 0 {
+                record.meta.series = "Series".into();
+                record.meta.episode = Some(1);
+            }
+            patch.put(record);
+        }
+        Ok(())
+    })?;
+    let mut q = CatalogQuery {
+        section: Section::Browse,
+        order: "flat".into(),
+        limit: 1,
+        ..Default::default()
+    };
+    let first = store.read()?.page(&q, false)?;
+    assert_eq!(first.total, 2);
+    assert!(first.items[0].hidden);
+    q.reveal = true;
+    let revealed = store.read()?.page(&q, true)?;
+    assert_eq!(revealed.items[0].title, "episode");
+    assert!(!revealed.items[0].hidden);
+    q.order = "year".into();
+    assert_eq!(store.read()?.page(&q, false)?.items[0].title, "movie");
+    q.offset = 1;
+    assert!(store.read()?.page(&q, false)?.items[0].folder);
+    q.offset = 0;
+    q.text = "corrected".into();
+    assert_eq!(store.read()?.page(&q, false)?.total, 0);
+    store.update(&episode, |row| {
+        row.manual_title = Some("Corrected".into());
+        Ok(())
+    })?;
+    let corrected = store.read()?.page(&q, false)?;
+    assert_eq!(corrected.total, 1);
+    assert_eq!(corrected.items[0].title, "Corrected");
+    store.change(|_, patch| {
+        patch.remove(&episode);
+        Ok(())
+    })?;
+    let removed = store.read()?.page(&q, false)?;
+    assert_eq!(removed.total, 0);
+    assert!(removed.sources[0].subtitle.contains("Indexed 1"));
+    Ok(())
+}
+
+#[test]
 fn task_registration_cancels_and_releases_the_slot() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("plugins");
@@ -221,9 +291,9 @@ fn all_sources_use_a_matched_cover_even_if_first_episode_is_hidden() -> Result<(
             if n == 2 {
                 row.meta.series_poster = "poster.jpg".into();
             }
-            index.newest.push(id.clone());
             index.records.insert(id, row);
         }
+        index.newest = openplayer_catalog::Newest::build(&index.records);
         let query = CatalogQuery {
             section: Section::Browse,
             source: source.clone(),
@@ -267,9 +337,9 @@ fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result
         row.meta.genres.push("动画".into());
         row.position = 500;
         row.rebuild();
-        index.newest.push(id.clone());
         index.records.insert(id, row);
     }
+    index.newest = openplayer_catalog::Newest::build(&index.records);
     let mut query = CatalogQuery {
         section: Section::Browse,
         ..Default::default()

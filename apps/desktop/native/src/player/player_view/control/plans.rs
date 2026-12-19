@@ -6,6 +6,47 @@ use openplayer_automation::Engine;
 use openplayer_control::Reply;
 use std::time::Duration;
 
+#[cfg(windows)]
+fn schedule_time(ms: i64) -> Option<String> {
+    use time::{OffsetDateTime, UtcOffset};
+    let utc = OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()?;
+    // Use the scheduled instant's UTC offset, which may differ from today's
+    // across a daylight saving transition. Fall back to explicitly labelled UTC.
+    let date = UtcOffset::local_offset_at(utc)
+        .ok()
+        .and_then(|offset| utc.checked_to_offset(offset))
+        .unwrap_or(utc);
+    Some(format_schedule_time(date))
+}
+
+#[cfg(windows)]
+fn format_schedule_time(date: time::OffsetDateTime) -> String {
+    let offset = date.offset().whole_minutes();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {}{:02}:{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day(),
+        date.hour(),
+        date.minute(),
+        date.second(),
+        if offset < 0 { '-' } else { '+' },
+        offset.unsigned_abs() / 60,
+        offset.unsigned_abs() % 60,
+    )
+}
+
+#[cfg(unix)]
+fn schedule_time(ms: i64) -> Option<String> {
+    Some(
+        jiff::Timestamp::from_millisecond(ms)
+            .ok()?
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M:%S %:z")
+            .to_string(),
+    )
+}
+
 pub(in crate::player::player_view) struct Plans {
     engine: Option<Engine>,
     summary: Value,
@@ -372,14 +413,8 @@ impl PlayerView {
             match kind {
                 "once" => schedule["atMs"]
                     .as_i64()
-                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                    .map(|ts| {
-                        format!(
-                            "{label} {}",
-                            ts.to_zoned_datetime(jiff::tz::TimeZone::system())
-                                .strftime("%Y-%m-%d %H:%M:%S %:z")
-                        )
-                    })
+                    .and_then(schedule_time)
+                    .map(|date| format!("{label} {date}"))
                     .unwrap_or_else(|| schedule.to_string()),
                 "sleep" | "interval" => {
                     let s = schedule["seconds"].as_u64().unwrap_or_default();
@@ -547,4 +582,20 @@ impl PlayerView {
                 }),
         )
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn schedule_display_preserves_local_day_and_fractional_zone() {
+    use time::{OffsetDateTime, UtcOffset};
+    let utc = OffsetDateTime::UNIX_EPOCH;
+    for (minutes, expected) in [
+        (0, "1970-01-01 00:00:00 +00:00"),
+        (345, "1970-01-01 05:45:00 +05:45"),
+        (-30, "1969-12-31 23:30:00 -00:30"),
+    ] {
+        let offset = UtcOffset::from_whole_seconds(minutes * 60).unwrap();
+        assert_eq!(format_schedule_time(utc.to_offset(offset)), expected);
+    }
+    assert!(schedule_time(i64::MAX).is_none());
 }

@@ -408,6 +408,7 @@ pub(in crate::player::player_view::plugins) struct Playing {
     reporter: Reporter,
     skipped: bool,
     applied: bool,
+    subtitles_applied: bool,
     advance: Advance,
     selected: Option<Arc<[Track]>>,
 }
@@ -488,6 +489,7 @@ impl PlayerView {
             reporter,
             skipped: false,
             applied: false,
+            subtitles_applied: false,
             advance: Advance::Waiting,
             selected: None,
         });
@@ -534,12 +536,22 @@ impl PlayerView {
         let mut changed =
             !current.applied || paused != current.report.paused || ended != current.report.done;
         let first = !current.applied;
-        if first && let Some((mpv, _)) = self.controller.plugin_media() {
-            if let Some(markers) = &mut current.media.markers {
+        // An external subtitle may join the track list after the first frame.
+        // Restore it only once, and never over a user's explicit selection.
+        let manual = self.controller.subtitle_selected();
+        let restore_subtitle =
+            !current.subtitles_applied && !self.controller.subtitles_pending() && !manual;
+        if (first || restore_subtitle)
+            && let Some((mpv, _)) = self.controller.plugin_media()
+        {
+            if first && let Some(markers) = &mut current.media.markers {
                 markers.load_chapters(&mpv);
             }
             for (kind, saved) in KINDS.into_iter().zip(&current.media.tracks) {
-                if saved.is_empty() {
+                if saved.is_empty()
+                    || (kind == "sub" && !restore_subtitle)
+                    || (kind == "audio" && !first)
+                {
                     continue;
                 }
                 let property = if kind == "audio" { "aid" } else { "sid" };
@@ -551,6 +563,7 @@ impl PlayerView {
             }
             current.applied = true;
         }
+        current.subtitles_applied |= restore_subtitle || manual;
         if !current.skipped
             && !blocked
             && self.ui.advancing
@@ -579,7 +592,12 @@ impl PlayerView {
             for (i, kind) in KINDS.into_iter().enumerate() {
                 // Don't immediately overwrite a restored preference with the
                 // selections from the pre-change snapshot.
-                if first && !current.media.tracks[i].is_empty() {
+                let restoring = if kind == "sub" {
+                    !current.subtitles_applied || restore_subtitle
+                } else {
+                    first
+                };
+                if restoring && !current.media.tracks[i].is_empty() {
                     current.report.tracks[i] = current.media.tracks[i].clone();
                 } else if let Some(selection) = preference(&self.ui.tracks, kind)
                     && selection != current.report.tracks[i]

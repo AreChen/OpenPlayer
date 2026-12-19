@@ -95,7 +95,10 @@ runs:
         if ($deps -match '^(tauri|tao|wry|webview2)[ -]') { throw 'Unexpected web runtime dependency' }
         cargo test --locked --release --manifest-path tools/windows-mpv-pack/Cargo.toml --target-dir target/windows-mpv-pack
         if ($LASTEXITCODE -ne 0) { throw 'libmpv packaging tests failed' }
+        cargo test --locked --release --manifest-path tools/windows-thumbnail-provider/Cargo.toml --target-dir target/windows-thumbnail-provider
+        if ($LASTEXITCODE -ne 0) { throw 'Explorer thumbnail tests failed' }
         ./apps/desktop/scripts/build-windows.ps1
+        ./apps/desktop/scripts/test-windows-thumbnails.ps1
 
         $dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source
         if (-not $dumpbin) {
@@ -105,7 +108,8 @@ runs:
         }
         if (-not $dumpbin) { throw 'Could not locate dumpbin in the Windows build tools' }
 
-        $images = @('target/release/openplayer-desktop.exe', 'target/windows-mpv-pack/release/unpack.exe', 'vendor/native/mpv/windows-x64/libmpv-2.dll')
+        $images = @('target/release/openplayer-desktop.exe', 'target/windows-mpv-pack/release/unpack.exe',
+          'target/windows-thumbnail-provider/release/openplayer_thumbnail.dll', 'vendor/native/mpv/windows-x64/libmpv-2.dll')
         foreach ($image in $images) {
           $headers = & $dumpbin /nologo /headers $image
           if ($LASTEXITCODE -ne 0 -or -not ($headers -match '^\s*8664 machine \(x64\)')) {

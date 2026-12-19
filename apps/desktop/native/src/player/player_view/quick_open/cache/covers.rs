@@ -14,11 +14,12 @@ use image::{
 
 use super::{
     COVER_SHARDS, Slot,
-    previews::{BYTES, HEIGHT, WIDTH},
+    previews::{BYTES, CoverInfo, HEIGHT, WIDTH},
 };
 
 const BUDGET: u64 = 64 * 1024 * 1024;
-const HEADER: &[u8] = b"OPJ1";
+const LEGACY_HEADER: &[u8] = b"OPJ1";
+const HEADER: &[u8] = b"OPJ2";
 const QUALITY: u8 = 85;
 const DIMENSIONS: (u32, u32) = (WIDTH as u32, HEIGHT as u32);
 
@@ -28,30 +29,48 @@ impl Slot {
         fs::metadata(&self.file).unwrap().len()
     }
 
-    pub(in super::super) fn read_cover(&self) -> Option<Vec<u8>> {
+    pub(in super::super) fn read_cover(&self, with_duration: bool) -> Option<(Vec<u8>, CoverInfo)> {
         let previous = self.previous.as_deref()?;
         let (data, legacy_slot) = match self.read() {
             Some(data) => (data, false),
+            None if with_duration => return None,
             None => (self.read_from(previous)?, true),
         };
+        if let Some(data) = data.strip_prefix(HEADER) {
+            let (info, jpeg) = data.split_first_chunk::<13>()?;
+            let info = CoverInfo::decode(info)?;
+            return Some((decode(jpeg)?, info));
+        }
+        // Upgrade pre-duration covers only as their cards become visible.
+        // A zero duration in the new format means unknown, never a cache miss.
+        if with_duration {
+            return None;
+        }
         // The slot checksum already binds the v2 decoder, path and source metadata.
         // Both previous layouts stored exactly one opaque BGRA frame.
         if data.len() == BYTES && data.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
-            if self.write_cover(&data).is_ok() && legacy_slot {
+            if self.store_cover(&data, None).is_ok() && legacy_slot {
                 let _ = fs::remove_file(previous);
             }
-            return Some(data);
+            return Some((data, CoverInfo::default()));
         }
-        decode(data.strip_prefix(HEADER)?)
+        Some((
+            decode(data.strip_prefix(LEGACY_HEADER)?)?,
+            CoverInfo::default(),
+        ))
     }
 
-    pub(in super::super) fn write_cover(&self, pixels: &[u8]) -> io::Result<()> {
+    pub(in super::super) fn write_cover(&self, pixels: &[u8], info: CoverInfo) -> io::Result<()> {
+        self.store_cover(pixels, Some(info))
+    }
+
+    fn store_cover(&self, pixels: &[u8], info: Option<CoverInfo>) -> io::Result<()> {
         let root = self
             .previous
             .as_deref()
             .and_then(Path::parent)
             .ok_or(io::ErrorKind::InvalidInput)?;
-        let data = encode(pixels)?;
+        let data = encode(pixels, info)?;
         // Encoding can run in parallel. Serialize only publication and accounting.
         static USAGE: Mutex<Option<Usage>> = Mutex::new(None);
         let mut usage = USAGE.lock().unwrap_or_else(|e| e.into_inner());
@@ -77,7 +96,7 @@ impl Slot {
     }
 }
 
-fn encode(pixels: &[u8]) -> io::Result<Vec<u8>> {
+fn encode(pixels: &[u8], info: Option<CoverInfo>) -> io::Result<Vec<u8>> {
     if pixels.len() != BYTES {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -85,7 +104,10 @@ fn encode(pixels: &[u8]) -> io::Result<Vec<u8>> {
     for pixel in pixels.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
-    let mut data = HEADER.to_vec();
+    let mut data = match info {
+        Some(info) => [HEADER, &info.encode()].concat(),
+        None => LEGACY_HEADER.to_vec(),
+    };
     JpegEncoder::new_with_quality(&mut data, QUALITY)
         .write_image(&rgb, DIMENSIONS.0, DIMENSIONS.1, ExtendedColorType::Rgb8)
         .map_err(io::Error::other)?;
@@ -183,18 +205,25 @@ mod tests {
             } else {
                 slot.write(&pixels).unwrap();
             }
-            assert_eq!(slot.read_cover().unwrap(), pixels);
+            assert_eq!(slot.read_cover(false).unwrap().0, pixels);
             assert!(!previous.exists());
             let data = slot.read().unwrap();
             assert!(data.starts_with(b"OPJ1\xff\xd8"));
             assert!(data.len() < BYTES);
-            let loaded = slot.read_cover().unwrap();
+            let (loaded, _) = slot.read_cover(false).unwrap();
             assert_eq!(loaded.len(), BYTES);
             assert!(loaded.as_chunks::<4>().0.iter().all(|p| p[3] == 255
                 && p[0].abs_diff(18) < 4
                 && p[1].abs_diff(93) < 4
                 && p[2].abs_diff(230) < 4));
             assert_eq!(slot.read().unwrap(), data, "hits must not re-encode JPEG");
+            assert!(slot.read_cover(true).is_none());
+            for duration in [Some(90_024), None] {
+                let mut info = CoverInfo::default();
+                info.duration_ms = duration;
+                slot.write_cover(&loaded, info).unwrap();
+                assert_eq!(slot.read_cover(true).unwrap().1, info);
+            }
         }
     }
 
@@ -205,20 +234,22 @@ mod tests {
         fs::write(&path, []).unwrap();
         let slot = Slot::cover(temp.path(), &path).unwrap();
         slot.write(b"OPJ1broken").unwrap();
-        assert!(slot.read_cover().is_none());
-        let mut tiny = HEADER.to_vec();
+        assert!(slot.read_cover(false).is_none());
+        slot.write(b"OPJ2short").unwrap();
+        assert!(slot.read_cover(true).is_none());
+        let mut tiny = [HEADER, &[0; 13]].concat();
         JpegEncoder::new(&mut tiny)
             .write_image(&[0; 3], 1, 1, ExtendedColorType::Rgb8)
             .unwrap();
         slot.write(&tiny).unwrap();
-        assert!(slot.read_cover().is_none());
-        slot.write_cover(&[1, 2, 3, 255].repeat(WIDTH * HEIGHT))
+        assert!(slot.read_cover(false).is_none());
+        slot.write_cover(&[1, 2, 3, 255].repeat(WIDTH * HEIGHT), CoverInfo::default())
             .unwrap();
         fs::write(&path, [1]).unwrap();
         assert!(
             Slot::cover(temp.path(), &path)
                 .unwrap()
-                .read_cover()
+                .read_cover(false)
                 .is_none()
         );
     }

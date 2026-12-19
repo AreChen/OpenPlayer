@@ -38,8 +38,14 @@ impl PlaybackStore {
         &mut self,
         update: PlaybackHistoryUpdate,
     ) -> Result<Vec<PlaybackHistoryEntry>, String> {
-        let entry = normalize_update(update)?;
-        let entry_key = store_key_for_path(&entry.path);
+        self.remember_entries([normalize_update(update)?])?;
+        self.list()
+    }
+
+    pub(super) fn remember_entries(
+        &mut self,
+        entries: impl IntoIterator<Item = PlaybackHistoryEntry>,
+    ) -> Result<(), String> {
         let transaction = self
             .database
             .begin_write()
@@ -52,38 +58,38 @@ impl PlaybackStore {
                 .open_table(HISTORY_BY_UPDATED)
                 .map_err(|error| format!("failed to open playback history index: {error}"))?;
 
-            for old_key in existing_history_keys(&by_path, &entry_key, &entry.path)? {
-                if let Some(previous) = by_path.get(old_key.as_str()).map_err(|error| {
-                    format!("failed to read old playback history entry: {error}")
-                })? {
-                    let previous = decode_entry(previous.value())?;
-                    let old_index_key = updated_index_key(previous.updated_at, &old_key);
-                    by_updated.remove(old_index_key.as_str()).map_err(|error| {
-                        format!("failed to replace playback history index: {error}")
+            for entry in entries {
+                let entry_key = store_key_for_path(&entry.path);
+                for old_key in existing_history_keys(&by_path, &entry_key, &entry.path)? {
+                    if let Some(previous) = by_path.get(old_key.as_str()).map_err(|error| {
+                        format!("failed to read old playback history entry: {error}")
+                    })? {
+                        let previous = decode_entry(previous.value())?;
+                        let old_index_key = updated_index_key(previous.updated_at, &old_key);
+                        by_updated.remove(old_index_key.as_str()).map_err(|error| {
+                            format!("failed to replace playback history index: {error}")
+                        })?;
+                    }
+                    by_path.remove(old_key.as_str()).map_err(|error| {
+                        format!("failed to replace playback history entry: {error}")
                     })?;
                 }
-                by_path.remove(old_key.as_str()).map_err(|error| {
-                    format!("failed to replace playback history entry: {error}")
-                })?;
+
+                let encoded = serde_json::to_string(&entry)
+                    .map_err(|error| format!("failed to encode playback history entry: {error}"))?;
+                let index_key = updated_index_key(entry.updated_at, &entry_key);
+                by_path
+                    .insert(entry_key.as_str(), encoded.as_str())
+                    .map_err(|error| format!("failed to store playback history entry: {error}"))?;
+                by_updated
+                    .insert(index_key.as_str(), entry_key.as_str())
+                    .map_err(|error| format!("failed to store playback history index: {error}"))?;
             }
-
-            let encoded = serde_json::to_string(&entry)
-                .map_err(|error| format!("failed to encode playback history entry: {error}"))?;
-            let index_key = updated_index_key(entry.updated_at, &entry_key);
-            by_path
-                .insert(entry_key.as_str(), encoded.as_str())
-                .map_err(|error| format!("failed to store playback history entry: {error}"))?;
-            by_updated
-                .insert(index_key.as_str(), entry_key.as_str())
-                .map_err(|error| format!("failed to store playback history index: {error}"))?;
-
             prune_history(&mut by_path, &mut by_updated)?;
         }
         transaction
             .commit()
-            .map_err(|error| format!("failed to commit playback history: {error}"))?;
-
-        self.list()
+            .map_err(|error| format!("failed to commit playback history: {error}"))
     }
 
     pub fn resume_position(&self, path: &str) -> Result<f64, String> {

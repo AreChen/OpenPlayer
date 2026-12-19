@@ -186,6 +186,11 @@ pub enum Component {
     deny_unknown_fields
 )]
 pub enum ViewCommand {
+    /// API 3, host 3.2+. A click can invoke a declared, local Wasm capability.
+    /// Success delivers the validated JSON output in `ViewEvent::Completed.text`.
+    CallCapability {
+        request: crate::CapabilityRequest,
+    },
     Catalog {
         request: Box<crate::CatalogRequest>,
     },
@@ -467,6 +472,23 @@ impl ViewResponse {
             }
         }
         match &self.command {
+            Some(ViewCommand::CallCapability { request: call }) => {
+                require(Permission::NativeView)?;
+                if !matches!(request.event, ViewEvent::Click { .. })
+                    || !crate::manifest::identifier(&call.capability)
+                    || call
+                        .provider
+                        .as_deref()
+                        .is_some_and(|id| !crate::manifest::identifier(id))
+                    || !call.input.is_object()
+                    || serde_json::to_vec(&call.input)
+                        .map_err(|e| e.to_string())?
+                        .len()
+                        > crate::tool_schema::MAX_DATA_BYTES
+                {
+                    return Err("invalid local capability request".into());
+                }
+            }
             Some(ViewCommand::Catalog { request: catalog }) => {
                 catalog.validate(&request.event, permissions)?
             }
@@ -571,4 +593,64 @@ pub fn dispatch_view(bytes: &[u8], handle: fn(ViewRequest) -> ViewResponse) -> V
     serde_json::from_slice(bytes)
         .and_then(|req| serde_json::to_vec(&handle(req)))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bounded_local_calls_require_an_explicit_click() {
+        let call = |input| ViewResponse {
+            command: Some(ViewCommand::CallCapability {
+                request: crate::CapabilityRequest {
+                    capability: "example.time.format".into(),
+                    provider: None,
+                    input,
+                },
+            }),
+            ..Default::default()
+        };
+        let click = ViewRequest {
+            event: ViewEvent::Click {
+                id: "format".into(),
+            },
+            ..Default::default()
+        };
+        let permissions = &[Permission::NativeView];
+        let response = call(json!({"milliseconds":83000}));
+        assert!(response.validate(&click, permissions).is_ok());
+        assert!(response.validate(&click, &[]).is_err());
+        assert!(
+            response
+                .validate(&ViewRequest::default(), permissions)
+                .is_err()
+        );
+        assert!(call(json!([])).validate(&click, permissions).is_err());
+        assert!(
+            call(json!({"key":"x".repeat(crate::tool_schema::MAX_DATA_BYTES)}))
+                .validate(&click, permissions)
+                .is_err()
+        );
+        let completed = ViewRequest {
+            event: ViewEvent::Completed { text: "{}".into() },
+            ..Default::default()
+        };
+        assert!(response.validate(&completed, permissions).is_err());
+        let tool = ViewRequest {
+            event: ViewEvent::Tool {
+                request: crate::ToolRequest {
+                    tool: "format".into(),
+                    input: json!({}),
+                },
+            },
+            ..Default::default()
+        };
+        let pending = ViewResponse {
+            result: Some(crate::ToolResult::Accepted),
+            ..response
+        };
+        assert!(pending.validate(&tool, permissions).is_err());
+    }
 }

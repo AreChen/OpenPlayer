@@ -4,7 +4,10 @@ use std::{
 };
 
 use super::{
-    collect::collect_media_files_from_paths, collect::collect_media_files_in_directory,
+    collect_media_files_cancellable, collect_media_files_from_paths,
+    extensions::{SUPPORTED_MEDIA_EXTENSIONS, is_supported_media_path},
+    natural_name_key,
+    sort::sort_media_paths,
     startup::StartupMediaState,
 };
 
@@ -37,7 +40,8 @@ fn collects_supported_media_files_sorted_by_natural_filename() {
     }
     std::fs::create_dir(directory.join("nested.mp4")).expect("directory fixture should be created");
 
-    let files = collect_media_files_in_directory(&directory).expect("media files should be read");
+    let files = collect_media_files_from_paths(&[directory.to_string_lossy().into_owned()])
+        .expect("media files should be read");
     let names: Vec<String> = files.iter().map(|path| media_file_name(path)).collect();
 
     let _ = std::fs::remove_dir_all(&directory);
@@ -108,4 +112,141 @@ fn media_file_name(path: &str) -> String {
         .and_then(|name| name.to_str())
         .expect("path should have a UTF-8 file name")
         .to_string()
+}
+
+#[test]
+fn extension_table_is_sorted_and_matches_mixed_case() {
+    assert!(SUPPORTED_MEDIA_EXTENSIONS.windows(2).all(|e| e[0] < e[1]));
+    for suffix in SUPPORTED_MEDIA_EXTENSIONS {
+        assert!(is_supported_media_path(Path::new(&format!(
+            "file.{}",
+            suffix.to_uppercase()
+        ))));
+    }
+    for name in [
+        "file",
+        "file.",
+        "file.★",
+        "file.jpg",
+        "file.avi.exe",
+        ".mkv",
+    ] {
+        assert!(!is_supported_media_path(Path::new(name)));
+    }
+}
+
+#[test]
+fn playlist_order_handles_numeric_runs_and_stable_folded_path_ties() {
+    let mut paths = [
+        "c/2.mp4",
+        "c/02.mp4",
+        "a/clip20.mkv",
+        "b/CLIP2.mkv",
+        "a/clip002.mkv",
+        "a/clip2.mkv",
+        "A/CLIP2.MKV",
+        "c/0000.mp4",
+        "c/0.mp4",
+        "c/00.mp4",
+        "c/1000000000000000000000000000000.mp4",
+        "c/999999999999999999999999999999.mp4",
+    ]
+    .map(str::to_owned);
+    sort_media_paths(&mut paths);
+    assert_eq!(
+        paths,
+        [
+            "c/0.mp4",
+            "c/00.mp4",
+            "c/0000.mp4",
+            "c/2.mp4",
+            "c/02.mp4",
+            "c/999999999999999999999999999999.mp4",
+            "c/1000000000000000000000000000000.mp4",
+            "a/clip2.mkv",
+            "A/CLIP2.MKV",
+            "b/CLIP2.mkv",
+            "a/clip002.mkv",
+            "a/clip20.mkv",
+        ]
+    );
+    assert!(natural_name_key("Épisode 2") == natural_name_key("épisode 2"));
+    assert!(natural_name_key("第2集") < natural_name_key("第10集"));
+}
+
+#[test]
+fn cancelled_directory_scan_does_not_open_a_partial_playlist() {
+    use std::cell::Cell;
+
+    let directory = create_temp_directory("cancel-paths");
+    for i in 0..4 {
+        std::fs::write(directory.join(format!("{i}.mp4")), []).unwrap();
+    }
+    let checks = Cell::new(0);
+    let paths =
+        collect_media_files_cancellable(&[directory.to_string_lossy().into_owned()], || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 4
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(checks.get(), 4);
+    assert!(paths.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn follows_file_links_but_skips_dangling_and_directory_links() {
+    use std::os::unix::fs::symlink;
+
+    let directory = create_temp_directory("media-links");
+    std::fs::write(directory.join("real.mp4"), []).unwrap();
+    symlink("real.mp4", directory.join("alias.mkv")).unwrap();
+    symlink("missing", directory.join("dangling.mkv")).unwrap();
+    symlink(".", directory.join("dir.avi")).unwrap();
+    let paths =
+        collect_media_files_from_paths(&[directory.to_string_lossy().into_owned()]).unwrap();
+    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(
+        paths.iter().map(|s| media_file_name(s)).collect::<Vec<_>>(),
+        ["alias.mkv", "real.mp4"]
+    );
+}
+
+#[test]
+#[ignore = "measure 10,000 synthetic directory entries and one explicit duplicate"]
+fn measure_playlist_collection() {
+    use std::time::Instant;
+
+    let directory = create_temp_directory("playlist-timing");
+    for n in 0..10_000 {
+        let suffix = if n % 2 == 0 { "mkv" } else { "jpeg" };
+        let name = format!("Episode-{}-{}-媒体.{suffix}", (n * 631) % 10_000, n % 19);
+        std::fs::File::create(directory.join(name)).unwrap();
+    }
+    let input = [
+        directory.to_string_lossy().into_owned(),
+        directory
+            .join("Episode-1262-2-媒体.mkv")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    for run in 0..8 {
+        let start = Instant::now();
+        let playlist = collect_media_files_from_paths(&input).unwrap();
+        let scan = start.elapsed();
+        assert_eq!(playlist.len(), 5_000);
+        let start = Instant::now();
+        for _ in 0..500 {
+            assert_eq!(
+                collect_media_files_from_paths(&input[1..]).unwrap().len(),
+                1
+            );
+        }
+        eprintln!(
+            "playlist run={run} collect={scan:?} file={:?}",
+            start.elapsed() / 500
+        );
+    }
+    let _ = std::fs::remove_dir_all(&directory);
 }

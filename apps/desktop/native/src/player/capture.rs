@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::{BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::{LazyLock, atomic::AtomicBool},
     thread,
@@ -7,6 +8,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use image::{
+    DynamicImage, ImageDecoder, Limits,
+    codecs::{jpeg::JpegEncoder, png::PngDecoder, webp::WebPEncoder},
+};
 use libmpv2::Mpv;
 use openplayer_plugin_sdk::{ImageFormat, RecordingCodec, RecordingEncoding, RecordingFormat};
 use serde::Deserialize;
@@ -56,18 +61,15 @@ pub(super) fn save_screenshot(
     ensure_source(mpv, source)?;
     let file = reserve_file(directory, "OpenPlayer-", format.extension())?;
     if let Err(error) = write_screenshot(mpv, &file, format) {
-        let output_format = match format {
-            ImageFormat::Png => return Err(error),
-            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
-            ImageFormat::Webp => image::ImageFormat::WebP,
-        };
+        if format == ImageFormat::Png {
+            return Err(error);
+        }
         // Distribution builds can omit the FFmpeg encoder for the requested format.
         let fallback = (|| -> Result<()> {
             ensure_source(mpv, source)?;
             let png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
             write_screenshot(mpv, &png, ImageFormat::Png)?;
-            image::open(&png)?.save_with_format(&file, output_format)?;
-            Ok(())
+            transcode_screenshot(&png, &file, format)
         })();
         fallback.with_context(|| format!("Could not use the image encoder after {error:#}"))?;
     }
@@ -77,6 +79,26 @@ pub(super) fn save_screenshot(
         "Could not capture the current frame"
     );
     Ok(file.keep()?)
+}
+
+fn transcode_screenshot(png: &Path, output: &Path, format: ImageFormat) -> Result<()> {
+    // Keep ImageReader's default allocation checks while decoding only mpv's PNG.
+    let mut limits = Limits::default();
+    let input = BufReader::new(fs::File::open(png)?);
+    let mut decoder = PngDecoder::with_limits(input, limits.clone())?;
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let image = DynamicImage::from_decoder(decoder)?;
+
+    // GPUI enables many image formats. Only link the two fallback encoders here.
+    let mut writer = BufWriter::new(fs::File::create(output)?);
+    match format {
+        ImageFormat::Jpeg => image.write_with_encoder(JpegEncoder::new(&mut writer))?,
+        ImageFormat::Webp => image.write_with_encoder(WebPEncoder::new_lossless(&mut writer))?,
+        ImageFormat::Png => unreachable!("PNG is the fallback source"),
+    }
+    writer.flush()?;
+    Ok(())
 }
 
 fn write_screenshot(mpv: &Mpv, file: &Path, format: ImageFormat) -> Result<()> {
@@ -485,6 +507,49 @@ mod tests {
             ensure!(Instant::now() < deadline, "Timed out awaiting test media");
             mpv.wait_event(0.02);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn screenshot_fallback_converts_rgba_and_preserves_webp_alpha() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let png = directory.path().join("source.png");
+        let pixels = image::RgbaImage::from_fn(16, 8, |x, y| {
+            image::Rgba([120, 80, 40, (x * 8 + y * 16 + 1) as u8])
+        });
+        pixels.save(&png)?;
+        for format in [ImageFormat::Jpeg, ImageFormat::Webp] {
+            let output = directory
+                .path()
+                .join(format!("frame.{}", format.extension()));
+            transcode_screenshot(&png, &output, format)?;
+            let decoded = image::open(output)?;
+            if format == ImageFormat::Webp {
+                assert_eq!(decoded.to_rgba8(), pixels);
+            } else {
+                assert_eq!(decoded.color(), image::ColorType::Rgb8);
+                assert_eq!((decoded.width(), decoded.height()), pixels.dimensions());
+                let sample = decoded.to_rgb8()[(0, 0)];
+                assert!(
+                    sample
+                        .0
+                        .iter()
+                        .zip([120, 80, 40])
+                        .all(|(a, b)| a.abs_diff(b) <= 2)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn screenshot_fallback_rejects_invalid_png_before_opening_output() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let png = directory.path().join("bad.png");
+        let output = directory.path().join("frame.jpg");
+        fs::write(&png, b"invalid")?;
+        assert!(transcode_screenshot(&png, &output, ImageFormat::Jpeg).is_err());
+        assert!(!output.exists());
         Ok(())
     }
 

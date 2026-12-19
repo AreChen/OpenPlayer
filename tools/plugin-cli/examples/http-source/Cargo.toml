@@ -1,0 +1,16 @@
+[package]
+name = "openplayer-http-source"
+version = "1.0.0"
+publish = false
+edition = "2024"
+[workspace]
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+openplayer-plugin-sdk = { path = "../../../../crates/openplayer-plugin-sdk" }
+serde_json = "1"
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"

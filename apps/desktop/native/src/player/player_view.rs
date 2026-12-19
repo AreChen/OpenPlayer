@@ -3,6 +3,8 @@ mod cadence_probe;
 mod control;
 mod decode;
 mod input;
+mod opening;
+pub(super) use opening::FileRequest;
 mod media_properties;
 mod mini_player;
 mod plugins;
@@ -64,7 +66,11 @@ use super::{
     window_layout::{FitRequest, observe_manual_resize},
 };
 #[cfg(windows)]
-use super::{hwnd, settings::ExplorerPreview, video::VideoEffect};
+use super::{
+    hwnd,
+    settings::{ASSOCIATIONS, ExplorerPreview},
+    video::VideoEffect,
+};
 
 const CHROME_IDLE: Duration = Duration::from_secs(3);
 const FEEDBACK_TIME: Duration = Duration::from_millis(1100);
@@ -87,6 +93,11 @@ pub(super) struct PlayerView {
     #[cfg(windows)]
     retry_paint: Option<Task<()>>,
     render_updates: Option<Task<()>>,
+    #[cfg(windows)]
+    pub(super) video_preparation: Option<super::video::Preparation>,
+    #[cfg(windows)]
+    preparing_video: Option<Task<()>>,
+    pending_files: Option<opening::PendingFiles>,
     video_adapter: Option<u32>,
     controller: Controller,
     pub(super) control: control::Control,
@@ -203,7 +214,7 @@ impl PlayerView {
                     view.focus.focus(window, cx);
                 }
                 #[cfg(windows)]
-                if view.ui.settings.as_deref() == Some("playback") {
+                if view.ui.settings.as_deref() == Some(ASSOCIATIONS) {
                     view.refresh_default_app_status(cx);
                 }
             } else {
@@ -248,6 +259,11 @@ impl PlayerView {
             #[cfg(windows)]
             retry_paint: None,
             render_updates: None,
+            #[cfg(windows)]
+            video_preparation: None,
+            #[cfg(windows)]
+            preparing_video: None,
+            pending_files: None,
             video_adapter,
             plans: control::plans::Plans::new(&controller.control_profile(), cx),
             control: control::Control::load(controller.control_profile()),
@@ -341,16 +357,75 @@ impl PlayerView {
             return;
         }
 
-        let prepared = (|| -> anyhow::Result<_> {
-            let mpv = Arc::new(openplayer_backend_mpv::create_player()?);
-            let (mut renderer, updates) = VideoRenderer::new(mpv.clone(), self.video_adapter)?;
+        #[cfg(windows)]
+        {
+            if self.preparing_video.is_some() {
+                return;
+            }
+            let mut work = self
+                .video_preparation
+                .take()
+                .unwrap_or_else(|| super::video::PreparedVideo::start(self.video_adapter));
+            use tokio::sync::oneshot::error::TryRecvError;
+            let result = match work.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Closed) => None,
+                Err(TryRecvError::Empty) => {
+                    self.preparing_video = Some(cx.spawn_in(window, async move |view, cx| {
+                        let ready = work.await.ok();
+                        let _ = view.update_in(cx, |view, window, cx| {
+                            view.preparing_video = None;
+                            // No media was sent to the worker. Always attach to the
+                            // current pending request, never resurrect a stopped item.
+                            if view.controller.awaiting_playback_core() {
+                                view.install_core(
+                                    super::video::PreparedVideo::finish(ready, view.video_adapter),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
+                    }));
+                    return;
+                }
+            };
+            self.install_core(
+                super::video::PreparedVideo::finish(result, self.video_adapter),
+                window,
+                cx,
+            );
+        }
+        #[cfg(unix)]
+        {
+            let core = (|| -> anyhow::Result<_> {
+                let mpv = Arc::new(openplayer_backend_mpv::create_player()?);
+                let (renderer, updates) = VideoRenderer::new(mpv.clone(), self.video_adapter)?;
+                Ok((mpv, renderer, updates))
+            })();
+            self.install_core(core, window, cx);
+        }
+    }
+
+    fn install_core(
+        &mut self,
+        core: anyhow::Result<(
+            Arc<libmpv2::Mpv>,
+            VideoRenderer,
+            tokio::sync::mpsc::Receiver<()>,
+        )>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prepared = core.and_then(|(mpv, mut renderer, updates)| {
+            #[cfg(windows)]
+            self.controller.prepare_first_frame(&mpv)?;
             renderer.attach(window)?;
             if let Err(error) = self.controller.attach_playback_core(mpv) {
                 renderer.detach(window);
                 return Err(error);
             }
             Ok((renderer, updates))
-        })();
+        });
         match prepared {
             Ok((renderer, mut updates)) => {
                 self.renderer = Some(renderer);
@@ -376,34 +451,56 @@ impl PlayerView {
     // A GPUI paint is not guaranteed while another app has focus. Service
     // libmpv on the render thread even when the window stops receiving paints.
     fn on_video_update(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // Loading can complete well before the next transport sample.
+        if self.ui.loading {
+            self.controller.poll();
+            let state = self.controller.snapshot();
+            if !state.loading {
+                self.apply(state, cx, false);
+            }
+        }
         if self.controller.subtitle_style().needs_overlay() || self.subtitle_output().is_some() {
             self.sync_text_track();
         }
         #[cfg(windows)]
+        let plain_frame = self.ui.loaded
+            && !self.monitor
+            && !self.ui.audio_only
+            && !self.controller.subtitle_style().needs_overlay()
+            && !self.guest_blocks_player()
+            && self.subtitle_output().is_none();
+        #[cfg(windows)]
         if self.video_error.is_none()
             && let Some(renderer) = self.renderer.as_mut()
         {
-            if !_window.visibility().is_visible() || renderer.preview_hidden() {
+            // GPUI may still report hidden while the new HWND waits for its
+            // first composition. Do not discard the only paused video frame.
+            if (!_window.visibility().is_visible() && renderer.submitted_video)
+                || renderer.preview_hidden()
+            {
+                self.controller.release_startup_clock();
                 if let Err(e) = renderer.drain_hidden() {
                     self.video_error = Some(e.to_string());
                 }
                 return;
             }
             // DirectComposition presents independently of the transport clock.
-            let plain_frame = self.ui.loaded
-                && !self.monitor
-                && !self.ui.audio_only
-                && !self.controller.subtitle_style().needs_overlay()
-                && self.plugins.view.is_none();
-            if (!_window.is_window_active() || plain_frame) && renderer.plain_video() {
+            if (!_window.is_window_active() || plain_frame || !renderer.submitted_video)
+                && renderer.plain_video()
+            {
                 if renderer.sync_color(_window, self.controller.picture.sdr_only) {
                     self.plugins.reset_enhancement_support();
                     cx.notify();
                 }
                 if let Err(e) = renderer.draw(_window) {
                     self.video_error = Some(e.to_string());
-                } else if plain_frame {
-                    return;
+                } else {
+                    if renderer.submitted_video {
+                        self.controller.release_startup_clock();
+                    }
+                    if plain_frame {
+                        return;
+                    }
                 }
             }
         }
@@ -414,6 +511,7 @@ impl PlayerView {
         #[cfg(windows)]
         if let Some(renderer) = &mut self.renderer {
             if renderer.preview_hidden() {
+                self.controller.release_startup_clock();
                 return renderer.drain_hidden();
             }
             renderer.monitor(self.monitor);
@@ -444,25 +542,35 @@ impl PlayerView {
                 }));
             }
             if enhanced {
+                // The effect scheduler owns presentation and needs a running source.
+                self.controller.release_startup_clock();
                 return Ok(());
             }
             self.restore_effect_subtitles(window)?;
         }
         if let Some(renderer) = &mut self.renderer {
             renderer.draw(window)?;
+            #[cfg(windows)]
+            if renderer.submitted_video {
+                self.controller.release_startup_clock();
+            }
         }
         Ok(())
     }
 
     fn apply(&mut self, state: Arc<UiState>, cx: &mut Context<Self>, from_command: bool) {
+        self.cancel_stale_files(state.incognito != self.ui.incognito);
         if state.settings.as_deref() == Some("ai") && self.ui.settings != state.settings {
             self.update_clients("inspect", None, cx);
         }
         if self.controller.take_finished_episode() {
             self.episode_finished(cx);
         }
+        self.control.update_privacy(
+            self.controller.control_blocked(),
+            state.incognito != self.ui.incognito,
+        );
         if state.incognito != self.ui.incognito {
-            self.control.invalidate();
             self.plugins.view = None;
         }
         if self.ui.loaded != state.loaded
@@ -518,11 +626,18 @@ impl PlayerView {
         if self.ui.settings != state.settings {
             self.search_jump = None;
             self.settings_search = search_box::SearchBox::new(false, cx);
+            #[cfg(windows)]
+            if state.settings.as_deref() == Some(ASSOCIATIONS) {
+                self.refresh_default_app_status(cx);
+            }
             if state.settings.is_none() {
                 self.market_search = search_box::SearchBox::new(true, cx);
             }
         }
         self.sync_studio_state(&state);
+        if self.ui.advancing != state.advancing {
+            openplayer_tasks::BACKGROUND.observe(state.advancing, false);
+        }
         self.ui = state;
         self.sync_catalog_playback(cx);
         self.sync_text_track();
@@ -607,11 +722,17 @@ impl PlayerView {
         let executor = cx.background_executor().clone();
         self.sample_task = Some(cx.spawn(async move |view, cx| {
             loop {
+                let sampled = Instant::now();
                 executor.timer(SAMPLE_INTERVAL).await;
                 let result = view.update(cx, |view, cx| {
                     view.controller.poll();
                     let state = view.controller.snapshot();
                     view.apply(state, cx, false);
+                    openplayer_tasks::BACKGROUND.observe(
+                        view.ui.advancing,
+                        sampled.elapsed().saturating_sub(SAMPLE_INTERVAL)
+                            > Duration::from_millis(32),
+                    );
                     let keep_sampling =
                         view.controller.needs_poll() || Instant::now() < view.sample_until;
                     if !keep_sampling {
@@ -946,6 +1067,13 @@ impl PlayerView {
     }
 
     pub(super) fn playback(&mut self, command: PlaybackCommand, cx: &mut Context<Self>) {
+        let append = matches!(command, PlaybackCommand::Append(_));
+        if let PlaybackCommand::Open(paths) | PlaybackCommand::Append(paths) = command {
+            if !paths.is_empty() {
+                self.open_files(FileRequest::start(paths), append, cx);
+            }
+            return;
+        }
         self.controller.playback(command);
         self.after_command(cx);
     }
@@ -953,16 +1081,9 @@ impl PlayerView {
     fn after_command(&mut self, cx: &mut Context<Self>) {
         self.controller.poll();
         let state = self.controller.snapshot();
-        #[cfg(windows)]
-        let entered_playback_settings = self.ui.settings.as_deref() != Some("playback")
-            && state.settings.as_deref() == Some("playback");
         self.apply(state, cx, true);
         if self.ui.settings.as_deref() == Some("plugins") && self.plugins.needs_discovery() {
             self.load_plugins(cx);
-        }
-        #[cfg(windows)]
-        if entered_playback_settings {
-            self.refresh_default_app_status(cx);
         }
         if self.ui.settings.as_deref() == Some("about")
             && matches!(self.update_status, UpdateStatus::Idle)

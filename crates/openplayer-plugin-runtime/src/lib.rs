@@ -515,7 +515,18 @@ fn check_module(manifest: &PluginManifest, code: &[u8]) -> Result<(), String> {
     match manifest.runtime {
         Some(Runtime::Native) => check_native(code),
         Some(Runtime::Service) => service::validate(code),
-        Some(Runtime::Wasm) => Guest::compile(code, views::check_host(manifest)?).map(|_| ()),
+        Some(Runtime::Wasm) => {
+            let module = Guest::compile(code, views::check_host(manifest)?)?;
+            if manifest
+                .media_sources
+                .iter()
+                .any(|s| s.protocol == openplayer_plugin_sdk::SourceProtocol::Plugin)
+                && !matches!(module.get_export("openplayer_source_v3"), Some(ExternType::Func(f)) if f.params()==[ValType::I32] && f.results()==[ValType::I64])
+            {
+                return Err("Missing or invalid openplayer_source_v3".into());
+            }
+            Ok(())
+        }
         None => Err("unexpected module".into()),
     }
 }

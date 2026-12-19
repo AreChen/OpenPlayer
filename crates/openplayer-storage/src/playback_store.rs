@@ -8,6 +8,9 @@ mod settings;
 mod store;
 #[cfg(test)]
 mod tests;
+mod writer;
+
+pub use writer::HistoryWriter;
 
 pub fn network_stream(url: &str) -> Result<(String, String), String> {
     let (url, _) = helpers::normalize_network_stream_url(url)?;

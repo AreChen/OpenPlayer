@@ -1,0 +1,43 @@
+{
+  "apiVersion": 3,
+  "id": "example.time-consumer",
+  "version": "1.0.0",
+  "minimumHostVersion": "3.2.0",
+  "name": {
+    "en": "Time conversion",
+    "zhCn": "时间换算"
+  },
+  "description": {
+    "en": "Try a local plugin call with a number you enter.",
+    "zhCn": "输入毫秒数，体验本地插件之间的调用。"
+  },
+  "author": "OpenPlayer contributors",
+  "ai": {
+    "supported": false
+  },
+  "runtime": "wasm",
+  "permissions": [
+    "nativeView"
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": {
+        "en": "Convert time",
+        "zhCn": "换算时间"
+      },
+      "command": {
+        "type": "openView",
+        "view": {
+          "minimumHostVersion": "3.2.0"
+        }
+      }
+    }
+  ],
+  "requires": [
+    {
+      "capability": "example.time.format",
+      "version": "^1.0"
+    }
+  ]
+}

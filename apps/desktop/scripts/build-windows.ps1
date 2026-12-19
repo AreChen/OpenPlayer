@@ -24,6 +24,7 @@ try {
     $packManifest = Join-Path $root 'tools/windows-mpv-pack/Cargo.toml'
     $target = if ($env:CARGO_TARGET_DIR) { (New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR).FullName } else { Join-Path $root 'target' }
     $packRoot = Join-Path $target 'windows-mpv-pack'
+    $providerRoot = Join-Path $target 'windows-thumbnail-provider'
     $rustflags = $env:RUSTFLAGS
     $encodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
     $staticCrt = '-Ctarget-feature=+crt-static'
@@ -39,16 +40,26 @@ try {
             $env:RUSTFLAGS = "$rustflags $staticCrt".Trim()
         }
         if (-not $SkipBuild) {
-            cargo build --locked --release -p openplayer-desktop --bin openplayer-desktop -p openplayer-control --bin openplayer-mcp
+            cargo --config "$PSScriptRoot/windows-release.toml" build --locked --release -p openplayer-desktop --bin openplayer-desktop -p openplayer-control --bin openplayer-mcp
             if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE" }
         }
         cargo build --locked --release --bins --manifest-path $packManifest --target-dir $packRoot
         if ($LASTEXITCODE -ne 0) { throw "Failed to build the libmpv packaging tools" }
+        # The test probe and its media files never ship in either Windows package.
+        cargo build --locked --release --lib --manifest-path tools/windows-thumbnail-provider/Cargo.toml --target-dir $providerRoot
+        if ($LASTEXITCODE -ne 0) { throw "Failed to build the Explorer thumbnail provider" }
     } finally {
         $env:RUSTFLAGS = $rustflags
         $env:CARGO_ENCODED_RUSTFLAGS = $encodedRustflags
     }
     $app = Join-Path $target 'release/openplayer-desktop.exe'
+    $mcp = Join-Path $target 'release/openplayer-mcp.exe'
+    $control = Get-Content -Raw -LiteralPath (Join-Path $root 'crates/openplayer-control/Cargo.toml')
+    $bridge = [regex]::Match($control, '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+    if (!$bridge) { throw 'Missing standalone MCP bridge version.' }
+    $bridgeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $mcp).Hash
+    $provider = Join-Path $providerRoot 'release/openplayer_thumbnail.dll'
+    $providerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $provider).Hash
     $bundle = (New-Item -ItemType Directory -Force -Path (Join-Path $target 'release/bundle/nsis')).FullName
     $installer = Join-Path $bundle "OpenPlayer_$($version)_x64-setup.exe"
 
@@ -75,7 +86,12 @@ try {
     $arguments = @(
         "/DPRODUCT_VERSION=$version"
         "/DPLAYER_EXE=$app"
-        "/DMCP_EXE=$target\release\openplayer-mcp.exe"
+        "/DMCP_EXE=$mcp"
+        "/DMCP_VERSION=$bridge"
+        "/DMCP_SHA256=$bridgeHash"
+        "/DTHUMBNAIL_DLL=$provider"
+        "/DTHUMBNAIL_ID=$($providerHash.Substring(0, 16))"
+        "/DTHUMBNAIL_SHA256=$providerHash"
         "/DMPV_ZST=$archive"
         "/DMPV_UNPACK=$(Join-Path $packRoot 'release/unpack.exe')"
         "/DZSTD_LICENSE=$(Join-Path $root 'tools/windows-mpv-pack/ZSTD-LICENSE')"

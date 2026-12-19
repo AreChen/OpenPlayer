@@ -10,7 +10,7 @@ pub(crate) use sort::natural_name_key;
 mod startup;
 mod subtitles;
 
-pub(crate) use collect::collect_media_files_from_paths;
+pub(crate) use collect::{collect_media_files_cancellable, collect_media_files_from_paths};
 pub(crate) use subtitles::discover_sidecar_subtitles;
 
 #[cfg(test)]

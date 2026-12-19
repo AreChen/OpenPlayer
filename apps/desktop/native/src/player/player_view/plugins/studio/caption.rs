@@ -1,7 +1,7 @@
 //! Service captions share the host's subtitle style. Only the host constructs
 //! ASS tags. Untrusted text is always a literal, never an ASS event or command.
 use crate::player::subtitle_style::SubtitleStyle;
-use libmpv2::Mpv;
+use libmpv2::{Format, Mpv, events::Event};
 use openplayer_plugin_sdk::service::Cue;
 use std::{
     collections::BTreeMap,
@@ -9,6 +9,88 @@ use std::{
 };
 
 const LAYER: &str = "2303";
+
+// Observe only while a custom layout or an enhanced video surface is active.
+// A separate client keeps subtitle events out of the controller's playback
+// queue. Reading it is nonblocking, including on paints during a paused seek.
+#[derive(Default)]
+struct Input {
+    source: Weak<Mpv>,
+    generation: u64,
+    events: Option<Mpv>,
+    sid: i64,
+    dirty: bool,
+}
+
+impl Input {
+    fn subscribe(mpv: &Mpv) -> libmpv2::Result<Mpv> {
+        let client = mpv.create_client(None)?;
+        for (name, format) in [
+            ("sid", Format::Int64),
+            ("current-tracks/sub/codec", Format::String),
+            ("sub-text", Format::String),
+            ("sub-visibility", Format::Flag),
+            ("seeking", Format::Flag),
+            ("osd-width", Format::Int64),
+            ("osd-height", Format::Int64),
+        ] {
+            client.observe_property(name, format, 1)?;
+        }
+        Ok(client)
+    }
+
+    fn refresh(&mut self, mpv: &Arc<Mpv>, generation: u64) -> bool {
+        let mut selection = false;
+        let mut reset = false;
+        if self.generation != generation || self.source.as_ptr() != Arc::as_ptr(mpv) {
+            self.source = Arc::downgrade(mpv);
+            self.generation = generation;
+            self.events = Self::subscribe(mpv).ok();
+            selection = true;
+            reset = true;
+        }
+        if let Some(client) = &self.events {
+            // Read the latest complete cue once after coalescing changes. Bound
+            // the drain if another mpv client is sending messages continuously.
+            for _ in 0..32 {
+                match client.wait_event(0.) {
+                    None => break,
+                    Some(Ok(Event::PropertyChange { name: "sid", .. }) | Err(_)) => {
+                        selection = true
+                    }
+                    Some(Ok(
+                        Event::PropertyChange {
+                            name: "current-tracks/sub/codec",
+                            ..
+                        }
+                        | Event::StartFile
+                        | Event::FileLoaded
+                        | Event::QueueOverflow,
+                    )) => {
+                        reset = true;
+                        selection = true;
+                    }
+                    Some(Ok(
+                        Event::PropertyChange { .. }
+                        | Event::Seek
+                        | Event::PlaybackRestart
+                        | Event::VideoReconfig,
+                    )) => self.dirty = true,
+                    _ => {}
+                }
+            }
+        } else {
+            // Older runtimes may not support every observation.
+            selection = true;
+        }
+        if selection {
+            self.sid = mpv.get_property::<i64>("sid").unwrap_or(0);
+            self.dirty = true;
+        }
+        reset
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Caption {
     mpv: Weak<Mpv>,
@@ -152,14 +234,23 @@ impl Caption {
 // Always leave authored ASS events in libass, including positioned signs and drawings.
 #[derive(Default)]
 pub(super) struct Track {
+    input: Input,
     caption: Caption,
     hidden: Weak<Mpv>,
     selected: Option<(Weak<Mpv>, i64)>,
     authored_ass: bool,
     supported: bool,
+    output: Weak<Mpv>,
+    margin: f64,
+    #[cfg(test)]
+    refreshes: usize,
 }
 impl Track {
     pub(super) fn clear(&mut self) {
+        self.input = Input::default();
+        self.release();
+    }
+    pub(super) fn release(&mut self) {
         self.caption.clear();
         if let Some(mpv) = std::mem::take(&mut self.hidden).upgrade() {
             let _ = mpv.set_property("sub-visibility", true);
@@ -167,6 +258,13 @@ impl Track {
         self.selected = None;
         self.authored_ass = false;
         self.supported = false;
+        self.output = Weak::new();
+    }
+    pub(super) fn refresh(&mut self, mpv: &Arc<Mpv>, generation: u64) -> i64 {
+        if self.input.refresh(mpv, generation) {
+            self.selected = None;
+        }
+        self.input.sid
     }
     pub(super) fn authored_ass(&mut self, mpv: &Arc<Mpv>, sid: i64) -> bool {
         let session = Arc::downgrade(mpv);
@@ -175,7 +273,7 @@ impl Track {
             .as_ref()
             .is_none_or(|(source, id)| !source.ptr_eq(&session) || *id != sid)
         {
-            self.clear();
+            self.release();
             let codec = mpv
                 .get_property::<String>("current-tracks/sub/codec")
                 .unwrap_or_default();
@@ -214,12 +312,30 @@ impl Track {
         style: &SubtitleStyle,
         margin: f64,
     ) {
-        let sid = mpv.get_property::<i64>("sid").unwrap_or(0);
-        if sid <= 0 {
-            self.clear();
+        let target = output.unwrap_or(mpv);
+        if !std::mem::take(&mut self.input.dirty)
+            && self.output.as_ptr() == Arc::as_ptr(target)
+            && self.margin == margin
+            && self
+                .caption
+                .layout
+                .as_ref()
+                .is_none_or(|last| last == style)
+        {
             return;
         }
-        if self.authored_ass(mpv, sid) || !self.supported {
+        #[cfg(test)]
+        {
+            self.refreshes += 1;
+        }
+        if self.input.sid <= 0 {
+            self.release();
+        } else {
+            self.authored_ass(mpv, self.input.sid);
+        }
+        self.output = Arc::downgrade(target);
+        self.margin = margin;
+        if !self.supported {
             return;
         }
         let text = mpv.get_property::<String>("sub-text").unwrap_or_default();
@@ -231,22 +347,34 @@ impl Track {
         if blank && output.is_none() {
             return;
         }
-        if self.hidden.upgrade().is_none() {
-            if !mpv.get_property::<bool>("sub-visibility").unwrap_or(false)
-                || mpv.set_property("sub-visibility", false).is_err()
-            {
+        if mpv.get_property::<bool>("sub-visibility").unwrap_or(false) {
+            if mpv.set_property("sub-visibility", false).is_err() {
+                self.release();
                 return;
             }
             self.hidden = Arc::downgrade(mpv);
+        } else if self.hidden.upgrade().is_none() {
+            return;
         }
         if blank {
             return;
         }
-        self.caption
-            .show(output.unwrap_or(mpv), style, margin, &text, "");
+        self.caption.show(target, style, margin, &text, "");
         if !self.caption.visible() {
-            self.clear();
+            self.release();
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn isolated(&self) -> bool {
+        self.hidden.strong_count() > 0
+    }
+
+    #[cfg(windows)]
+    pub(super) fn invalidate_output(&mut self) {
+        // The transparent effect surface can resize independently of the
+        // original video. Re-read its OSD extent on the next paint.
+        self.input.dirty = true;
     }
 }
 impl Drop for Track {
@@ -264,6 +392,81 @@ impl Drop for Caption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_track_changes_skip_repeated_reads_and_restore_native_visibility() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let video = dir.path().join("fixture.y4m");
+        let sub = dir.path().join("fixture.srt");
+        let mut bytes = b"YUV4MPEG2 W2 H2 F1:1 Ip A1:1 C420jpeg\n".to_vec();
+        bytes.extend(b"FRAME\n\x50\x50\x50\x50\x80\x80".repeat(8));
+        std::fs::write(&video, bytes)?;
+        std::fs::write(
+            &sub,
+            "1\n00:00:00,000 --> 00:00:01,500\nFirst\n\n2\n00:00:03,000 --> 00:00:07,000\nSecond\n",
+        )?;
+        let mpv = Arc::new(Mpv::with_initializer(|init| {
+            init.set_option("config", false)?;
+            init.set_option("vo", "null")?;
+            init.set_option("ao", "null")?;
+            init.set_option("sub-auto", "no")?;
+            init.set_option("pause", true)
+        })?);
+        let mut track = Track::default();
+        track.refresh(&mpv, 1);
+        assert!(track.input.events.is_some());
+        mpv.command("loadfile", &[video.to_str().unwrap()])?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            track.refresh(&mpv, 1);
+            if matches!(mpv.wait_event(0.01), Some(Ok(Event::FileLoaded))) {
+                break;
+            }
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "lost main playback event"
+            );
+        }
+        mpv.command("sub-add", &[sub.to_str().unwrap(), "select"])?;
+        let mut style = SubtitleStyle::default();
+        let wait = |track: &mut Track, style: &SubtitleStyle, expected: &str| {
+            for _ in 0..300 {
+                track.refresh(&mpv, 1);
+                track.sync(&mpv, None, style, 34.);
+                let ready = if expected.is_empty() {
+                    !track.caption.visible()
+                } else {
+                    track.caption.data.contains(expected)
+                };
+                if ready {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("expected {expected:?}, got {:?}", track.caption.data);
+        };
+        wait(&mut track, &style, "First");
+        assert!(!mpv.get_property::<bool>("sub-visibility")?);
+        let initial = track.refreshes;
+        for _ in 0..120 {
+            track.refresh(&mpv, 1);
+            track.sync(&mpv, None, &style, 34.);
+        }
+        assert!(track.refreshes - initial < 10);
+        style.text_color = "#123456".into();
+        wait(&mut track, &style, "563412");
+        mpv.command("seek", &["2", "absolute+exact"])?;
+        wait(&mut track, &style, "");
+        mpv.command("seek", &["4", "absolute+exact"])?;
+        wait(&mut track, &style, "Second");
+        mpv.set_property("sid", "no")?;
+        wait(&mut track, &style, "");
+        assert!(mpv.get_property::<bool>("sub-visibility")?);
+        track.clear();
+        assert!(track.input.events.is_none());
+        Ok(())
+    }
     #[test]
     fn never_draw_before_start_or_in_gaps() {
         let cues = [

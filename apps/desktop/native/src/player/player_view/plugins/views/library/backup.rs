@@ -161,7 +161,7 @@ fn portable_source(source: &mut Source, servers: bool) -> Result<()> {
         ensure!(
             matches!(
                 source.protocol.as_str(),
-                "jellyfin" | "openlist" | "openlist-media" | "webdav"
+                "jellyfin" | "openlist" | "openlist-media" | "webdav" | "plugin"
             ) && (source.root.is_empty() || valid_reference(&source.root, source)),
             "Invalid remote source"
         );

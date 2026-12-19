@@ -3,6 +3,124 @@ use super::*;
 use std::fs;
 
 #[test]
+#[ignore = "compare synchronous history writes to the new foreground queue on an isolated profile"]
+fn measure_history_submission() -> Result<(), String> {
+    use std::time::Instant;
+
+    let directory = std::env::temp_dir().join(format!(
+        "openplayer-history-timing-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    let path = directory.join("history.redb");
+    let update = |i: usize| PlaybackHistoryUpdate {
+        path: format!("clip-{i}.mp4"),
+        name: None,
+        position: 10.,
+        duration: 100.,
+        updated_at: Some(i as i64),
+    };
+    let mut db = PlaybackStore::open(path.clone())?;
+    db.remember_entries((0..HISTORY_LIST_LIMIT).map(|i| normalize_update(update(i)).unwrap()))?;
+    let mut recent = db.list()?;
+    drop(db);
+
+    let mut writer = HistoryWriter::new(path.clone());
+    let mut sync = Vec::new();
+    let mut queued = Vec::new();
+    let mut drained = Vec::new();
+    for i in 0..55 {
+        // Alternate order. Each operation ends with a closed database before
+        // the next one begins. Even the queue pays for a cold worker start.
+        for asynchronous in [i % 2 == 0, i % 2 != 0] {
+            let mut item = update(HISTORY_LIST_LIMIT - 1);
+            item.position = 10. + i as f64 + if asynchronous { 0.5 } else { 0. };
+            let started = Instant::now();
+            if asynchronous {
+                writer.remember(&mut recent, item)?;
+                let foreground = started.elapsed();
+                writer.flush();
+                let total = started.elapsed();
+                if i >= 5 {
+                    queued.push(foreground);
+                    drained.push(total);
+                }
+            } else {
+                recent = PlaybackStore::open(path.clone())?.remember(item)?;
+                if i >= 5 {
+                    sync.push(started.elapsed());
+                }
+            }
+        }
+    }
+    assert_eq!(PlaybackStore::open(path)?.list()?, recent);
+    for (label, mut samples) in [
+        ("sync", sync),
+        ("queued", queued),
+        ("including flush", drained),
+    ] {
+        samples.sort_unstable();
+        eprintln!(
+            "history {label} n={} p50={:?} p95={:?}",
+            samples.len(),
+            samples[24],
+            samples[47]
+        );
+    }
+    fs::remove_dir_all(directory).unwrap();
+    Ok(())
+}
+
+#[test]
+fn queued_history_keeps_latest_progress_and_resumes_beyond_recent_entries() -> Result<(), String> {
+    let directory = std::env::temp_dir().join(format!(
+        "openplayer-history-queue-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    let path = directory.join("history.redb");
+    let update = |path: String, position: f64, stamp| PlaybackHistoryUpdate {
+        path,
+        name: None,
+        position,
+        duration: 100.,
+        updated_at: Some(stamp),
+    };
+    let mut writer = HistoryWriter::new(path.clone());
+    let mut db = PlaybackStore::open(path.clone())?;
+    db.remember_entries(
+        (0..=HISTORY_LIST_LIMIT)
+            .map(|i| normalize_update(update(format!("older{i}.mp4"), 41., i as i64)).unwrap()),
+    )?;
+    let mut recent = db.list()?;
+
+    // While this handle holds the database, submission and same-file resume
+    // must be satisfied by the cache, independent of the writer's progress.
+    for i in 1..=20 {
+        writer.remember(
+            &mut recent,
+            update(r"C:\Media\A.mp4".into(), i as f64, 200 + i),
+        )?;
+    }
+    writer.remember(&mut recent, update("b.mp4".into(), 32., 230))?;
+    writer.remember(&mut recent, update("c:/MEDIA/a.mp4".into(), 9., 240))?;
+    assert_eq!(writer.resume_position(&recent, r"\\?\C:\media\a.mp4")?, 9.);
+    assert_eq!(recent.len(), HISTORY_LIST_LIMIT);
+    assert_eq!(recent[1].path, "b.mp4");
+    drop(db);
+
+    // An old item outside of the visible page still uses persistent resume.
+    assert_eq!(writer.resume_position(&recent, "older0.mp4")?, 41.);
+    assert_eq!(PlaybackStore::open(path.clone())?.list()?, recent);
+    writer.remember(&mut recent, update("b.mp4".into(), 96., 250))?;
+    assert_eq!(writer.resume_position(&recent, "b.mp4")?, 0.);
+    drop(writer);
+    assert_eq!(PlaybackStore::open(path)?.list()?, recent);
+    fs::remove_dir_all(directory).unwrap();
+    Ok(())
+}
+
+#[test]
 fn resume_position_uses_duration_ratios() {
     assert_eq!(resume_position_for_entry(0.5, 2.0), 0.5);
     assert_eq!(resume_position_for_entry(2.0, 400.0), 0.0);

@@ -1,11 +1,12 @@
 //! MCP over newline-delimited stdin/stdout. No desktop process is launched here.
-use openplayer_control::{MAX_REQUEST, Request, exchange};
+use openplayer_control::{MAX_REQUEST, Request, exchange, tools_revision};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     env,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 use tokio::{sync::mpsc, task::AbortHandle};
 
@@ -50,7 +51,7 @@ async fn respond(profile: &Path, msg: &Value) -> Value {
                 .as_str()
                 .filter(|v| VERSIONS.contains(v))
                 .unwrap_or(VERSIONS[0]);
-            json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
+            json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":true}},
                 "serverInfo":{"name":"openplayer","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
@@ -119,7 +120,24 @@ async fn main() -> io::Result<()> {
     std::thread::spawn(move || read(tx));
     let mut jobs = HashMap::<Value, AbortHandle>::new();
     let mut initialized = false;
-    while let Some(input) = rx.recv().await {
+    let mut ready = false;
+    let mut revision = None;
+    let mut ticks = tokio::time::interval(Duration::from_secs(1));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        // Check only file metadata. Idle harnesses neither occupy an IPC slot nor
+        // ask the player to rebuild the tool catalog on each tick.
+        let input = tokio::select! {
+            input = rx.recv() => match input { Some(input) => input, None => break },
+            _ = ticks.tick(), if ready => {
+                let current = tools_revision(&profile);
+                if revision != current {
+                    revision = current;
+                    output(&json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}))?;
+                }
+                continue;
+            }
+        };
         let Some(msg) = input else {
             output(&error(&Value::Null, -32700, "Parse error"))?;
             continue;
@@ -131,6 +149,10 @@ async fn main() -> io::Result<()> {
             continue;
         }
         if msg.get("id").is_none() {
+            if method == Some("notifications/initialized") && initialized && !ready {
+                revision = tools_revision(&profile);
+                ready = true;
+            }
             if method == Some("notifications/cancelled")
                 && let Some(task) = jobs.remove(&msg["params"]["requestId"])
             {

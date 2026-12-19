@@ -54,6 +54,8 @@ pub(super) struct VideoRenderer {
     pub(super) retry_requested: bool,
     metrics: Option<metrics::Metrics>,
     cadence: Option<openplayer_renderer::Cadence>,
+    benchmark_frames: bool,
+    pub(super) submitted_video: bool,
 }
 
 struct VideoSurface {
@@ -202,12 +204,82 @@ impl VideoSurface {
     }
 }
 
-impl VideoRenderer {
-    pub(super) fn new(mpv: Arc<Mpv>, adapter: Option<u32>) -> Result<(Self, Receiver<()>)> {
+// Only the pre-playback D3D11 context crosses a thread boundary. The worker
+// has no window, swap chain, active decoder or other users of this device.
+pub(super) struct PreparedVideo {
+    render: RenderContext,
+    mpv: Arc<Mpv>,
+    device: ID3D11Device,
+    immediate: ID3D11DeviceContext,
+    updates: Receiver<()>,
+}
+
+// SAFETY: render_d3d11.h permits serial use on different threads. All fields
+// are private and freshly created together. Sending consumes the only owner,
+// the mpv callback only wakes a channel, and neither the render context nor
+// the immediate context is touched again by the producer. The normal renderer
+// (including the GPUI composition surfaces) remains confined to the UI thread.
+unsafe impl Send for PreparedVideo {}
+
+pub(super) type Preparation = tokio::sync::oneshot::Receiver<Result<PreparedVideo>>;
+
+impl PreparedVideo {
+    fn create(adapter: Option<u32>, direct: bool) -> Result<Self> {
+        let mpv = Arc::new(if direct {
+            openplayer_backend_mpv::create_d3d11_player()?
+        } else {
+            openplayer_backend_mpv::create_player()?
+        });
         let (device, immediate) = create_device(adapter)?;
         let (render, updates) = RenderContext::new(mpv.clone(), &device)?;
+        Ok(Self {
+            render,
+            mpv,
+            device,
+            immediate,
+            updates,
+        })
+    }
+
+    pub(super) fn start(adapter: Option<u32>) -> Preparation {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // No join from the UI thread. DXGI initialization can send window messages.
+        if let Err(error) = std::thread::Builder::new()
+            .name("prepare-video".into())
+            .spawn(move || {
+                if !tx.is_closed() {
+                    let _ = tx.send(Self::create(adapter, true));
+                }
+            })
+        {
+            eprintln!("Starting video preparation: {error}");
+        }
+        rx
+    }
+
+    pub(super) fn finish(
+        result: Option<Result<Self>>,
+        adapter: Option<u32>,
+    ) -> Result<(Arc<Mpv>, VideoRenderer, Receiver<()>)> {
+        // Drivers which cannot initialize off-thread get one normal UI-thread retry.
+        let Self {
+            render,
+            mpv,
+            device,
+            immediate,
+            updates,
+        } = match result {
+            Some(Ok(ready)) => ready,
+            failed => {
+                if let Some(Err(error)) = failed {
+                    eprintln!("Video preparation failed: {error:#}");
+                }
+                Self::create(adapter, false)?
+            }
+        };
         Ok((
-            Self {
+            mpv.clone(),
+            VideoRenderer {
                 viewport: None,
                 render,
                 color: color::ColorState::new(mpv),
@@ -221,11 +293,15 @@ impl VideoRenderer {
                 retry_requested: false,
                 metrics: None,
                 cadence: openplayer_renderer::Cadence::from_environment(),
+                benchmark_frames: openplayer_renderer::Cadence::benchmark_enabled(),
+                submitted_video: false,
             },
             updates,
         ))
     }
+}
 
+impl VideoRenderer {
     pub(super) fn attach(&mut self, window: &Window) -> Result<()> {
         self.surface = Some(VideoSurface::new(
             window,
@@ -313,15 +389,23 @@ impl VideoRenderer {
         let updated = self.render.updated();
         if std::mem::take(&mut self.redraw) || resized || updated {
             let texture = unsafe { surface.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };
-            let source = if self.metrics.is_some() {
-                self.render.next_frame().is_ok_and(|info| info.new_frame)
+            let info = if !self.submitted_video || self.metrics.is_some() || self.benchmark_frames {
+                self.render.next_frame().ok()
             } else {
-                false
+                None
             };
+            let source = info.is_some_and(|frame| frame.new_frame);
             self.render.draw(&texture)?;
             let timer = self.metrics.as_ref().map(|_| std::time::Instant::now());
-            unsafe {
-                surface.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+            let presented = unsafe { surface.swap_chain.Present(0, DXGI_PRESENT(0)) };
+            presented.ok()?;
+            if presented.0 == 0 {
+                // A paused decoder can deliver the initial picture as a redraw.
+                // It releases the start barrier but is not a new source sample.
+                self.submitted_video |= source || info.is_some_and(|frame| frame.redraw);
+                if source && self.benchmark_frames {
+                    openplayer_renderer::Cadence::record_source_present();
+                }
             }
             if let Some(metrics) = &mut self.metrics {
                 metrics.times = Default::default();

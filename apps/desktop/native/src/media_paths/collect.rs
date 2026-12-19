@@ -1,69 +1,74 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 use super::{extensions::is_supported_media_path, sort::sort_media_paths};
 
-pub(in crate::media_paths) fn collect_media_files_in_directory(
-    directory: &Path,
-) -> Result<Vec<String>, String> {
-    if !directory.is_dir() {
-        return Err("selected path is not a directory".to_string());
-    }
-
-    let mut paths = Vec::new();
-    let entries = std::fs::read_dir(directory)
-        .map_err(|error| format!("failed to read media directory: {error}"))?;
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("failed to read media directory entry: {error}"))?;
-        let path = entry.path();
-        if path.is_file() && is_supported_media_path(&path) {
-            paths.push(path);
-        }
-    }
-    sort_media_paths(&mut paths);
-
-    Ok(paths
-        .into_iter()
-        .map(|path| path.to_string_lossy().to_string())
-        .collect())
+pub(crate) fn collect_media_files_from_paths(paths: &[String]) -> Result<Vec<String>, String> {
+    collect_media_files_cancellable(paths, || false)
 }
 
-pub(crate) fn collect_media_files_from_paths(paths: &[String]) -> Result<Vec<String>, String> {
-    let mut media_paths = Vec::new();
-    for raw_path in paths {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
+/// A superseded scan yields no items, never a partial playlist. The caller
+/// must still check that the request is current before replacing playback.
+pub(crate) fn collect_media_files_cancellable(
+    paths: &[String],
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<String>, String> {
+    let mut media = Vec::new();
+    for raw in paths {
+        if cancelled() {
+            return Ok(Vec::new());
+        }
+        let text = raw.trim();
+        if text.is_empty() {
             continue;
         }
 
-        let path = PathBuf::from(trimmed);
-        if path.is_dir() {
-            media_paths.extend(
-                collect_media_files_in_directory(&path)?
-                    .into_iter()
-                    .map(PathBuf::from),
-            );
-        } else if path.is_file() && is_supported_media_path(&path) {
-            media_paths.push(path);
+        let path = Path::new(text);
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            let entries = fs::read_dir(path)
+                .map_err(|error| format!("failed to read media directory: {error}"))?;
+            for entry in entries {
+                if cancelled() {
+                    return Ok(Vec::new());
+                }
+                let entry = entry
+                    .map_err(|error| format!("failed to read media directory entry: {error}"))?;
+                let path = entry.path();
+                if !is_supported_media_path(&path) {
+                    continue;
+                }
+                // Windows directory enumeration already supplies the file type.
+                // Follow links just as Path::is_file did for explicit paths.
+                let file = match entry.file_type() {
+                    Ok(kind) if !kind.is_symlink() => kind.is_file(),
+                    _ => path.is_file(),
+                };
+                if file {
+                    media.push(
+                        path.into_os_string()
+                            .into_string()
+                            .unwrap_or_else(|name| name.to_string_lossy().into_owned()),
+                    );
+                }
+            }
+        } else if metadata.is_file() && is_supported_media_path(path) {
+            media.push(text.to_owned());
         }
     }
 
-    sort_media_paths(&mut media_paths);
-    let mut seen = HashSet::new();
-    let unique_paths = media_paths
-        .into_iter()
-        .filter_map(|path| {
-            let text = path.to_string_lossy().to_string();
-            if seen.insert(text.to_ascii_lowercase()) {
-                Some(text)
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    Ok(unique_paths)
+    if cancelled() {
+        return Ok(Vec::new());
+    }
+    if media.len() > 1 {
+        sort_media_paths(&mut media);
+        // Folded full paths break filename ties. All case-insensitive
+        // duplicates are adjacent, with the first input spelling first.
+        media.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        if cancelled() {
+            return Ok(Vec::new());
+        }
+    }
+    Ok(media)
 }

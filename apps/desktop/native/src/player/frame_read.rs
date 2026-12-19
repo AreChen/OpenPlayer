@@ -12,12 +12,11 @@ use std::{
     ffi::{CStr, CString, c_void},
     path::Path,
     ptr::{self, NonNull},
-    sync::Mutex,
-    thread,
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_millis(12);
+const CANCEL_CHECK: Duration = Duration::from_millis(12);
 
 // Field order releases the software render context before its owning mpv core.
 pub(super) struct Decoder {
@@ -128,7 +127,10 @@ impl Decoder {
                     return Ok((&self.pixels[offset..end], &self.mpv));
                 }
             }
-            thread::sleep(POLL);
+            // Decode completion wakes us immediately. Keep a bounded wait for
+            // cancellation, load failures and events that do not draw a frame.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let _ = self.render.ready.recv_timeout(remaining.min(CANCEL_CHECK));
         }
         bail!("frame read timed out")
     }
@@ -151,7 +153,17 @@ impl Decoder {
     }
 }
 
-struct SoftwareRender(NonNull<sys::mpv_render_context>);
+struct SoftwareRender {
+    raw: NonNull<sys::mpv_render_context>,
+    wake: Box<mpsc::SyncSender<()>>,
+    ready: mpsc::Receiver<()>,
+}
+
+unsafe extern "C" fn wake_reader(data: *mut c_void) {
+    // The boxed sender outlives the render context and never blocks mpv.
+    let sender = unsafe { &*data.cast::<mpsc::SyncSender<()>>() };
+    let _ = sender.try_send(());
+}
 
 impl SoftwareRender {
     fn new(mpv: &Mpv) -> Option<Self> {
@@ -169,11 +181,24 @@ impl SoftwareRender {
         if status < 0 {
             return None;
         }
-        NonNull::new(context).map(Self)
+        let (sender, ready) = mpsc::sync_channel(1);
+        let mut render = Self {
+            raw: NonNull::new(context)?,
+            wake: Box::new(sender),
+            ready,
+        };
+        unsafe {
+            sys::mpv_render_context_set_update_callback(
+                context,
+                Some(wake_reader),
+                ptr::from_mut(render.wake.as_mut()).cast(),
+            );
+        }
+        Some(render)
     }
 
     fn updated(&self) -> bool {
-        let update = unsafe { sys::mpv_render_context_update(self.0.as_ptr()) };
+        let update = unsafe { sys::mpv_render_context_update(self.raw.as_ptr()) };
         update & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
     }
 
@@ -184,7 +209,7 @@ impl SoftwareRender {
         };
         let code = unsafe {
             sys::mpv_render_context_get_info(
-                self.0.as_ptr(),
+                self.raw.as_ptr(),
                 param(
                     sys::mpv_render_param_type_MPV_RENDER_PARAM_NEXT_FRAME_INFO,
                     ptr::from_mut(&mut info).cast(),
@@ -234,14 +259,17 @@ impl SoftwareRender {
         ];
         // The aligned surface and stride remain valid for this synchronous render.
         let status =
-            unsafe { sys::mpv_render_context_render(self.0.as_ptr(), params.as_mut_ptr()) };
+            unsafe { sys::mpv_render_context_render(self.raw.as_ptr(), params.as_mut_ptr()) };
         status >= 0 && capture
     }
 }
 
 impl Drop for SoftwareRender {
     fn drop(&mut self) {
-        unsafe { sys::mpv_render_context_free(self.0.as_ptr()) };
+        unsafe {
+            sys::mpv_render_context_set_update_callback(self.raw.as_ptr(), None, ptr::null_mut());
+            sys::mpv_render_context_free(self.raw.as_ptr());
+        }
     }
 }
 

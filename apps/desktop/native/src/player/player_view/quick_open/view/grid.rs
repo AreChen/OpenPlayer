@@ -1,9 +1,9 @@
-use std::{ops::Range, time::Duration};
+use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent,
     ObjectFit, Pixels, Point, Stateful, StyledImage, UniformListDecoration, WeakEntity, Window,
-    div, img, prelude::*, px, uniform_list,
+    canvas, div, img, prelude::*, px, relative, rgb, rgba, uniform_list,
 };
 
 use super::super::{
@@ -14,6 +14,23 @@ use crate::player::{browser_options::Category, theme::icon, widgets::button_feed
 
 const CONTENT_PADDING: f32 = 16.;
 const CARD_GAP: f32 = 12.;
+
+fn duration_label(ms: u64) -> Option<String> {
+    if ms == 0 {
+        return None;
+    }
+    let seconds = (ms / 1000).max(1);
+    Some(if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    })
+}
 
 impl PlayerView {
     pub(super) fn quick_contents(
@@ -208,6 +225,10 @@ impl PlayerView {
         let thumbnail = previewable
             .then(|| self.quick_thumbnail(&entry.path))
             .flatten();
+        let duration = thumbnail
+            .as_ref()
+            .and_then(|cover| cover.info.duration_ms)
+            .and_then(duration_label);
         let preview = div()
             .relative()
             .w_full()
@@ -224,7 +245,7 @@ impl PlayerView {
                 palette.control
             })
             .child(if let Some(thumbnail) = thumbnail {
-                img(thumbnail)
+                img(thumbnail.image)
                     .size_full()
                     .object_fit(ObjectFit::Cover)
                     .rounded(px(8.))
@@ -240,6 +261,56 @@ impl PlayerView {
                     34.,
                 )
                 .into_any_element()
+            })
+            .when_some(duration, |el, label| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom_2()
+                        .right_2()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(rgba(0x090b10bb))
+                        .text_color(rgb(0xffffff))
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label),
+                )
+            })
+            .when(self.quick_hovering(&entry.path), |el| {
+                let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+                let measured = bounds.clone();
+                let path = entry.path.clone();
+                el.child(
+                    canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
+                .on_mouse_move(cx.listener(move |view, event, _, cx| {
+                    view.quick_preview_scrub(&path, bounds.get(), event, cx);
+                }))
+            })
+            .when_some(self.quick_hover_progress(&entry.path), |el, fraction| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_2()
+                        .right_2()
+                        .bottom_1()
+                        .h(px(2.))
+                        .rounded_full()
+                        .bg(palette.accent_soft)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(fraction))
+                                .rounded_full()
+                                .bg(palette.accent),
+                        ),
+                )
             })
             .when(selected, |el| {
                 el.child(
@@ -348,8 +419,8 @@ impl PlayerView {
         };
         if previewable {
             let path = entry.path.clone();
-            card.on_hover(cx.listener(move |view, entered: &bool, _, cx| {
-                view.quick_preview_hover(&path, *entered, cx);
+            card.on_hover(cx.listener(move |view, entered: &bool, window, cx| {
+                view.quick_preview_hover(&path, *entered, f32::from(window.mouse_position().x), cx);
             }))
         } else {
             card
@@ -378,22 +449,23 @@ impl UniformListDecoration for VisiblePreviews {
         let view = self.view.clone();
         window.defer(cx, move |_, cx| {
             let _ = view.update(cx, |view, cx| {
-                let Some(picker) = &view.quick_open else {
-                    return;
-                };
-                let DirectoryEntries::Ready(entries) = picker.visible_entries() else {
-                    return;
-                };
-                let paths = entries
-                    .range(start, end)
-                    .filter(|entry| {
-                        entry.kind == EntryKind::Video && previews::supports_preview(&entry.path)
-                    })
-                    .map(|entry| entry.path.clone())
-                    .collect();
-                view.queue_quick_thumbnails(paths, cx);
+                view.queue_quick_thumbnails(start..end, cx);
             });
         });
         div().into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::duration_label;
+
+    #[test]
+    fn duration_badge_handles_missing_subsecond_and_long_media() {
+        assert_eq!(duration_label(0), None);
+        assert_eq!(duration_label(713).as_deref(), Some("0:01"));
+        assert_eq!(duration_label(3_599_900).as_deref(), Some("59:59"));
+        assert_eq!(duration_label(3_600_000).as_deref(), Some("1:00:00"));
+        assert_eq!(duration_label(37_234_000).as_deref(), Some("10:20:34"));
     }
 }

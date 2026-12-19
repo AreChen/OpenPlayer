@@ -157,7 +157,6 @@ fn opaque_navigation_incremental_refresh_and_removal_are_account_scoped() -> Res
         cancelled: &cancelled,
         progress: &progress,
         history: &[],
-        playing: false,
     };
     let (a, fixture) = add_account(&store, "first-user")?;
     let (b, _) = add_account(&store, "second-user")?;
@@ -252,7 +251,6 @@ fn jellyfin_groups_keep_show_art_and_metadata_separate_from_episodes() -> Result
         cancelled: &AtomicBool::new(false),
         progress: &AtomicU8::new(0),
         history: &[],
-        playing: false,
     };
     assert_eq!(scan.remote(source.clone())?, 2);
     drop(store);

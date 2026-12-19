@@ -5,9 +5,15 @@
 ## Connect and revoke
 
 1. AI access starts disabled. In **Settings → AI access**, register Codex, Claude Code, OpenCode or Pi individually. Registration writes MCP settings and two Skills. Pi requires an adapter that reads its `mcp.json`. Obtain the client and adapter separately.
-2. Turn on AI access to allow playback, settings, history, local media, subtitles, frame reads, recording, exports and enabled plugins. No additional folder or plugin grants are required. External clients may send content to cloud services. Private media and queues stay hidden. Restart the client and keep OpenPlayer running.
+2. Turn on AI access to allow playback, settings, history, local media, subtitles, frame reads, recording, exports and enabled plugins. No additional folder or plugin grants are required. External clients may send content to cloud services. Private media and queues stay hidden. Keep OpenPlayer running. Reconnect MCP if the client misses the initial registration.
 3. Inspect official or configured catalogs or a local `.opplugin` with `plugin_catalog`. Check source, version and permissions before requesting `plugin_install`. In OpenPlayer 3.1, `plugin_install` enables new plugins by default. To install without enabling, ask your assistant to pass `"enable": false`. Check the returned `enabled` value. Existing packages cannot be overwritten. Guides sync on activation. Use `openplayer-plugin-dev` for offline SDK material.
-4. Turn off access to end the session. Use Remove for the corresponding registration and managed Skills. Cancel saved local tasks separately under Plans.
+4. Turning off access stops the desktop control service. Connected clients see an empty tool list. Use Remove for the corresponding registration and managed Skills. Cancel saved local tasks separately under Plans.
+
+## Connections and upgrades since 3.2
+
+The client keeps a stdio connection to `openplayer-mcp`. Each discovery request and tool call goes to the current desktop for authorization and execution. The bridge sends `notifications/tools/list_changed` when the desktop restarts, plugins change or privacy settings affect access. Clients can request `tools/list` again. Refresh manually if the client caches the list. Interrupted calls are never replayed automatically.
+
+Routine Windows upgrades preserve verified, compatible bridge binaries and their connections. Migration from legacy builds, bridge updates and repairs can disconnect clients using that installation. Reconnect OpenPlayer MCP if your client does not reconnect automatically.
 
 ## Three scenarios
 

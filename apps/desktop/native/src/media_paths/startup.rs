@@ -3,10 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{
-    collect::collect_media_files_in_directory, extensions::is_supported_media_path,
-    sort::sort_media_paths,
-};
+use super::collect_media_files_from_paths;
 
 #[derive(Clone, Default)]
 pub struct StartupMediaState {
@@ -25,21 +22,11 @@ impl StartupMediaState {
             if is_flag_like_path(&path) {
                 continue;
             }
-            if path.is_dir() {
-                if let Ok(directory_paths) = collect_media_files_in_directory(&path) {
-                    paths.extend(directory_paths.into_iter().map(PathBuf::from));
-                }
-            } else if path.is_file() && is_supported_media_path(&path) {
-                paths.push(path);
-            }
+            paths.push(path.to_string_lossy().into_owned());
         }
-        sort_media_paths(&mut paths);
 
         Self {
-            paths: paths
-                .into_iter()
-                .map(|path| path.to_string_lossy().to_string())
-                .collect(),
+            paths: collect_media_files_from_paths(&paths).unwrap_or_default(),
         }
     }
 

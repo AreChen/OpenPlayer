@@ -1,6 +1,11 @@
 //! Optional DirectComposition observations, separate from the application's
 //! submissions. DXGI statistics are not available on every display path.
-use std::time::{Duration, Instant};
+use std::{
+    io::Write,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain1},
     core::Interface,
@@ -8,6 +13,18 @@ use windows::{
 
 #[derive(Default)]
 pub struct Cadence(Option<Sample>);
+
+// One main window per benchmark process. Only sample new source frames,
+// excluding redraws, repeats and synthetic frames. Present returning S_OK
+// measures application submission, not a physical display refresh.
+static SOURCE_TIMINGS: OnceLock<SourceTimings> = OnceLock::new();
+const MAX_PRESENTS: usize = 32_769;
+
+struct SourceTimings {
+    start: Instant,
+    path: PathBuf,
+    submitted_ns: Mutex<Vec<u64>>,
+}
 
 struct Sample {
     chain: usize,
@@ -19,6 +36,56 @@ struct Sample {
 }
 
 impl Cadence {
+    pub fn begin_source_benchmark(start: Instant) {
+        if std::env::var_os("OPENPLAYER_WINDOWS_SMOKE_PROFILE").is_none_or(|v| v != "benchmark")
+            || std::env::var_os("OPENPLAYER_FRAME_TIMINGS").is_none_or(|v| v != "1")
+        {
+            return;
+        }
+        if let Some(root) = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            let _ = SOURCE_TIMINGS.set(SourceTimings {
+                start,
+                path: root.join("source-presents-ns.json"),
+                submitted_ns: Mutex::new(Vec::with_capacity(MAX_PRESENTS)),
+            });
+        }
+    }
+
+    pub fn benchmark_enabled() -> bool {
+        SOURCE_TIMINGS.get().is_some()
+    }
+
+    pub fn record_source_present() {
+        if let Some(timings) = SOURCE_TIMINGS.get() {
+            let elapsed = timings.start.elapsed().as_nanos() as u64;
+            let mut samples = timings
+                .submitted_ns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if samples.len() < MAX_PRESENTS {
+                samples.push(elapsed);
+            }
+        }
+    }
+
+    /// Called after the GPUI event loop returns. No I/O on the rendering path.
+    pub fn finish_source_benchmark() {
+        if let Some(timings) = SOURCE_TIMINGS.get() {
+            let samples = timings
+                .submitted_ns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = std::fs::File::create_new(&timings.path)
+                .and_then(|mut file| writeln!(file, "{samples:?}"))
+            {
+                eprintln!("OpenPlayer frame benchmark: {error}");
+            }
+        }
+    }
+
     pub fn from_environment() -> Option<Self> {
         std::env::var_os("OPENPLAYER_XEMFG_TRACE")
             .is_some_and(|v| v == "1")

@@ -78,7 +78,6 @@ impl PlayerView {
         let zh = locale::resolve_language(&self.ui.language) == "zh-CN";
         let history = self.controller.plugin_history();
         let private = self.controller.private_session();
-        let playing = self.ui.advancing;
         let directory = matches!(req.action, PickFolder | Relocate { .. } | Export { .. })
             || matches!(&req.action,Scan{folder,..} if folder.is_empty());
         let picker = (directory || matches!(req.action, Picture { .. } | Restore)).then(|| {
@@ -179,7 +178,6 @@ impl PlayerView {
                         cancelled: &job.cancelled,
                         progress: &job.progress,
                         history: &history,
-                        playing,
                     };
                     let ctx = engine::Request {
                         scan,
@@ -319,7 +317,6 @@ impl PlayerView {
 impl PlayerView {
     fn refresh_background(&self, catalog: Active, zh: bool, cx: &mut Context<Self>) {
         let history = self.controller.plugin_history();
-        let playing = self.ui.advancing;
         let store = catalog.store.clone();
         let work = Arc::new(Work::default());
         let task = cx.background_executor().spawn(async move {
@@ -356,7 +353,6 @@ impl PlayerView {
                     cancelled: &work.cancelled,
                     progress: &work.progress,
                     history: &history,
-                    playing,
                 },
                 zh,
                 private: false,

@@ -57,8 +57,16 @@ impl Slot {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn cover(root: &Path, path: &Path) -> Option<Self> {
-        let metadata = fs::metadata(path).ok()?;
+        Self::cover_from_metadata(root, path, &fs::metadata(path).ok()?)
+    }
+
+    pub(super) fn cover_from_metadata(
+        root: &Path,
+        path: &Path,
+        metadata: &fs::Metadata,
+    ) -> Option<Self> {
         if !metadata.is_file() {
             return None;
         }

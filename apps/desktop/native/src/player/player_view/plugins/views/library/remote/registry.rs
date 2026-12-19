@@ -16,6 +16,7 @@ struct Plugin {
     approval: String,
     store: Arc<Store>,
     declarations: Vec<SourceDeclaration>,
+    registry: std::sync::Weak<crate::plugins::PluginRegistry>,
     browser: bool,
     /// (account, recipient package+approval hash)
     grants: HashSet<(String, String)>,
@@ -30,6 +31,7 @@ impl Plugin {
             approval: approval.into(),
             store: Store::get(root, &manifest.id),
             declarations: manifest.media_sources.clone(),
+            registry: Default::default(),
             browser: manifest.permissions.contains(&Permission::BrowserSelection),
             grants: HashSet::new(),
             sessions: HashMap::new(),
@@ -65,7 +67,13 @@ fn sync(root: &Path, enabled: Vec<Plugin>) {
                 .any(|p| p.id == old.id && p.approval == old.approval)
     });
     for plugin in enabled {
-        registry.entry(plugin.store.path.clone()).or_insert(plugin);
+        // Keep grants/registrations on an identical approval, but refresh the
+        // weak snapshot after a rescan so stale Wasm is never kept alive.
+        if let Some(old) = registry.get_mut(&plugin.store.path) {
+            old.registry = plugin.registry;
+        } else {
+            registry.insert(plugin.store.path.clone(), plugin);
+        }
     }
     let active = registry
         .values()
@@ -89,7 +97,9 @@ impl super::super::PlayerView {
                     && self.is_plugin_enabled(registry, &manifest.id)
                     && let Some(approval) = registry.approval_key(&manifest.id)
                 {
-                    enabled.push(Plugin::new(&root, manifest, approval));
+                    let mut plugin = Plugin::new(&root, manifest, approval);
+                    plugin.registry = Arc::downgrade(registry);
+                    enabled.push(plugin);
                 }
             }
         }
@@ -102,6 +112,36 @@ pub(super) fn declared(store: &Store, id: &str) -> Result<Protocol> {
         .get(&store.path)
         .and_then(|p| p.protocol(id))
         .context("Source provider unavailable")
+}
+
+pub(super) fn planned(store: &Store, source: &Source, secret: &str) -> Result<Arc<dyn Provider>> {
+    let path = store.path.clone();
+    let declaration = source.declaration.clone();
+    let principal = plugins().get(&path).context("Source disabled")?.principal();
+    Ok(openplayer_sources::planned_provider(
+        &source.endpoint,
+        secret,
+        move |request| {
+            let (snapshot, id, approval) = {
+                let registry = plugins();
+                let current = registry
+                    .get(&path)
+                    .filter(|p| p.principal() == principal)
+                    .ok_or(openplayer_sources::Error::Forbidden)?;
+                (
+                    current
+                        .registry
+                        .upgrade()
+                        .ok_or(openplayer_sources::Error::Forbidden)?,
+                    current.id.clone(),
+                    current.approval.clone(),
+                )
+            };
+            snapshot
+                .plan_source(&id, &approval, &declaration, &request)
+                .map_err(|_| openplayer_sources::Error::InvalidInput)
+        },
+    )?)
 }
 
 pub(super) fn supports(store: &Store, protocol: Protocol) -> bool {
@@ -338,6 +378,116 @@ mod tests {
     use super::super::tests::add_account;
     use super::*;
     use openplayer_plugin_sdk::LocalizedText;
+
+    #[test]
+    #[ignore = "build tools/plugin-cli/examples/http-source with the plugin CLI first"]
+    fn independent_wasm_source_end_to_end() -> Result<()> {
+        use openplayer_plugin_sdk::{CatalogAction, ViewCommand, ViewEvent, ViewRequest};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tools/plugin-cli/examples/http-source/target/openplayer");
+        let runtime = Arc::new(crate::plugins::PluginRegistry::load(&example));
+        let id = "example.http-source";
+        let manifest = runtime
+            .plugin(id)
+            .context("Run openplayer-plugin test tools/plugin-cli/examples/http-source")?;
+        let approval = runtime.approval_key(id).unwrap();
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("plugins");
+        let mut plugin = Plugin::new(&root, manifest, approval);
+        plugin.registry = Arc::downgrade(&runtime);
+        let store = plugin.store.clone();
+        sync(&root, vec![plugin]);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("http://{}/api/", listener.local_addr()?);
+        let request = ViewRequest {
+            action: "open".into(),
+            event: ViewEvent::Click {
+                id: "connect".into(),
+            },
+            fields: [("address".into(), endpoint.clone())].into(),
+            ..Default::default()
+        };
+        let response = runtime.dispatch_view(id, request)?;
+        let Some(ViewCommand::Catalog { request }) = response.command else {
+            anyhow::bail!("missing catalog command")
+        };
+        let CatalogAction::Connect {
+            protocol,
+            endpoint: address,
+            ..
+        } = &request.action
+        else {
+            anyhow::bail!("missing connect")
+        };
+        assert_eq!(protocol, "shows");
+        assert_eq!(address, &endpoint);
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            for (prefix, body) in [
+                (
+                    "GET /api/collection?",
+                    r#"{"count":1,"videos":[{"id":"movie-7","title":"Sample"}]}"#,
+                ),
+                (
+                    "GET /api/media/movie-7 ",
+                    r#"{"id":"movie-7","title":"Sample"}"#,
+                ),
+            ] {
+                let (mut socket, _) = listener.accept()?;
+                socket.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                assert!(line.starts_with(prefix), "{line}");
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+            Ok(())
+        });
+        let mut account = Source {
+            declaration: protocol.clone(),
+            endpoint: endpoint.clone(),
+            protocol: "plugin".into(),
+            label: "Example".into(),
+            ..Default::default()
+        };
+        account.id = account_key(&account);
+        let page = store.connect(account.clone(), None, &request.query, false)?;
+        assert_eq!(page.items[0].title, "Sample");
+        let text = serde_json::to_string(&page)?;
+        assert!(!text.contains("movie-7") && !text.contains("127.0.0.1"));
+        let response = runtime.dispatch_view(
+            id,
+            ViewRequest {
+                action: "open".into(),
+                state: response.state,
+                event: ViewEvent::Completed { text },
+                ..Default::default()
+            },
+        )?;
+        assert!(!response.components.is_empty());
+        let (_, row) = store.resolve_remote(&account.id, &page.items[0].id, true)?;
+        let provider = store.provider(&account)?;
+        let stream = provider.resolve(&row.locator, false)?;
+        assert_eq!(stream.url, format!("{endpoint}play/movie-7"));
+        server.join().unwrap()?;
+        sync(&root, vec![]);
+        assert!(!provider.is_active());
+        assert!(provider.resolve("movie-7", false).is_err());
+        Ok(())
+    }
 
     #[test]
     fn registrations_scope_grants_to_an_approved_package_and_connection() -> Result<()> {

@@ -48,6 +48,10 @@ Without that variable, check 2, 4, 9 and 16 views, pause, zoom, synchronized see
 
 Before timing a warm folder, check a mix of portrait and landscape clips against individual previews. Repeat after hovering, resorting and relaunching. Check that **Show in folder** selects the requested filename, including spaces and non-ASCII characters.
 
+Include a clip with a long black opening, a portrait encoded using a rotation tag, and a clip with two distinct scenes. Check the duration badge, the first hover frame and both ends of the scrub range. Move quickly to a second card while the first seek runs. No frames should carry over. With reduced motion enabled the cards should remain still. Run `measure_cover_loading` with the same `OPENPLAYER_COVER_SAMPLES` directory on each build. The timing starts after the hover delay. Use the ignored `inspect_sampled_previews` test with a disposable `OPENPLAYER_COVER_OUTPUT` directory to inspect the selected covers and two fixed positions.
+
+For Windows, run the [registration-free probe](../../tools/windows-thumbnail-provider/README.md) against the packaged DLL and the system provider. Keep the first extraction separate from repeated calls. Run `apps/desktop/scripts/test-windows-thumbnails.ps1` to test installation and restoration in a temporary registry namespace. On a test profile, also check fresh Explorer filenames with and without the optional component and after an OTA update.
+
 For Windows 2.3 and later, stage the full installer and the smaller update with both checksums. Check the HTTP request log for a matching libmpv and confirm it requests only the smaller package. With a missing or different runtime the client should choose the full installer. Standalone execution of the smaller package must leave the installation unchanged.
 
 For an installed update, throttle the download and check the byte counter, percentage and speed. Interrupt a transfer and corrupt a package separately. Neither failure should launch setup. Retry a valid update, check that exactly one updated player opens and verify the retained settings. Run the interactive installer separately to check the normal finish page.

@@ -18,6 +18,7 @@ use std::{
     },
     time::Duration,
 };
+mod capability;
 pub(super) mod controls;
 mod feed;
 pub(in crate::player::player_view) mod library;
@@ -309,9 +310,20 @@ impl PlayerView {
     }
 
     fn guest_event(&mut self, event: ViewEvent, cx: &mut Context<Self>) {
+        self.scoped_guest_event(event, None, cx);
+    }
+
+    fn scoped_guest_event(
+        &mut self,
+        event: ViewEvent,
+        delivery: Option<capability::Scope>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(registry) = self.plugins.registry.clone() else {
             return;
         };
+        let click =
+            matches!(event, ViewEvent::Click { .. }).then(|| capability::Scope::capture(self));
         let Some(view) = &mut self.plugins.view else {
             return;
         };
@@ -379,8 +391,13 @@ impl PlayerView {
                     return;
                 };
                 view.working = false;
-                let result = response
-                    .and_then(|response| this.apply_guest_response(response, fields, source, cx));
+                if delivery.is_some_and(|scope| !scope.valid(this)) {
+                    this.guest_event(ViewEvent::Cancelled, cx);
+                    return;
+                }
+                let result = response.and_then(|response| {
+                    this.apply_guest_response(response, fields, source, click, cx)
+                });
                 if let Err(error) = result
                     && let Some(view) = &mut this.plugins.view
                 {
@@ -399,8 +416,15 @@ impl PlayerView {
         response: ViewResponse,
         fields: BTreeMap<String, String>,
         source: Option<String>,
+        click: Option<capability::Scope>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        if matches!(response.command, Some(ViewCommand::CallCapability { .. }))
+            && !click.as_ref().is_some_and(|scope| scope.valid(self))
+        {
+            self.guest_event(ViewEvent::Cancelled, cx);
+            return Ok(());
+        }
         let view = self.plugins.view.as_mut().context("View closed")?;
         if view.library.is_some() || view.catalog.is_some() {
             ensure!(
@@ -483,6 +507,10 @@ impl PlayerView {
         let exported = matches!(command, ViewCommand::Export { .. });
         let mut listing_folder = None;
         let task = match command {
+            ViewCommand::CallCapability { request } => {
+                self.call_local_capability(request, click.context("Missing user click")?, cx);
+                return Ok(());
+            }
             ViewCommand::Catalog { .. } => unreachable!(),
             ViewCommand::ListMedia {
                 folder,

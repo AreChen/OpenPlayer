@@ -7,7 +7,7 @@ use serde_json::Value;
 // Nesting, collection sizes and the whole encoded value are limited independently.
 const MAX_ITEMS: usize = 512;
 const MAX_TEXT: usize = 65_536;
-const MAX_DATA_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_DATA_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(

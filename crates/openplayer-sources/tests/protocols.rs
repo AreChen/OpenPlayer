@@ -462,3 +462,83 @@ fn jellyfin_episode_points_to_series_primary_and_landscape_art() {
     drop(registration);
     assert_eq!(provider.backdrop("show").unwrap_err(), Error::Forbidden);
 }
+
+#[test]
+fn independent_provider_maps_custom_fields_and_scopes_transport() {
+    use openplayer_plugin_sdk::{SourcePlan, SourceRequest};
+    use openplayer_sources::{Registration, planned_provider};
+    let item = json!({"uid":"video-1","title":"Example", "durationMs":111});
+    let page = json!({"data":{"videos":[item],"count":2}});
+    let server = Mock::new(
+        Protocol::Plugin,
+        vec![
+            response(page.to_string()),
+            response(page.to_string()),
+            response(item.to_string()),
+        ],
+    );
+    let source = planned_provider(&server.config.endpoint, &server.config.secret, |request| {
+        let mut plan = SourcePlan::default();
+        plan.path = match request {
+            SourceRequest::List {
+                parent,
+                offset,
+                limit,
+            } => {
+                assert_eq!((parent.as_str(), offset, limit), ("folder", 1, 1));
+                plan.query.insert("index".into(), offset.to_string());
+                "api/videos".into()
+            }
+            SourceRequest::Search { text, .. } => {
+                plan.query.insert("term".into(), text);
+                "find".into()
+            }
+            SourceRequest::Metadata { id } => format!("meta/{id}"),
+            SourceRequest::Poster { .. } => "../escaped".into(),
+            SourceRequest::Resolve { id } => format!("stream/{id}"),
+        };
+        for (key, value) in [
+            ("items", "/data/videos"),
+            ("total", "/data/count"),
+            ("id", "/uid"),
+            ("name", "/title"),
+        ] {
+            plan.fields.insert(key.into(), value.into());
+        }
+        Ok(plan)
+    })
+    .unwrap();
+    let registration = Registration::default();
+    let provider = registration.bind(source);
+    let listing = provider.list("folder", 1, 1).unwrap();
+    assert_eq!(listing.total, 2);
+    let request = server.next("GET /op/api/videos?index=1 ");
+    assert!(
+        request
+            .to_lowercase()
+            .contains("authorization: bearer fixture")
+    );
+    assert_eq!(listing.items[0].id, "video-1");
+    assert!(!serde_json::to_string(&listing).unwrap().contains("fixture"));
+    assert_eq!(
+        provider.search("A & B", 0, 1).unwrap().items[0].name,
+        "Example"
+    );
+    server.next("GET /op/find?term=A+%26+B ");
+    assert_eq!(provider.metadata("video-1").unwrap().duration_ms, Some(111));
+    server.next("GET /op/meta/video-1 ");
+    let resolved = provider.resolve("video-1", false).unwrap();
+    assert_eq!(
+        resolved.url,
+        format!("{}/stream/video-1", server.config.endpoint)
+    );
+    assert_eq!(resolved.headers[0].1, "Bearer fixture");
+    assert!(provider.poster("video-1").is_err());
+    assert!(provider.resolve("../evil", false).is_err());
+    assert!(provider.resolve("video-1", true).is_err());
+    drop(registration);
+    assert!(matches!(
+        provider.resolve("video-1", false),
+        Err(Error::Forbidden)
+    ));
+}

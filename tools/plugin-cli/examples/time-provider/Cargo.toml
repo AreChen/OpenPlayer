@@ -1,0 +1,20 @@
+[package]
+name = "openplayer-time-provider"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+openplayer-plugin-sdk = { path = "../../../../crates/openplayer-plugin-sdk" }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+strip = true
+lto = true
+panic = "abort"

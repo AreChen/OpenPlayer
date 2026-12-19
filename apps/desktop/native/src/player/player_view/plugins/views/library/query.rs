@@ -1,5 +1,6 @@
 use super::{store::*, *};
 use crate::player::search::{Query, SearchIndex};
+use openplayer_catalog::{Card, cards};
 use openplayer_plugin_sdk::{CatalogItem as Item, CatalogPage, CatalogQuery, Section};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -172,14 +173,16 @@ impl Index {
     }
     pub fn collections(&self, rows: &[&Record]) -> BTreeMap<String, (String, Vec<String>)> {
         let mut groups: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-        let eligible: HashSet<_> = rows.iter().map(|r| r.id.as_str()).collect();
-        for (name, ids) in &self.config.collections {
-            let members = ids
-                .iter()
-                .filter(|id| eligible.contains(id.as_str()))
-                .cloned()
-                .collect();
-            groups.insert(key('c', &[name]), (name.clone(), members));
+        if !self.config.collections.is_empty() {
+            let eligible: HashSet<_> = rows.iter().map(|r| r.id.as_str()).collect();
+            for (name, ids) in &self.config.collections {
+                let members = ids
+                    .iter()
+                    .filter(|id| eligible.contains(id.as_str()))
+                    .cloned()
+                    .collect();
+                groups.insert(key('c', &[name]), (name.clone(), members));
+            }
         }
         for row in rows {
             let auto = &row.meta.collection;
@@ -279,23 +282,19 @@ impl Index {
                 .collect(),
             ..Default::default()
         };
-        let needle = Query::new(&q.text);
         let unit = t("集", "episodes");
-        let mut counts = BTreeMap::new();
-        for row in self.records.values() {
-            *counts.entry(&row.source).or_insert(0u32) += 1;
-        }
+        let mut counts = BTreeMap::<_, u32>::new();
         for source in self
             .config
             .sources
             .values()
             .filter(|s| !s.account.is_empty())
         {
-            let imported = counts.get(&source.id).copied().unwrap_or_default();
+            let imported = self.newest.count(&source.id);
             *counts.entry(&source.account).or_default() += imported;
         }
         for s in self.config.sources.values() {
-            let count = counts.get(&s.id).copied().unwrap_or_default();
+            let count = self.newest.count(&s.id) + counts.get(&s.id).copied().unwrap_or_default();
             page.sources.push(Item {
                 id: s.id.clone(),
                 title: s.label.clone(),
@@ -330,6 +329,30 @@ impl Index {
             page.total = page.sources.len() as u32;
             return Ok(page);
         }
+        if q.section == Section::Browse {
+            // Hold one bounded-by-record-count projection. Locale, privacy
+            // and spoiler visibility are evaluated on the requested page.
+            let shape = CatalogQuery {
+                offset: 0,
+                limit: 0,
+                reveal: false,
+                ..q.clone()
+            };
+            let (total, window) = self.pages.window(shape, offset, limit, || self.browse(q));
+            page.total = total as u32;
+            page.items = window
+                .into_iter()
+                .map(|card| {
+                    let row = &self.records[self.newest.id_at(card.position)];
+                    if card.count > 0 {
+                        self.series_card(row, card.count, unit)
+                    } else {
+                        self.display(row, reveal, false)
+                    }
+                })
+                .collect();
+            return Ok(page);
+        }
         if q.section == Section::Detail {
             let item = self.entry(&q.item)?;
             let mut feature = self.display(item, reveal, true);
@@ -346,7 +369,7 @@ impl Index {
                         && (own_group.is_none() || own_group != other.series_key())
                 })
                 .collect();
-            let groups = group_series(&mut candidates, &Query::default());
+            let groups = group_series(&mut candidates);
             let mut related: Vec<_> = candidates
                 .iter()
                 .copied()
@@ -397,6 +420,7 @@ impl Index {
             page.feature = Some(feature);
             return Ok(page);
         }
+        let needle = Query::new(&q.text);
         let mut rows: Vec<&Record> = self
             .newest
             .iter()
@@ -473,7 +497,7 @@ impl Index {
             let feature = playing.first().or_else(|| rows.iter().find(|r| !r.missing));
             page.feature = feature.map(|r| self.display(r, reveal, true));
             let mut recent = rows.clone();
-            let groups = group_series(&mut recent, &Query::default());
+            let groups = group_series(&mut recent);
             for (label, selection) in [
                 (
                     t("继续观看", "Continue watching"),
@@ -517,15 +541,29 @@ impl Index {
             page.total = rows.len() as u32;
             return Ok(page);
         }
+        self.sort_rows(q, &mut rows, |r| r);
+        page.total = rows.len() as u32;
+        page.items = rows
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|r| self.display(r, reveal, false))
+            .collect();
+        Ok(page)
+    }
+
+    fn sort_rows<'a, T>(&self, q: &CatalogQuery, rows: &mut [T], row: impl Fn(&T) -> &'a Record) {
         let grouped = q.section == Section::Browse && q.order != "flat" && q.season.is_none();
-        let sort_meta = |r: &&Record| {
+        let sort_meta = |item: &T| {
+            let r = row(item);
             if grouped && let Some(show) = self.show(r) {
                 return (show.meta.year, show.meta.rating);
             }
             (r.meta.year, r.meta.rating)
         };
         if q.section == Section::Episodes || q.order == "episode" {
-            rows.sort_by_key(|r| {
+            rows.sort_by_key(|item| {
+                let r = row(item);
                 (
                     r.meta.season,
                     r.meta.episode.or(r.meta.absolute_episode),
@@ -533,17 +571,18 @@ impl Index {
                 )
             });
         } else if q.section == Section::Continue {
-            rows.sort_by_key(|r| std::cmp::Reverse(r.played));
+            rows.sort_by_key(|item| std::cmp::Reverse(row(item).played));
         } else {
             match q.order.as_str() {
-                "name" => rows.sort_by_key(|r| {
+                "name" => rows.sort_by_key(|item| {
+                    let r = row(item);
                     if grouped && !r.meta.series.is_empty() {
                         r.meta.series.as_str()
                     } else {
                         r.title()
                     }
                 }),
-                "year" => rows.sort_by_key(|r| sort_meta(r).0),
+                "year" => rows.sort_by_key(|item| sort_meta(item).0),
                 "rating" => rows.sort_by(|a, b| {
                     sort_meta(b)
                         .1
@@ -553,19 +592,49 @@ impl Index {
                 _ => (),
             }
         }
-        let groups = if grouped {
-            group_series(&mut rows, &needle)
-        } else {
-            HashMap::new()
+    }
+
+    fn browse<'a>(&'a self, q: &CatalogQuery) -> Vec<Card> {
+        let needle = Query::new(&q.text);
+        let scoped = !(q.source.is_empty() && q.library.is_empty() && q.category.is_empty());
+        let grouped = q.order != "flat" && q.season.is_none();
+        let rows = self.newest.iter().enumerate().filter_map(|(position, id)| {
+            let r = &self.records[id];
+            ((!scoped || self.matches_source(q, r))
+                && q.season.is_none_or(|season| r.meta.season == Some(season))
+                && (needle.is_empty() || needle.matches_index(&r.search)))
+            .then_some((position, r))
+        });
+        let mut matched = HashMap::new();
+        let group = |row: &'a Record| {
+            if !grouped {
+                return None;
+            }
+            let key = row.series_key()?;
+            let series = row.meta.series.as_str();
+            // Episode-specific hits stay playable, series matches become folders.
+            if !needle.is_empty()
+                && !*matched
+                    .entry((series, &row.meta.genres))
+                    .or_insert_with(|| {
+                        needle.matches(series)
+                            || needle.matches_index(&SearchIndex::new(
+                                &[series, &row.meta.genres.join(" ")],
+                                "",
+                            ))
+                    })
+            {
+                return None;
+            }
+            Some((key, cover_priority(row)))
         };
-        page.total = rows.len() as u32;
-        page.items = rows
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .map(|r| self.card(r, &groups, reveal, unit))
-            .collect();
-        Ok(page)
+        if matches!(q.order.as_str(), "episode" | "name" | "year" | "rating") {
+            let mut rows = rows.collect::<Vec<_>>();
+            self.sort_rows(q, &mut rows, |(_, row)| row);
+            cards(rows, group)
+        } else {
+            cards(rows, group)
+        }
     }
 
     fn card(&self, row: &Record, groups: &SeriesGroups<'_>, reveal: bool, unit: &str) -> Item {
@@ -581,28 +650,12 @@ impl Index {
 
 type SeriesGroups<'a> = HashMap<SeriesKey<'a>, (u32, &'a Record)>;
 
-fn group_series<'a>(rows: &mut Vec<&'a Record>, needle: &Query) -> SeriesGroups<'a> {
+fn group_series<'a>(rows: &mut Vec<&'a Record>) -> SeriesGroups<'a> {
     let mut groups = HashMap::new();
-    let mut matched = HashMap::new();
     rows.retain(|&row| {
         let Some(key) = row.series_key() else {
             return true;
         };
-        let series = row.meta.series.as_str();
-        // Keep episode-specific hits playable, collapse matches on a series title.
-        if !needle.is_empty()
-            && !*matched
-                .entry((series, &row.meta.genres))
-                .or_insert_with(|| {
-                    needle.matches(series)
-                        || needle.matches_index(&SearchIndex::new(
-                            &[series, &row.meta.genres.join(" ")],
-                            "",
-                        ))
-                })
-        {
-            return true;
-        }
         // A match or a manual cover may exist on just one episode.
         // Preserve sort order while choosing the best available artwork.
         let (count, cover) = groups.entry(key).or_insert((0, row));

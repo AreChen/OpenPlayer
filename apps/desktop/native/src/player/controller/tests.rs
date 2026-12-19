@@ -14,6 +14,138 @@ fn test_controller(directory: &Path) -> Result<Controller> {
     Ok(Controller::with_storage(directory.to_owned(), Vec::new()))
 }
 
+#[cfg(windows)]
+#[test]
+fn initial_video_clock_releases_on_present_timeout_or_audio_and_respects_pause() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut player = test_controller(profile.path())?;
+    let mpv = Arc::new(Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")
+    })?);
+    player.current = Some(Media::local("movie.mp4".to_owned()));
+    player.mpv = Some(mpv.clone());
+    player.ui.loaded = true;
+
+    player.prepare_first_frame(&mpv)?;
+    assert!(mpv.get_property::<bool>("pause")? && player.needs_poll());
+    player.release_startup_clock();
+    assert!(!mpv.get_property::<bool>("pause")?);
+
+    player.prepare_first_frame(&mpv)?;
+    player.execute(PlaybackCommand::TogglePlayback)?;
+    player.release_startup_clock();
+    assert!(mpv.get_property::<bool>("pause")?);
+    player.prepare_first_frame(&mpv)?;
+    player.execute(PlaybackCommand::SetPaused(true))?;
+    player.release_startup_clock();
+    assert!(mpv.get_property::<bool>("pause")?);
+
+    player.prepare_first_frame(&mpv)?;
+    player.ui.loaded = false;
+    player.refresh(player.first_frame_deadline.unwrap())?;
+    assert!(!mpv.get_property::<bool>("pause")?);
+    player.prepare_first_frame(&mpv)?;
+    player.ui.audio_only = true;
+    player.refresh(Instant::now())?;
+    assert!(!mpv.get_property::<bool>("pause")?);
+    player.prepare_first_frame(&mpv)?;
+    player.execute(PlaybackCommand::Stop)?;
+    assert!(player.first_frame_deadline.is_none());
+    player.detach_playback_core();
+    player.current = Some(Media::stream(PUBLIC_STREAM.into(), "Live".into()));
+    player.prepare_first_frame(&mpv)?;
+    assert!(player.first_frame_deadline.is_none());
+    Ok(())
+}
+
+#[test]
+fn pending_history_resumes_immediately_and_cannot_refill_a_cleared_list() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    let movie = profile.path().join("saved.mp4");
+    fs::write(&movie, [])?;
+    let paths = vec![movie.to_string_lossy().into_owned()];
+    controller.execute(PlaybackCommand::Open(paths.clone()))?;
+    controller.ui.loaded = true;
+    controller.ui.duration = 100.;
+    controller.ui.position = 14.;
+    controller.persist_history();
+    let before = controller.plugin_history();
+    controller.ui.position = 46.;
+    controller.execute(PlaybackCommand::Open(paths))?;
+    assert_eq!(before[0].position, 14.);
+    assert_eq!(controller.pending_resume, Some(46.));
+    assert_eq!(controller.ui.history[0].position, 46.);
+    controller.ui.loaded = true;
+    controller.ui.duration = 100.;
+    controller.ui.position = 48.;
+    controller.persist_history();
+    controller.action("clearHistory", Value::Null)?;
+    assert!(controller.plugin_history().is_empty());
+    drop(controller);
+    let restored = test_controller(profile.path())?;
+    assert!(restored.ui.history.is_empty());
+    Ok(())
+}
+
+#[test]
+fn late_subtitle_discovery_keeps_manual_selection_and_cancels_on_stop() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let file = profile.path().join("scene.y4m");
+    let mut data = b"YUV4MPEG2 W16 H16 F5:1 Ip A1:1 C420jpeg\n".to_vec();
+    for _ in 0..40 {
+        data.extend_from_slice(b"FRAME\n");
+        data.extend([80; 384]);
+    }
+    fs::write(&file, data)?;
+    let mut controller = Controller::with_storage(profile.path().into(), vec![file]);
+    let mpv = Arc::new(Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")?;
+        init.set_option("sub-auto", "no")?;
+        init.set_option("keep-open", true)
+    })?);
+    controller.attach_playback_core(mpv.clone())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !controller.ui.loaded || controller.subtitles_pending() {
+        controller.refresh(Instant::now())?;
+        anyhow::ensure!(Instant::now() < deadline, "media load timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    controller.execute(PlaybackCommand::SetPaused(true))?;
+    let path = controller.current.as_ref().unwrap().source.clone();
+    fs::write(
+        profile.path().join("scene-zh.srt"),
+        b"1\n00:00:00,000 --> 00:00:02,000\nHello\n",
+    )?;
+    controller
+        .sidecars
+        .request(controller.media_generation(), path.clone(), None);
+    controller.select_track("subtitle", None)?;
+    assert!(controller.subtitles_pending() && controller.needs_poll());
+    while controller.subtitles_pending() {
+        controller.refresh(Instant::now())?;
+        anyhow::ensure!(Instant::now() < deadline, "subtitle discovery timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(controller.sidecar_tracks.len(), 1);
+    assert!(
+        !controller
+            .ui
+            .tracks
+            .iter()
+            .any(|t| t.kind == "sub" && t.selected)
+    );
+    controller
+        .sidecars
+        .request(controller.media_generation(), path, None);
+    controller.execute(PlaybackCommand::Stop)?;
+    assert!(!controller.subtitles_pending());
+    assert!(!controller.subtitle_selected());
+    Ok(())
+}
+
 #[test]
 fn snapshot_does_not_flush_pending_settings() -> Result<()> {
     let profile = tempfile::tempdir()?;
