@@ -118,7 +118,7 @@ impl PlayerView {
         } else if media::is_background(tool) {
             let policy = self.control.policy.clone();
             let name = tool.to_owned();
-            self.control.jobs.push(Arc::downgrade(&cancel));
+            self.control.track_job(&cancel, usize::MAX);
             cx.background_executor().spawn(async move {
                 media::run(&policy, &name, args, &|| cancel.load(Ordering::Acquire))
             })

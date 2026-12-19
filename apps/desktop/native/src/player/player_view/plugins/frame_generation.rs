@@ -134,6 +134,7 @@ impl Panel {
 impl PluginPanel {
     pub(in crate::player::player_view) fn reset_enhancement_support(&mut self) {
         self.enhancement_support = None;
+        self.release_ready_session();
         for panel in [&mut self.frame_generation, &mut self.neural_rendering]
             .into_iter()
             .flatten()
@@ -163,7 +164,15 @@ impl PluginPanel {
         }
     }
 
+    // A finished session can still be waiting for its first draw. Never
+    // abandon a pending receiver: it serializes vendor initialization.
+    fn release_ready_session(&mut self) {
+        self.enhancement_start
+            .take_if(|start| start.result.is_some());
+    }
+
     pub(in crate::player::player_view) fn stop_video_effects(&mut self) {
+        self.release_ready_session();
         for panel in [&mut self.frame_generation, &mut self.neural_rendering]
             .into_iter()
             .flatten()
@@ -1241,6 +1250,9 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Result<bool> {
         let config = self.enhancement_config();
+        if config.is_none() || self.renderer.is_none() || !window.visibility().is_visible() {
+            self.plugins.release_ready_session();
+        }
         let Some(renderer) = &mut self.renderer else {
             return Ok(false);
         };
@@ -1423,6 +1435,7 @@ impl PlayerView {
         #[cfg(test)]
         eprintln!("CADENCE initializing GPU session");
         let initialize = renderer.prepare_enhancement(window)?;
+        let generation = self.controller.media_generation();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let config = config.clone();
         let request = config.clone();
@@ -1466,7 +1479,13 @@ impl PlayerView {
                 .context("The GPU initialization worker exited")
                 .and_then(|result| result);
             let _ = view.update(cx, |view, cx| {
-                let still_selected = view.enhancement_config();
+                let still_selected = (view.controller.media_generation() == generation
+                    && view.renderer.is_some()
+                    && view.ui.loaded
+                    && !view.ui.audio_only
+                    && view.plugins.enhancement_support == Some(true))
+                .then(|| view.enhancement_config())
+                .flatten();
                 let slot = &mut view.plugins.enhancement_start;
                 if slot.as_ref().is_some_and(|start| {
                     still_selected

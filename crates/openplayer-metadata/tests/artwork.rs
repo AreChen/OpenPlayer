@@ -103,3 +103,34 @@ fn clear_cancels_pending_writes() {
     assert_eq!(cache.usage().unwrap(), 0);
     assert_eq!(cache.memory_usage(), 0);
 }
+
+#[test]
+fn shared_cache_separates_owners_and_releases_only_closed_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = ArtworkCache::shared(dir.path().join("a"), DEFAULT_DISK_BYTES);
+    let b = ArtworkCache::shared(dir.path().join("b"), 0);
+    let first = a.get_or_load("same", 16, sample).unwrap();
+    assert!(
+        b.get_or_load("same", 16, || anyhow::bail!("unrelated"))
+            .is_err()
+    );
+    let second = b.get_or_load("same", 16, sample).unwrap();
+    assert!(!Arc::ptr_eq(&first, &second));
+    a.release_memory();
+    assert_eq!(a.memory_usage(), 0);
+    assert_eq!(b.memory_usage(), 16 * 8 * 4);
+    assert!(
+        a.get_or_load("same", 16, || panic!("disk copy lost"))
+            .is_ok()
+    );
+    a.get_or_load("pending", 16, || {
+        a.release_memory();
+        sample()
+    })
+    .unwrap();
+    assert_eq!(a.memory_usage(), 0);
+    assert!(Arc::ptr_eq(
+        &second,
+        &b.get_or_load("same", 16, || panic!()).unwrap()
+    ));
+}

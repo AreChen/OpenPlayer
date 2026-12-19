@@ -2,15 +2,144 @@ use anyhow::{Context, Result, bail, ensure};
 use libmpv2::{Mpv, events::Event};
 use std::{
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
+    time::Duration,
 };
+
+#[cfg(not(windows))]
+use std::time::Instant;
+#[cfg(windows)]
+mod pipe;
 
 pub(super) enum Input {
     File(String),
     Relay(super::views::library::AudioRelay),
 }
 
+/// One extraction worker per speech session. At most one request is in flight.
+/// Replacing the decoder on seek also drops the old reply channel, so an
+/// in-progress read cannot be mistaken for the first window after the seek.
+pub(super) struct Decoder {
+    requests: SyncSender<(u64, u64)>,
+    replies: Receiver<Result<String>>,
+    pending: Option<(u64, u64)>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Decoder {
+    pub(super) fn new(input: Input, aid: i64) -> Result<Self> {
+        let (requests, work) = mpsc::sync_channel(1);
+        let (results, replies) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        std::thread::Builder::new()
+            .name("subtitle-audio".into())
+            .spawn(move || {
+                let mut reader = Reader::default();
+                loop {
+                    let (start, end) = match work.recv_timeout(Duration::from_secs(20)) {
+                        Ok(range) => range,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // Release the demuxer and any relay connection on a long pause.
+                            reader = Reader::default();
+                            let Ok(range) = work.recv() else { break };
+                            range
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    let reply = reader.read(&input, start, end, aid, &stop);
+                    if results.send(reply).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests,
+            replies,
+            pending: None,
+            cancelled,
+        })
+    }
+
+    pub(super) fn poll(&mut self, start: u64, end: u64) -> Result<Option<String>> {
+        if let Some(range) = self.pending {
+            ensure!(
+                range == (start, end),
+                "Audio window changed during extraction"
+            );
+        } else {
+            self.requests
+                .try_send((start, end))
+                .context("Submit audio window")?;
+            self.pending = Some((start, end));
+        }
+        match self.replies.try_recv() {
+            Ok(result) => {
+                self.pending = None;
+                result.map(Some)
+            }
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => bail!("Audio worker exited"),
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+struct Reader {
+    #[cfg(windows)]
+    stream: Option<pipe::Stream>,
+}
+
+impl Reader {
+    fn read(
+        &mut self,
+        input: &Input,
+        start_ms: u64,
+        end_ms: u64,
+        aid: i64,
+        cancelled: &AtomicBool,
+    ) -> Result<String> {
+        ensure!(
+            start_ms < end_ms && end_ms - start_ms <= 15000 && aid > 0,
+            "Invalid audio range or track"
+        );
+        ensure!(
+            !cancelled.load(Ordering::Relaxed),
+            "Cancelled audio decoding"
+        );
+        // The service JSON protocol in existing plugins requires hex. Keep PCM
+        // binary until this boundary and never pass the source or relay URL.
+        #[cfg(windows)]
+        {
+            if self
+                .stream
+                .as_ref()
+                .is_none_or(|stream| stream.cursor != start_ms)
+            {
+                self.stream = None;
+                self.stream = Some(pipe::Stream::open(input, start_ms, aid)?);
+            }
+            let stream = self.stream.as_mut().unwrap();
+            Ok(hex::encode(stream.read_until(end_ms, cancelled)?))
+        }
+        #[cfg(not(windows))]
+        {
+            legacy_audio(input, start_ms, end_ms, aid, cancelled)
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn audio(
     input: &Input,
     start_ms: u64,
@@ -18,14 +147,16 @@ pub(super) fn audio(
     aid: i64,
     cancelled: &AtomicBool,
 ) -> Result<String> {
-    ensure!(
-        start_ms < end_ms && end_ms - start_ms <= 15000 && aid > 0,
-        "Invalid audio range or track"
-    );
-    ensure!(
-        !cancelled.load(Ordering::Relaxed),
-        "Cancelled audio decoding"
-    );
+    Reader::default().read(input, start_ms, end_ms, aid, cancelled)
+}
+
+fn open_mpv(
+    input: &Input,
+    start_ms: u64,
+    end_ms: Option<u64>,
+    aid: i64,
+    output: &str,
+) -> Result<Mpv> {
     let (source, protocols) = match input {
         Input::File(path) => {
             ensure!(
@@ -38,8 +169,7 @@ pub(super) fn audio(
         // Never forward its URL, HTTP headers or credentials to the worker.
         Input::Relay(relay) => (relay.url(), "protocol_whitelist=[http,tcp,crypto]"),
     };
-    let dir = tempfile::tempdir()?;
-    let file = dir.path().join("audio.pcm");
+
     let mpv = Mpv::with_initializer(|init| {
         for (key, value) in [
             ("config", "no"),
@@ -54,7 +184,7 @@ pub(super) fn audio(
             ("vid", "no"),
             ("sid", "no"),
             ("stop-playback-on-init-failure", "yes"),
-            ("o", file.to_str().unwrap_or_default()),
+            ("o", output),
             ("of", "s16le"),
             ("oac", "pcm_s16le"),
             (
@@ -66,7 +196,7 @@ pub(super) fn audio(
         ] {
             init.set_option(key, value)?;
         }
-        if matches!(input, Input::Relay(_)) {
+        if matches!(input, Input::Relay(_)) || end_ms.is_none() {
             // Short look-ahead windows must not fill a second video cache.
             init.set_option("cache", "no")?;
             init.set_option("demuxer-readahead-secs", "0")?;
@@ -75,10 +205,36 @@ pub(super) fn audio(
         }
         init.set_option("aid", aid.to_string().as_str())?;
         init.set_option("start", format!("{:.3}", start_ms as f64 / 1000.).as_str())?;
-        init.set_option("end", format!("{:.3}", end_ms as f64 / 1000.).as_str())?;
+
+        if let Some(end_ms) = end_ms {
+            init.set_option("end", format!("{:.3}", end_ms as f64 / 1000.).as_str())?;
+        }
         Ok(())
     })?;
     mpv.command("loadfile", &[source])?;
+    Ok(mpv)
+}
+
+// Service workers ship for Windows x64. Retain the portable range decoder
+// for library relay tests on platforms without that service runtime.
+#[cfg(not(windows))]
+fn legacy_audio(
+    input: &Input,
+    start_ms: u64,
+    end_ms: u64,
+    aid: i64,
+    cancelled: &AtomicBool,
+) -> Result<String> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("audio.pcm");
+    let mpv = open_mpv(
+        input,
+        start_ms,
+        Some(end_ms),
+        aid,
+        file.to_str().unwrap_or_default(),
+    )?;
+
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         ensure!(
@@ -135,4 +291,68 @@ fn pcm_audio_range() {
         "{} hex bytes",
         pcm.len()
     );
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn fixture(dir: &Path) -> Input {
+        let path = dir.join("windows.wav");
+        let n = 32_000u32 * 20;
+        let mut wav = vec![];
+        wav.extend(b"RIFF");
+        wav.extend((n + 36).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data");
+        wav.extend(n.to_le_bytes());
+        for sec in 0..20 {
+            wav.resize(wav.len() + 32_000, sec + 1);
+        }
+        std::fs::write(&path, wav).unwrap();
+        Input::File(path.display().to_string())
+    }
+
+    #[test]
+    fn streamed_windows_keep_samples_across_boundaries_and_seeks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = fixture(dir.path());
+        let cancel = AtomicBool::new(false);
+        let mut reader = Reader::default();
+        // Distinct values per second make overlaps, skipped samples, stale
+        // replies and missing final packets immediately observable.
+        for (start, end) in [(0, 6), (6, 16), (16, 20), (2, 8)] {
+            let data = reader.read(&input, start * 1000, end * 1000, 1, &cancel)?;
+            let pcm = hex::decode(data)?;
+            assert_eq!(pcm.len(), (end - start) as usize * 32_000);
+            for (sec, block) in (start..end).zip(pcm.as_chunks::<32_000>().0) {
+                assert!(block.iter().all(|byte| *byte == sec as u8 + 1));
+            }
+        }
+        cancel.store(true, Ordering::Relaxed);
+        assert!(reader.read(&input, 8000, 9000, 1, &cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_with_backpressure_releases_the_extraction_worker() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut decoder = Decoder::new(fixture(dir.path()), 1)?;
+        let worker = Arc::downgrade(&decoder.cancelled);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while decoder.poll(0, 1000)?.is_none() {
+            ensure!(Instant::now() < deadline, "Audio did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // More audio is available than the pipe can hold. No subsequent
+        // receive should be required to release mpv and its file handle.
+        std::thread::sleep(Duration::from_millis(50));
+        drop(decoder);
+        while worker.strong_count() != 0 {
+            ensure!(Instant::now() < deadline, "Decoder did not stop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        dir.close()?;
+        Ok(())
+    }
 }

@@ -16,9 +16,20 @@ use std::{
 };
 use windows::core::Interface;
 use windows_sys::Win32::{
+    Foundation::{FreeLibrary, HMODULE},
     Storage::FileSystem::FILE_SHARE_READ,
     System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
 };
+
+// Until both symbol lookup and DESCRIBE succeed, nobody can own a session or
+// depend on a callback from this module.
+struct PendingModule(HMODULE);
+
+impl Drop for PendingModule {
+    fn drop(&mut self) {
+        unsafe { FreeLibrary(self.0) };
+    }
+}
 
 pub struct Provider {
     entry: Entry,
@@ -35,12 +46,15 @@ impl Provider {
         let digest = hex::encode(Sha256::digest(code));
         fs::create_dir_all(directory)?;
         let directory = directory.canonicalize()?;
-        let mut loaded = LOADED
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Plugin registry unavailable"))?;
-        let entry = if let Some(entry) = loaded.get(&digest) {
-            *entry
+        let registry = || {
+            LOADED
+                .get_or_init(Default::default)
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Plugin registry unavailable"))
+        };
+        let loaded = registry()?;
+        let (entry, pending) = if let Some(entry) = loaded.get(&digest) {
+            (*entry, None)
         } else {
             let cache = directory
                 .parent()
@@ -94,22 +108,33 @@ impl Provider {
             if module.is_null() {
                 return Err(io::Error::last_os_error()).context("Load native provider");
             }
-            let proc = unsafe { GetProcAddress(module, native::ENTRY.as_ptr().cast()) }
+            let module = PendingModule(module);
+            let proc = unsafe { GetProcAddress(module.0, native::ENTRY.as_ptr().cast()) }
                 .context("Missing native video entry point")?;
             let entry: Entry = unsafe { std::mem::transmute(proc) };
-            loaded.insert(digest, entry);
-            entry
+            (entry, Some(module))
         };
+        // Never call a third-party entry point under the registry lock.
         drop(loaded);
         let mut info = Call::new(op::DESCRIBE);
         invoke(entry, &mut info)?;
-        if crate::xefg::trace_enabled() {
-            eprintln!("Verified {stage} provider");
-        }
         ensure!(
             info.stage == stage && info.format == native::RGBA8 && info.abi == native::ABI,
             "Incompatible native video provider"
         );
+        if crate::xefg::trace_enabled() {
+            eprintln!("Verified {stage} provider");
+        }
+        let entry = if let Some(module) = pending {
+            // Concurrent verification of the same bytes must retain only one
+            // reference. Always use the winning module's address.
+            *registry()?.entry(digest).or_insert_with(|| {
+                std::mem::forget(module);
+                entry
+            })
+        } else {
+            entry
+        };
         Ok(Self {
             entry,
             stage,
@@ -180,5 +205,30 @@ impl Drop for Session {
         if let Err(error) = self.run(Call::new(op::DESTROY)) {
             eprintln!("Provider cleanup failed: {error:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    #[test]
+    fn missing_native_entry_releases_module_on_every_attempt() -> Result<()> {
+        // Windows maps an executable image without executing its entry point.
+        // Our own test binary has no provider export and requires no test DLL.
+        let code = fs::read(std::env::current_exe()?)?;
+        let temp = tempfile::tempdir()?;
+        let directory = temp.path().join("runtime");
+        let digest = hex::encode(Sha256::digest(&code));
+        let name: Vec<_> = format!("op-{digest}.dll\0").encode_utf16().collect();
+        for _ in 0..2 {
+            let error = unsafe { Provider::load(&directory, &code, native::FILTER) }
+                .err()
+                .expect("image has no video entry point");
+            assert_eq!(error.to_string(), "Missing native video entry point");
+            assert!(unsafe { GetModuleHandleW(name.as_ptr()) }.is_null());
+        }
+        Ok(())
     }
 }

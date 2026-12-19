@@ -66,9 +66,7 @@ pub(in crate::player::player_view) struct PreviewWorker(Arc<PreviewSession>);
 
 impl PreviewWorker {
     pub(in crate::player::player_view) fn new(private: PrivateCovers) -> Self {
-        static POOL: OnceLock<Option<Pool>> = OnceLock::new();
         Self(Arc::new(PreviewSession {
-            pool: POOL.get_or_init(start_worker).as_ref(),
             closed: Arc::default(),
             private,
         }))
@@ -87,7 +85,7 @@ impl PreviewWorker {
         if !supports_preview(&path) || self.0.closed.load(Ordering::Relaxed) {
             return None;
         }
-        let pool = self.0.pool?;
+        static LOOKUP: OnceLock<Arc<Queue>> = OnceLock::new();
         let (reply, receiver) = oneshot::channel();
         let request = Request {
             path,
@@ -98,12 +96,14 @@ impl PreviewWorker {
             reply,
             session_closed: self.0.closed.clone(),
         };
-        pool.lookup.push(request).then_some(receiver)
+        LOOKUP
+            .get_or_init(|| Queue::new("OpenPlayer cover cache", 1, lookup))
+            .push(request)
+            .then_some(receiver)
     }
 }
 
 struct PreviewSession {
-    pool: Option<&'static Pool>,
     closed: Arc<AtomicBool>,
     private: PrivateCovers,
 }
@@ -227,87 +227,113 @@ impl Request {
 }
 
 #[derive(Default)]
+struct Pending {
+    requests: VecDeque<Request>,
+    workers: usize,
+    waiting: usize,
+}
+
 struct Queue {
-    pending: Mutex<VecDeque<Request>>,
+    name: &'static str,
+    limit: usize,
+    run: fn(Request),
+    pending: Mutex<Pending>,
     ready: Condvar,
+    idle: Duration,
 }
 
 impl Queue {
-    fn push(&self, request: Request) -> bool {
+    fn new(name: &'static str, limit: usize, run: fn(Request)) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            limit,
+            run,
+            pending: Mutex::default(),
+            ready: Condvar::new(),
+            idle: Duration::from_secs(4),
+        })
+    }
+
+    fn push(self: &Arc<Self>, request: Request) -> bool {
         let Ok(mut pending) = self.pending.lock() else {
             return false;
         };
-        pending.retain(|job| !job.is_cancelled());
+        let queue = &mut pending.requests;
+        queue.retain(|job| !job.is_cancelled());
         if request.animated {
-            pending.retain(|job| {
+            queue.retain(|job| {
                 !job.animated || !Arc::ptr_eq(&job.session_closed, &request.session_closed)
             });
-            pending.push_front(request);
-        } else if pending.len() < MAX_PENDING + 1 {
-            pending.push_back(request);
+            queue.push_front(request);
+        } else if queue.len() < MAX_PENDING + 1 {
+            queue.push_back(request);
         } else {
             return false;
+        }
+        // Retirement and admission share a lock so a last worker cannot
+        // time out between enqueueing a request and waking it.
+        if pending.requests.len() > pending.waiting && pending.workers < self.limit {
+            let queue = self.clone();
+            if thread::Builder::new()
+                .name(self.name.into())
+                .spawn(move || queue.work())
+                .is_ok()
+            {
+                pending.workers += 1;
+            } else if pending.workers == 0 {
+                pending.requests.clear();
+                return false;
+            }
         }
         self.ready.notify_one();
         true
     }
 
-    fn take(&self) -> Option<Request> {
-        let pending = self.pending.lock().ok()?;
-        self.ready
-            .wait_while(pending, |q| q.is_empty())
-            .ok()?
-            .pop_front()
-    }
-}
-
-struct Pool {
-    lookup: Arc<Queue>,
-}
-
-fn start_worker() -> Option<Pool> {
-    let lookup = Arc::new(Queue::default());
-    let decode = Arc::new(Queue::default());
-    // Limit independent software decoders, each of which uses two codec threads.
-    let threads = thread::available_parallelism().map_or(2, |n| n.get().div_ceil(4).clamp(1, 3));
-    for n in 0..threads {
-        let queue = decode.clone();
-        if thread::Builder::new()
-            .name(format!("OpenPlayer preview {n}"))
-            .spawn(move || {
-                while let Some(request) = queue.take() {
-                    if !request.is_cancelled() {
-                        let frames = request.decode();
-                        let _ = request.reply.send(frames);
-                    }
-                }
-            })
-            .is_err()
-            && n == 0
-        {
-            return None;
+    fn work(&self) {
+        while let Ok(mut pending) = self.pending.lock() {
+            if pending.requests.is_empty() {
+                pending.waiting += 1;
+                let Ok((state, _)) = self
+                    .ready
+                    .wait_timeout_while(pending, self.idle, |p| p.requests.is_empty())
+                else {
+                    return;
+                };
+                pending = state;
+                pending.waiting -= 1;
+            }
+            let Some(request) = pending.requests.pop_front() else {
+                pending.workers -= 1;
+                return;
+            };
+            drop(pending);
+            if !request.is_cancelled() {
+                (self.run)(request);
+            }
         }
     }
-    // Cache hits must not wait behind a seek into a slow video.
-    let queue = lookup.clone();
-    thread::Builder::new()
-        .name("OpenPlayer cover cache".into())
-        .spawn(move || {
-            while let Some(mut request) = queue.take() {
-                if request.is_cancelled() {
-                    continue;
-                }
-                if !local_directory(&request.path) || !request.path.is_file() {
-                    let _ = request.reply.send(Vec::new());
-                } else if let Some(image) = request.lookup() {
-                    let _ = request.reply.send(vec![image]);
-                } else if !request.is_cancelled() {
-                    decode.push(request);
-                }
-            }
-        })
-        .ok()?;
-    Some(Pool { lookup })
+}
+
+// Cache hits never wait behind video seeks. Start software decoders only
+// on a miss, and let both pools release their threads when the browser idles.
+fn lookup(mut request: Request) {
+    static DECODE: OnceLock<Arc<Queue>> = OnceLock::new();
+    if !local_directory(&request.path) || !request.path.is_file() {
+        let _ = request.reply.send(Vec::new());
+    } else if let Some(image) = request.lookup() {
+        let _ = request.reply.send(vec![image]);
+    } else if !request.is_cancelled() {
+        DECODE
+            .get_or_init(|| {
+                let limit =
+                    thread::available_parallelism().map_or(2, |n| n.get().div_ceil(4).clamp(1, 3));
+                Queue::new("OpenPlayer preview", limit, |request| {
+                    let frames = request.decode();
+                    let _ = request.reply.send(frames);
+                })
+            })
+            .push(request);
+    }
 }
 
 impl Request {
@@ -432,6 +458,32 @@ mod tests {
     use std::{fs, time::SystemTime};
 
     use super::*;
+
+    #[test]
+    fn preview_workers_restart_after_idle() {
+        let mut queue = Queue::new("preview-idle-test", 1, |job| {
+            let _ = job.reply.send(Vec::new());
+        });
+        Arc::get_mut(&mut queue).unwrap().idle = Duration::from_millis(10);
+        for _ in 0..2 {
+            let (reply, mut receiver) = oneshot::channel();
+            assert!(queue.push(Request {
+                path: PathBuf::new(),
+                animated: false,
+                cache: None,
+                private: Default::default(),
+                slot: None,
+                reply,
+                session_closed: Arc::default(),
+            }));
+            let start = Instant::now();
+            while queue.pending.lock().unwrap().workers > 0 {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(receiver.try_recv().unwrap().is_empty());
+        }
+    }
 
     fn assert_similar(original: &[u8], decoded: &[u8]) {
         assert_eq!(decoded.len(), BYTES);

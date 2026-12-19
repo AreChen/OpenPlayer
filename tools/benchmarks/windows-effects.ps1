@@ -5,6 +5,7 @@ param(
     [string]$Runtimes = "$env:APPDATA\dev.openplayer.app\storage\video-runtimes",
     [string]$Cases = 'nr15fg2,nr15fg4,nr30fg2,nr10fg2,nr15fg6',
     [ValidateRange(320,3840)][int]$Width = 1280,
+    [ValidateRange(1,10000)][int]$MemoryCycles = 50,
     [int]$NeuralGpu = -1,
     [int]$GenerationGpu = -1,
     [string]$Example,
@@ -19,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
+$needsRuntime = $Cases -notin @("memory","audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
 $studioEffects = $Cases -eq 'studio' -and $env:OPENPLAYER_TEST_SUBTITLE_LAYER
 $needsRuntime = $needsRuntime -or $studioEffects
 $runtimePath = if ($needsRuntime) { (Resolve-Path -LiteralPath $Runtimes).Path }
@@ -94,6 +95,7 @@ try {
     $start.Environment['OPENPLAYER_BENCH_MEDIA'] = $mediaPath
     $start.Environment['OPENPLAYER_BENCH_CASE'] = $Cases
     $start.Environment['OPENPLAYER_BENCH_WIDTH'] = "$Width"
+    if ($Cases -eq 'memory') { $start.Environment['OPENPLAYER_MEMORY_CYCLES'] = "$MemoryCycles" }
     $start.Environment['OPENPLAYER_XEMFG_TRACE'] = [int]$Trace.IsPresent
     foreach ($key in 'OPENPLAYER_BENCH_NR_GPU','OPENPLAYER_BENCH_FG_GPU','OPENPLAYER_BENCH_ADAPTER') {
         $null = $start.Environment.Remove($key)
@@ -131,7 +133,7 @@ try {
     $proc = [Diagnostics.Process]::Start($start)
     try {
         $log = $proc.StandardError.ReadToEndAsync()
-        $timeout = if ($DownloadSpeech) { 1900000 } else { 180000 }
+        $timeout = if ($Cases -eq 'memory') { 180000 + 20000 * $MemoryCycles } elseif ($DownloadSpeech) { 1900000 } else { 180000 }
         if (-not $proc.WaitForExit($timeout)) {
             $proc.Kill()
             $proc.WaitForExit()
@@ -139,6 +141,12 @@ try {
         }
     } finally {
         $log.Result | Set-Content -LiteralPath "$run/effects.log"
+        if ($Cases -eq 'memory') {
+            @(
+                'kind,phase,index,commit_MiB,private_WS_MiB,total_WS_MiB,handles,GDI,USER,elapsed_ms'
+                $log.Result -split "\r?\n" | Where-Object { $_ -match '^MEM,' }
+            ) | Set-Content -LiteralPath "$run/memory.csv"
+        }
         $log.Result -split "\r?\n" | Where-Object { $_ -match '^(CADENCE|Video cadence:|GPU |Error:|FrameGeneration:|NeuralRendering:|DLSS NR: creating)' }
     }
     if ($proc.ExitCode -ne 0 -or $log.Result -notmatch 'CADENCE end ' -or $log.Result -match 'queue stalled') {

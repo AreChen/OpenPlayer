@@ -14,11 +14,14 @@ use std::{
     fs::{self, File},
     io::{Cursor, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
-pub const DEFAULT_MEMORY_BYTES: u64 = 128 * 1024 * 1024;
+pub const DEFAULT_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16_777_216;
@@ -115,29 +118,44 @@ struct Cache {
     disk_bytes: u64,
     // Limit concurrent decodes and coalesce repeated requests for one key.
     workers: [Mutex<()>; 4],
-    state: Mutex<State>,
+    id: u64,
+    memory: Arc<Mutex<Memory>>,
+    disk: Mutex<Option<Disk>>,
+    generation: AtomicU64,
 }
+
+// The hash alone is not a namespace. Two libraries can share a budget
+// without ever sharing an image or clearing one another's entries.
+type ImageKey = (u64, [u8; 32]);
 
 #[derive(Default)]
-struct State {
-    memory: HashMap<String, (u64, Arc<RgbaImage>)>,
+struct Memory {
+    memory: HashMap<ImageKey, (u64, Arc<RgbaImage>)>,
     used: u64,
     clock: u64,
-    generation: u64,
-    disk: Option<Disk>,
 }
 
-impl State {
-    fn hit(&mut self, key: &str) -> Option<Arc<RgbaImage>> {
+impl Memory {
+    fn release(&mut self, id: u64) {
+        self.memory.retain(|(owner, _), (_, image)| {
+            if *owner != id {
+                return true;
+            }
+            self.used -= image.len() as u64;
+            false
+        });
+    }
+
+    fn hit(&mut self, key: &ImageKey) -> Option<Arc<RgbaImage>> {
         let (last, image) = self.memory.get_mut(key)?;
         self.clock += 1;
         *last = self.clock;
         Some(image.clone())
     }
 
-    fn remember(&mut self, key: String, image: Arc<RgbaImage>, budget: u64) {
+    fn remember(&mut self, key: ImageKey, image: Arc<RgbaImage>, budget: u64) {
         let size = image.len() as u64;
-        if size > budget {
+        if size > budget || self.memory.contains_key(&key) {
             return;
         }
         while self.used + size > budget {
@@ -145,7 +163,7 @@ impl State {
                 .memory
                 .iter()
                 .min_by_key(|(_, (last, _))| last)
-                .map(|(key, _)| key.clone())
+                .map(|(key, _)| *key)
             else {
                 break;
             };
@@ -233,18 +251,16 @@ impl Disk {
         Ok(())
     }
 
-    fn read(&mut self, dir: &Path, name: &str, width: u32) -> Option<DynamicImage> {
-        let (last, _) = self.entries.get_mut(name)?;
+    fn read(dir: &Path, name: &str, width: u32) -> Option<DynamicImage> {
         let path = dir.join(name);
         if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             return None;
         }
         let file = File::open(path).ok()?;
         let bytes = bounded(&file).ok()?;
-        let image = decode(&bytes, width).ok()?;
-        *last = SystemTime::now();
-        let _ = file.set_modified(*last);
-        Some(image)
+        let _ = file.set_modified(SystemTime::now());
+        drop(file);
+        decode(&bytes, width).ok()
     }
 
     fn save(&mut self, dir: &Path, name: &str, jpeg: &[u8], budget: u64) -> Result<()> {
@@ -256,7 +272,10 @@ impl Disk {
         if self.entries.contains_key(name) {
             self.remove(dir, name)?;
         }
-        self.trim(dir, budget - size)?;
+        // Amortize the directory-wide LRU sort over multiple cache misses.
+        if self.used > budget - size {
+            self.trim(dir, (budget - size).saturating_sub(budget / 20))?;
+        }
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         temp.write_all(jpeg)?;
         temp.persist_noclobber(dir.join(name))?;
@@ -267,15 +286,36 @@ impl Disk {
 }
 
 impl Cache {
-    fn disk<'a>(&self, state: &'a mut State) -> Result<&'a mut Disk> {
-        if state.disk.is_none() {
+    fn disk<'a>(&self, slot: &'a mut Option<Disk>) -> Result<&'a mut Disk> {
+        if slot.is_none() {
             let mut disk = Disk::scan(&self.dir)?;
             disk.trim(&self.dir, self.disk_bytes)?;
-            state.disk = Some(disk);
+            *slot = Some(disk);
         } else {
             check_directory(&self.dir)?;
         }
-        Ok(state.disk.as_mut().unwrap())
+        Ok(slot.as_mut().unwrap())
+    }
+
+    fn read(&self, name: &str, width: u32) -> Option<DynamicImage> {
+        if self.disk_bytes == 0 {
+            return None;
+        }
+        {
+            let mut slot = self.disk.lock();
+            let disk = self.disk(&mut slot).ok()?;
+            let (last, _) = disk.entries.get_mut(name)?;
+            *last = SystemTime::now();
+        }
+        // Concurrent eviction is just a miss. Never hold the LRU or disk
+        // index lock over a file read or a JPEG decode.
+        Disk::read(&self.dir, name, width)
+    }
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        self.memory.lock().release(self.id);
     }
 }
 
@@ -283,13 +323,37 @@ impl ArtworkCache {
     /// The directory is a parent for a private thumbnail namespace. A zero
     /// budget disables the corresponding tier. No I/O occurs in this constructor.
     pub fn new(dir: PathBuf, memory_bytes: u64, disk_bytes: u64) -> Self {
+        Self::with_pool(dir, memory_bytes, disk_bytes, Arc::default())
+    }
+
+    /// Share a single decoded-image budget across all desktop libraries.
+    pub fn shared(dir: PathBuf, disk_bytes: u64) -> Self {
+        static POOL: OnceLock<Arc<Mutex<Memory>>> = OnceLock::new();
+        Self::with_pool(
+            dir,
+            DEFAULT_MEMORY_BYTES,
+            disk_bytes,
+            POOL.get_or_init(Arc::default).clone(),
+        )
+    }
+
+    fn with_pool(
+        dir: PathBuf,
+        memory_bytes: u64,
+        disk_bytes: u64,
+        memory: Arc<Mutex<Memory>>,
+    ) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
             inner: Arc::new(Cache {
                 dir: dir.join(SUBDIR),
                 memory_bytes,
                 disk_bytes,
                 workers: Default::default(),
-                state: Default::default(),
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                memory,
+                disk: Mutex::default(),
+                generation: AtomicU64::default(),
             }),
         }
     }
@@ -311,26 +375,17 @@ impl ArtworkCache {
             .chain_update(width.to_le_bytes())
             .chain_update(key)
             .finalize();
-        let name = format!("{}.jpg", hex::encode(hash));
-        if let Some(image) = cache.state.lock().hit(&name) {
+        let key = (cache.id, <[u8; 32]>::from(hash));
+        let generation = cache.generation.load(Ordering::Acquire);
+        if let Some(image) = cache.memory.lock().hit(&key) {
             return Ok(image);
         }
-        let _worker = cache.workers[hash[0] as usize % cache.workers.len()].lock();
-        let (generation, cached) = {
-            let mut state = cache.state.lock();
-            if let Some(image) = state.hit(&name) {
-                return Ok(image);
-            }
-            let image = if cache.disk_bytes > 0 {
-                cache
-                    .disk(&mut state)
-                    .ok()
-                    .and_then(|d| d.read(&cache.dir, &name, width))
-            } else {
-                None
-            };
-            (state.generation, image)
-        };
+        let _worker = cache.workers[key.1[0] as usize % cache.workers.len()].lock();
+        if let Some(image) = cache.memory.lock().hit(&key) {
+            return Ok(image);
+        }
+        let name = format!("{}.jpg", hex::encode(key.1));
+        let cached = cache.read(&name, width);
         let mut jpeg = Vec::new();
         let image = if let Some(image) = cached {
             image
@@ -342,36 +397,68 @@ impl ArtworkCache {
             image
         };
         let pixels = Arc::new(image.into_rgba8());
-        let mut state = cache.state.lock();
-        if generation == state.generation {
-            if !jpeg.is_empty()
-                && let Ok(disk) = cache.disk(&mut state)
+        if !jpeg.is_empty() {
+            let mut slot = cache.disk.lock();
+            if generation == cache.generation.load(Ordering::Acquire)
+                && let Ok(disk) = cache.disk(&mut slot)
             {
                 let _ = disk.save(&cache.dir, &name, &jpeg, cache.disk_bytes);
             }
-            state.remember(name, pixels.clone(), cache.memory_bytes);
+        }
+        let mut memory = cache.memory.lock();
+        if generation == cache.generation.load(Ordering::Acquire) {
+            memory.remember(key, pixels.clone(), cache.memory_bytes);
         }
         Ok(pixels)
     }
 
     /// Recount on disk and honor the current budget after a restart.
     pub fn usage(&self) -> Result<u64> {
-        let mut state = self.inner.state.lock();
-        state.disk = None;
-        Ok(self.inner.disk(&mut state)?.used)
+        let mut slot = self.inner.disk.lock();
+        *slot = None;
+        Ok(self.inner.disk(&mut slot)?.used)
     }
 
-    /// Decoded RGBA bytes retained by the cache. Callers may hold other Arcs.
+    /// Decoded RGBA bytes retained for this library. Callers may hold other Arcs.
     pub fn memory_usage(&self) -> u64 {
-        self.inner.state.lock().used
+        self.inner
+            .memory
+            .lock()
+            .memory
+            .iter()
+            .filter(|((id, _), _)| *id == self.inner.id)
+            .map(|(_, (_, image))| image.len() as u64)
+            .sum()
+    }
+
+    /// Discard decoded images and invalidate pending loads without disk I/O.
+    pub fn release_memory(&self) {
+        let mut memory = self.inner.memory.lock();
+        self.inner.generation.fetch_add(1, Ordering::AcqRel);
+        memory.release(self.inner.id);
     }
 
     pub fn clear(&self) -> Result<()> {
-        let mut state = self.inner.state.lock();
-        state.memory.clear();
-        state.used = 0;
-        state.generation += 1;
-        state.disk = None;
+        let mut slot = self.inner.disk.lock();
+        self.release_memory();
+        *slot = None;
         Disk::scan(&self.inner.dir)?.trim(&self.inner.dir, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oldest_owner_yields_space_at_combined_budget() {
+        let mut pool = Memory::default();
+        let image = Arc::new(RgbaImage::new(8, 8));
+        let budget = image.len() as u64;
+        pool.remember((1, [0; 32]), image.clone(), budget);
+        pool.remember((2, [0; 32]), image, budget);
+        assert!(pool.hit(&(1, [0; 32])).is_none());
+        assert!(pool.hit(&(2, [0; 32])).is_some());
+        assert_eq!(pool.used, budget);
     }
 }

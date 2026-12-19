@@ -96,6 +96,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(catalog) = &self.catalog {
+            catalog.release_artwork();
+        }
         if let Some(work) = &self.job {
             work.cancelled.store(true, Ordering::Relaxed);
         }

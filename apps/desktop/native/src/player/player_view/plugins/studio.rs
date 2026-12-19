@@ -17,11 +17,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, TryRecvError},
-    },
+    sync::Arc,
     time::Duration,
 };
 
@@ -87,8 +83,7 @@ struct Live {
     translations: VecDeque<Cue>,
     translating: Option<u64>,
     worker: Option<Worker>,
-    pending: Option<Receiver<Result<String>>>,
-    cancelled: Arc<AtomicBool>,
+    decoder: Option<speech::Decoder>,
     cursor: u64,
     last: u64,
     request: u64,
@@ -106,7 +101,7 @@ struct Live {
 }
 impl Drop for Live {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.decoder = None;
         if let Some(mpv) = self.hidden.take().and_then(|m| m.upgrade()) {
             let _ = mpv.set_property("sub-visibility", true);
         }
@@ -1075,8 +1070,7 @@ impl PlayerView {
             translations: VecDeque::new(),
             translating: None,
             worker: None,
-            pending: None,
-            cancelled: Arc::new(AtomicBool::new(false)),
+            decoder: None,
             cursor: pos,
             last: pos,
             request: 0,
@@ -1227,9 +1221,7 @@ impl PlayerView {
         {
             // Seeking (including repeat-one) stays in the same privacy and media
             // session. Keep the model hot and reuse completed intervals.
-            l.cancelled.store(true, Ordering::Relaxed);
-            l.cancelled = Arc::new(AtomicBool::new(false));
-            l.pending = None;
+            l.decoder = None;
             l.generation = self.ui.timeline_generation;
             l.cursor = if pos < 500 { 0 } else { pos };
             l.next = l.srt.partition_point(|c| c.end_ms <= pos);
@@ -1455,38 +1447,28 @@ impl PlayerView {
             if start > pos + 10_000 || start + 100 >= l.media.duration_ms {
                 return Ok(());
             }
-            if l.pending.is_none() {
+            let decoder = if let Some(decoder) = &mut l.decoder {
+                decoder
+            } else {
                 let source = match &l.audio_relay {
                     Some(relay) => speech::Input::Relay(relay.clone()),
                     None => speech::Input::File(l.source.clone()),
                 };
-                let cancel = l.cancelled.clone();
-                let end = (start + span).min(l.media.duration_ms);
-                let (tx, rx) = mpsc::channel();
-                l.pending = Some(rx);
-                std::thread::spawn(move || {
-                    let _ = tx.send(speech::audio(&source, start, end, current.0, &cancel));
-                });
+                l.decoder.insert(speech::Decoder::new(source, current.0)?)
+            };
+            let end = (start + span).min(l.media.duration_ms);
+            let Some(data) = decoder.poll(start, end)? else {
+                return Ok(());
+            };
+            l.cursor = end;
+            if l.processed.len() >= 20000 {
+                l.processed.pop_first();
+            }
+            l.processed.insert(start, end);
+            if data.len() < 6400 {
                 return Ok(());
             }
-            match l.pending.as_ref().unwrap().try_recv() {
-                Ok(data) => {
-                    let data = data?;
-                    l.cursor = (start + span).min(l.media.duration_ms);
-                    if l.processed.len() >= 20000 {
-                        l.processed.pop_first();
-                    }
-                    l.processed.insert(start, l.cursor);
-                    if data.len() < 6400 {
-                        l.pending = None;
-                        return Ok(());
-                    }
-                    pcm = Some(data);
-                    l.pending = None;
-                }
-                Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => anyhow::bail!("Audio worker exited"),
-            }
+            pcm = Some(data);
         } else if !l.srt.is_empty() {
             while l
                 .srt

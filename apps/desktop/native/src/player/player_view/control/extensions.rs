@@ -217,11 +217,9 @@ impl PlayerView {
             request,
             declaration,
         } = selection;
-        self.control.jobs.retain(|job| job.strong_count() > 0);
-        if self.control.jobs.len() >= 4 {
+        if !self.control.track_job(&cancel, 4) {
             return Task::ready(Err("Too many pending actions".into()));
         }
-        self.control.jobs.push(Arc::downgrade(&cancel));
         let generation = self.controller.media_generation();
         let context = PlaybackContext {
             loaded: self.ui.loaded,

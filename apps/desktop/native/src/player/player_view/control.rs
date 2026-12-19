@@ -83,6 +83,16 @@ impl Control {
             server: None,
         }
     }
+    fn track_job(&mut self, cancel: &Arc<AtomicBool>, limit: usize) -> bool {
+        // Scheduled media tasks also run without any extension invocations.
+        self.jobs.retain(|job| job.strong_count() > 0);
+        if self.jobs.len() >= limit {
+            return false;
+        }
+        self.jobs.push(Arc::downgrade(cancel));
+        true
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.streams.clear();
         for job in self.jobs.drain(..).filter_map(|job| job.upgrade()) {
@@ -96,6 +106,21 @@ impl Drop for Control {
     fn drop(&mut self) {
         self.invalidate();
     }
+}
+
+#[test]
+fn recurring_jobs_release_finished_cancellation_tokens() {
+    let root = tempfile::tempdir().unwrap();
+    let mut control = Control::load(root.path().to_owned());
+    let live = Arc::new(AtomicBool::new(false));
+    assert!(control.track_job(&live, 2));
+    for _ in 0..10_000 {
+        assert!(control.track_job(&Arc::new(AtomicBool::new(false)), 2));
+    }
+    assert_eq!(control.jobs.len(), 2);
+    control.invalidate();
+    assert!(control.jobs.is_empty());
+    assert!(live.load(Ordering::Acquire));
 }
 
 impl PlayerView {

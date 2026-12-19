@@ -2,7 +2,7 @@ use super::*;
 use futures_util::{StreamExt, stream};
 use gpui::RenderImage;
 use image::Frame;
-use openplayer_metadata::{ArtworkCache, DEFAULT_DISK_BYTES, DEFAULT_MEMORY_BYTES, tmdb_image};
+use openplayer_metadata::{ArtworkCache, DEFAULT_DISK_BYTES, tmdb_image};
 
 fn cache(store: &Store) -> Result<ArtworkCache> {
     let limit = store
@@ -19,13 +19,17 @@ fn cache(store: &Store) -> Result<ArtworkCache> {
     {
         return Ok(cache.clone());
     }
-    let cache = ArtworkCache::new(
-        store.path.with_extension("thumbnails"),
-        DEFAULT_MEMORY_BYTES,
-        limit,
-    );
+    let cache = ArtworkCache::shared(store.path.with_extension("thumbnails"), limit);
     *slot = Some((limit, cache.clone()));
     Ok(cache)
+}
+impl bridge::Active {
+    pub(in crate::player::player_view::plugins::views) fn release_artwork(&self) {
+        let slot = self.store.artwork.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, cache)) = &*slot {
+            cache.release_memory();
+        }
+    }
 }
 pub(super) fn clear(store: &Store) -> Result<()> {
     cache(store)?.clear()
@@ -174,7 +178,7 @@ fn load(catalog: &bridge::Active, id: &str) -> Result<Image> {
         anyhow::bail!("No image")
     });
     if let Ok(rgba) = result {
-        let mut bgra = rgba.as_ref().clone();
+        let mut bgra = Arc::unwrap_or_clone(rgba);
         for pixel in bgra.pixels_mut() {
             pixel.0.swap(0, 2);
         }

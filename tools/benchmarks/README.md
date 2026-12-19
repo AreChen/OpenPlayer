@@ -47,6 +47,18 @@ Each directory contains `environment.json` with hardware, driver and binary iden
 
 Report each scenario separately with the number of runs, range and median. Keep raw samples local. Repeat on the same host before attributing a difference to a code change.
 
+## Windows playback and browser memory
+
+Run the ignored native probe against a silent local clip in a dedicated folder of synthetic videos. It opens a test window with a fresh profile and enumerates adjacent files for the browser test. Leave the player unobstructed during the run.
+
+~~~powershell
+./tools/benchmarks/windows-effects.ps1 -Cases memory -Media target/benchmarks/fixtures/1.mp4 -MemoryCycles 50
+~~~
+
+Use your fixture path in place of the example. Each of two rounds opens and stops the clip 50 times and settles for 22 seconds. Increase `-MemoryCycles` for longer runs. The probe then opens and closes the browser 32 times and observes the next 8 seconds. Each stop checks that the old mpv session and renderer have been released. The probe writes `memory.csv` beside `effects.log` in an isolated directory under `target/xe-stack-bench`.
+
+Compare the last `rest1`, `rest2` and `idle` rows on the same computer. Stop rows are taken about 360 ms after stopping, before deferred GPU and allocator cleanup. Play and stop indices start at zero. The working sets and private commit are process measurements in MiB and exclude dedicated GPU memory. No fixed memory or speed limit applies.
+
 ## Windows effects
 
 Use a silent synthetic 30 fps video lasting at least 90 seconds instead of the shorter playback fixture. For the rapid seek test, use a seekable file. Keep the verified DLLs in the usual profile or supply `-Runtimes` with the parent of the `dlssnr` and `xefg` directories. Each run copies just the three runtime files and the test executable into an isolated directory under `target/xe-stack-bench`. Run on the interactive desktop with pinned libmpv restored.

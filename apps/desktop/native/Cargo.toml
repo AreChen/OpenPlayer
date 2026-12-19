@@ -93,6 +93,7 @@ features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
+  "Win32_System_Pipes",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_JobObjects",
@@ -108,6 +109,9 @@ features = [
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus"] }
 
 [dev-dependencies]
 http = "1"

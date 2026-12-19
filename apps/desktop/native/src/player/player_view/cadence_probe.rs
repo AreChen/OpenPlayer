@@ -14,6 +14,7 @@ use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
 
 use super::PlayerView;
+mod memory;
 use crate::player::{
     controller::Controller,
     theme,
@@ -272,6 +273,9 @@ async fn exercise(
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
+    if variant == "memory" {
+        return memory::exercise(window, cx).await;
+    }
     if matches!(variant, "audio-focus" | "audio-inactive" | "audio-meter") {
         use windows::Win32::UI::WindowsAndMessaging::{
             SW_MINIMIZE, SW_SHOWNOACTIVATE, ShowWindowAsync,

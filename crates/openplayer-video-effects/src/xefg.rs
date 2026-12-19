@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -97,6 +98,34 @@ pub struct XeFgSurface {
     session: Option<Session>,
 }
 
+// Allow one replacement while the previous session drains. Reserve before
+// creating D3D12 resources, so even a stuck driver or vendor DESTROY cannot
+// accumulate unbounded sessions, teardown workers or textures on retries.
+const MAX_SESSIONS: usize = 2;
+static LIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug)]
+struct SessionPermit<'a>(&'a AtomicUsize);
+
+impl<'a> SessionPermit<'a> {
+    fn reserve(live: &'a AtomicUsize) -> Result<Self> {
+        live.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_SESSIONS).then_some(count + 1)
+        })
+        // The desktop startup worker retries this error for a bounded time
+        // while the regular video path keeps presenting.
+        .map_err(|_| crate::nr::NeuralRuntimeBusy)
+        .context("GPU effect session limit reached")?;
+        Ok(Self(live))
+    }
+}
+
+impl Drop for SessionPermit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 struct Session {
     // Release the proxy before destroying the context. The tagged textures
     // remain alive until after the vendor context has been destroyed.
@@ -114,6 +143,9 @@ struct Session {
     frame_id: u32,
     reset_history: bool,
     settling: u8,
+    // Last field so the slot remains occupied through all COM and provider
+    // destructors, including a session quarantined after an unrecoverable error.
+    _permit: SessionPermit<'static>,
 }
 
 struct PresentationBacklog {
@@ -171,6 +203,7 @@ impl XeFgSurface {
             width != 0 && height != 0,
             "empty enhanced video output size"
         );
+        let permit = SessionPermit::reserve(&LIVE_SESSIONS)?;
         let adapters = super::adapters::resolve_effect_adapters(
             device,
             config.gpus,
@@ -271,6 +304,7 @@ impl XeFgSurface {
                 frame_id: 1,
                 reset_history: true,
                 settling: 3,
+                _permit: permit,
             }),
         };
         let session = surface.session.as_mut().unwrap();
@@ -721,12 +755,21 @@ impl Drop for XeFgSurface {
 }
 
 fn retire(session: Session) {
+    let started = Instant::now();
     let (send, receive) = std::sync::mpsc::channel::<Session>();
     let worker = std::thread::Builder::new()
         .name("xefg-teardown".into())
         .spawn(move || {
             if let Ok(session) = receive.recv() {
                 retire_queues(session);
+                let elapsed = started.elapsed();
+                if elapsed >= STALL_LIMIT || trace_enabled() {
+                    eprintln!(
+                        "Video effects teardown worker finished in {} ms ({} live sessions)",
+                        elapsed.as_millis(),
+                        LIVE_SESSIONS.load(Ordering::Acquire)
+                    );
+                }
             }
         });
     match worker {
@@ -743,7 +786,7 @@ fn retire(session: Session) {
 }
 
 fn retire_queues(mut session: Session) {
-    if let Err(error) = session.gpu.wait_neural_idle(u32::MAX) {
+    if let Err(error) = session.gpu.wait_neural_idle() {
         if !session.gpu.device_removed() {
             eprintln!("retire video effects: {error:#}");
             std::mem::forget(session);
@@ -755,7 +798,7 @@ fn retire_queues(mut session: Session) {
         // NR session start while an older vendor presentation queue retires.
         session.nr = None;
     }
-    if let Err(error) = session.gpu.wait_presentation_idle(u32::MAX)
+    if let Err(error) = session.gpu.wait_presentation_idle()
         && !session.gpu.device_removed()
     {
         eprintln!("retire video effects: {error:#}");
@@ -768,9 +811,28 @@ fn retire_queues(mut session: Session) {
 #[cfg(test)]
 mod tests {
     use super::{
-        EnhancementQueueStalled, FrameGenerationResolution, MAX_PENDING_PRESENTS,
-        PresentationBacklog, STALL_LIMIT, presentation_budget,
+        AtomicUsize, EnhancementQueueStalled, FrameGenerationResolution, MAX_PENDING_PRESENTS,
+        Ordering, PresentationBacklog, STALL_LIMIT, SessionPermit, presentation_budget,
     };
+
+    #[test]
+    fn retiring_sessions_bound_reconstruction_until_cleanup_finishes() {
+        let live = AtomicUsize::new(0);
+        let retiring = SessionPermit::reserve(&live).unwrap();
+        let active = SessionPermit::reserve(&live).unwrap();
+        for _ in 0..100 {
+            assert!(
+                SessionPermit::reserve(&live)
+                    .unwrap_err()
+                    .is::<crate::nr::NeuralRuntimeBusy>()
+            );
+        }
+        drop(retiring);
+        let replacement = SessionPermit::reserve(&live).unwrap();
+        assert_eq!(live.load(Ordering::Acquire), 2);
+        drop((replacement, active));
+        assert_eq!(live.load(Ordering::Acquire), 0);
+    }
 
     #[test]
     fn frame_generation_defaults_to_the_full_viewport() {

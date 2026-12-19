@@ -1,10 +1,13 @@
 use super::*;
 use openplayer_media::Track;
 use openplayer_sources::{Chapter, Provider};
-use std::{sync::mpsc, time::Instant};
+use std::time::Instant;
 
 mod next;
+mod progress;
 use next::Advance;
+pub(super) use progress::ReportQueues;
+use progress::Reporter;
 
 pub(in crate::player::player_view) struct PreparedMedia {
     store: Arc<Store>,
@@ -367,12 +370,12 @@ struct Report {
 }
 
 impl Report {
-    fn save_local(&self, store: &Store, row: &Record) -> Result<()> {
+    fn save_local(&self, store: &Store, id: &str) -> Result<()> {
         if self.private || (self.duration == 0 && self.position == 0) {
             return Ok(());
         }
         store.change(|index, patch| {
-            let mut item = index.entry(&row.id)?.clone();
+            let mut item = index.entry(id)?.clone();
             item.position = self.position;
             if self.duration != 0 {
                 item.duration = self.duration;
@@ -402,7 +405,7 @@ pub(in crate::player::player_view::plugins) struct Playing {
     media: PreparedMedia,
     last: Instant,
     report: Report,
-    sender: Option<mpsc::Sender<Report>>,
+    reporter: Reporter,
     skipped: bool,
     applied: bool,
     advance: Advance,
@@ -438,46 +441,10 @@ impl Playing {
 
 impl Drop for Playing {
     fn drop(&mut self) {
-        if self.applied
-            && let Some(tx) = self.sender.take()
-        {
-            let _ = tx.send(self.report.clone());
+        if self.applied {
+            self.reporter.send(&self.report, true);
         }
     }
-}
-
-fn report_worker(media: &PreparedMedia) -> Result<mpsc::Sender<Report>> {
-    let (tx, rx) = mpsc::channel::<Report>();
-    let store = media.store.clone();
-    let row = media.record.clone();
-    let provider = media.provider.clone().filter(|_| {
-        media.source.sync
-            && matches!(
-                media.source.protocol.as_str(),
-                "jellyfin" | "openlist-media"
-            )
-    });
-    std::thread::Builder::new()
-        .name("library-progress".into())
-        .spawn(move || {
-            let mut previous = None;
-            while let Ok(report) = rx.recv() {
-                let _ = report.save_local(&store, &row);
-                // The local privacy switch does not change server-side synchronization.
-                if let Some(server) = &provider {
-                    if previous.is_none() {
-                        let _ = server.start(&row.locator, report.position);
-                    } else {
-                        let _ = server.progress(&row.locator, report.position, report.paused);
-                    }
-                }
-                previous = Some(report.position);
-            }
-            if let (Some(provider), Some(position)) = (provider, previous) {
-                let _ = provider.stop(&row.locator, position);
-            }
-        })?;
-    Ok(tx)
 }
 
 impl PlayerView {
@@ -498,7 +465,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         ensure!(!self.catalog_wall_active(), "Video wall active");
-        let sender = report_worker(&media)?;
+        let reporter = Reporter::open(&media)?;
         self.controller.open_catalog_item(
             media.address.clone(),
             media.record.title().into(),
@@ -518,7 +485,7 @@ impl PlayerView {
             },
             media,
             last: Instant::now(),
-            sender: Some(sender),
+            reporter,
             skipped: false,
             applied: false,
             advance: Advance::Waiting,
@@ -624,9 +591,7 @@ impl PlayerView {
             current.selected = Some(self.ui.tracks.clone());
         }
         if changed || current.last.elapsed() >= Duration::from_secs(10) {
-            if let Some(sender) = &current.sender {
-                let _ = sender.send(current.report.clone());
-            }
+            current.reporter.send(&current.report, false);
             current.last = Instant::now();
         }
         self.update_next_episode(blocked, cx);
@@ -780,13 +745,13 @@ mod tests {
             tracks: ["en".into(), "off".into()],
             ..Default::default()
         };
-        report.save_local(&store, &row)?;
+        report.save_local(&store, &row.id)?;
         let revision = store.read()?.revision;
         report.private = true;
         report.position = 48000;
         report.tracks[0] = "ja".into();
         report.done = true;
-        report.save_local(&store, &row)?;
+        report.save_local(&store, &row.id)?;
         let data = store.read()?;
         assert_eq!(data.revision, revision);
         assert_eq!(data.entry(&row.id)?.position, 8000);

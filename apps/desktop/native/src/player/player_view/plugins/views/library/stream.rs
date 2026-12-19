@@ -9,7 +9,7 @@ use reqwest::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{Ipv4Addr, TcpListener},
     sync::{Arc, Mutex},
     thread,
@@ -24,6 +24,7 @@ use tokio::{
 };
 
 const MAX_PLAYLIST: usize = 4 * 1024 * 1024;
+const MAX_ROUTES: usize = 65_536;
 const MAX_REQUEST: usize = 16 * 1024;
 
 /// Only a live media-library relay can issue a speech input. Never accept a
@@ -92,10 +93,7 @@ impl Relay {
             prefix,
             auth,
             client,
-            routes: Mutex::new(Routes {
-                entries: HashMap::from([(name, url)]),
-                bytes: 0,
-            }),
+            routes: Mutex::new(Routes::new(name, url)),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -197,12 +195,93 @@ struct Session {
 }
 
 struct Routes {
-    entries: HashMap<String, Url>,
-    bytes: usize,
+    root: Arc<str>,
+    entries: HashMap<Arc<str>, Url>,
+    windows: HashMap<Arc<str>, Window>,
+}
+
+#[derive(Default)]
+struct Window {
+    current: HashSet<Arc<str>>,
+    previous: HashSet<Arc<str>>,
+}
+
+impl Routes {
+    fn new(name: String, url: Url) -> Self {
+        let root: Arc<str> = name.into();
+        Self {
+            entries: HashMap::from([(root.clone(), url)]),
+            root,
+            windows: HashMap::new(),
+        }
+    }
+
+    // Publish a complete, validated playlist atomically. Keep one distinct
+    // previous window for late requests. VOD, master playlists, keys and maps
+    // remain reachable until the referencing playlists themselves expire.
+    fn publish(&mut self, key: &str, urls: HashMap<Arc<str>, Url>) -> Result<()> {
+        ensure!(self.entries.contains_key(key), "Expired playlist");
+        let old = self.windows.get(key);
+        let current = urls.keys().cloned().collect();
+        if old.is_some_and(|w| w.current == current) {
+            return Ok(());
+        }
+        let update = Window {
+            current,
+            previous: old.map(|w| w.current.clone()).unwrap_or_default(),
+        };
+        // If the grace window would exceed the budget, retry with only the
+        // current graph. Invalid or oversized refreshes leave old URLs usable.
+        for grace in [true, false] {
+            let mut keep = HashSet::new();
+            let mut pending = vec![self.root.clone()];
+            let mut bytes = 0;
+            let mut edges = 0;
+            while let Some(id) = pending.pop() {
+                if !keep.insert(id.clone()) {
+                    continue;
+                }
+                let url = urls
+                    .get(&id)
+                    .or_else(|| self.entries.get(&id))
+                    .context("Unknown HLS route")?;
+                bytes += url.as_str().len();
+                let window = if id.as_ref() == key {
+                    Some(&update)
+                } else {
+                    self.windows.get(&id)
+                };
+                if let Some(w) = window {
+                    pending.extend(w.current.iter().cloned());
+                    edges += w.current.len();
+                    if grace {
+                        pending.extend(w.previous.iter().cloned());
+                        edges += w.previous.len();
+                    }
+                }
+            }
+            if keep.len() > MAX_ROUTES || bytes > MAX_PLAYLIST * 4 || edges > MAX_ROUTES * 2 {
+                continue;
+            }
+            ensure!(keep.contains(key), "Expired playlist");
+            self.entries.retain(|k, _| keep.contains(k));
+            self.entries.extend(urls);
+            self.windows.insert(Arc::from(key), update);
+            self.windows.retain(|k, window| {
+                if !grace {
+                    window.previous = HashSet::new();
+                }
+                keep.contains(k)
+            });
+            return Ok(());
+        }
+        anyhow::bail!("HLS route limit exceeded")
+    }
 }
 
 struct Request {
     method: Method,
+    key: String,
     url: Url,
     range: Option<HeaderValue>,
 }
@@ -265,7 +344,12 @@ impl Session {
             }
         }
         ensure!(host, "Missing relay host");
-        Ok(Request { method, url, range })
+        Ok(Request {
+            method,
+            key: key.to_owned(),
+            url,
+            range,
+        })
     }
 
     async fn serve(&self, mut socket: TcpStream) {
@@ -341,7 +425,7 @@ impl Session {
                     ensure!(bytes.len() + chunk.len() <= MAX_PLAYLIST);
                     bytes.extend_from_slice(&chunk);
                 }
-                let body = self.playlist(res.url(), std::str::from_utf8(&bytes)?)?;
+                let body = self.playlist(&req.key, res.url(), std::str::from_utf8(&bytes)?)?;
                 headers.push_str(&format!("Content-Length: {}\r\n", body.len()));
                 playlist = Some(body);
             }
@@ -369,8 +453,9 @@ impl Session {
 
     // Return only opaque local paths. A player cannot append an arbitrary
     // relative path to a playlist URL and make an authenticated request.
-    fn playlist(&self, base: &Url, text: &str) -> Result<String> {
-        let mut routes = self.routes.lock().unwrap();
+    fn playlist(&self, key: &str, base: &Url, text: &str) -> Result<String> {
+        let mut urls = HashMap::<Arc<str>, Url>::new();
+        let mut bytes = 0;
         let mut register = |reference: &str| -> Result<String> {
             ensure!(!reference.is_empty() && reference.len() <= 8192);
             let url = base.join(reference)?;
@@ -380,13 +465,12 @@ impl Session {
                 hex::encode(Sha256::digest(url.as_str())),
                 extension(&url)
             );
-            if !routes.entries.contains_key(&id) {
+            if !urls.contains_key(id.as_str()) {
                 // A small playlist may repeat references against a very long
                 // base URL, and live playlists can refresh indefinitely.
-                let total = routes.bytes + url.as_str().len();
-                ensure!(routes.entries.len() < 65_536 && total <= MAX_PLAYLIST * 4);
-                routes.entries.insert(id.clone(), url);
-                routes.bytes = total;
+                bytes += url.as_str().len();
+                ensure!(urls.len() < MAX_ROUTES && bytes <= MAX_PLAYLIST * 4);
+                urls.insert(Arc::from(id.as_str()), url);
             }
             Ok(format!("http://{}{}{id}", self.host, self.prefix))
         };
@@ -414,6 +498,7 @@ impl Session {
             output.push('\n');
             ensure!(output.len() <= MAX_PLAYLIST * 4);
         }
+        self.routes.lock().unwrap().publish(key, urls)?;
         Ok(output)
     }
 }
@@ -429,6 +514,82 @@ mod tests {
             .timeout(Duration::from_secs(4))
             .build()
             .unwrap()
+    }
+
+    fn session(base: &Url) -> Session {
+        Session {
+            host: "127.0.0.1:1234".into(),
+            prefix: "/test/".into(),
+            client: Client::new(),
+            auth: HeaderMap::new(),
+            routes: Mutex::new(Routes::new("root".into(), base.clone())),
+        }
+    }
+
+    #[test]
+    fn sliding_live_playlist_reclaims_expired_routes() -> Result<()> {
+        let base = Url::parse("https://example.invalid/stream/live.m3u8")?;
+        let session = session(&base);
+        // About 20 MiB of distinct upstream URLs over time. Keeping history
+        // would exhaust the 16 MiB session budget at sequence 16357.
+        let token = "x".repeat(980);
+        for seq in 0..20_000 {
+            let mut playlist = format!("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:{seq}\n");
+            for part in seq..seq + 6 {
+                playlist.push_str(&format!("#EXTINF:2.0,\n{part}.ts?token={token}\n"));
+            }
+            session.playlist("root", &base, &playlist)?;
+        }
+        let routes = session.routes.lock().unwrap();
+        assert_eq!(routes.entries.len(), 8); // root, six current and one previous
+        assert!(
+            routes
+                .entries
+                .values()
+                .any(|u| u.path().ends_with("/19998.ts"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn live_refresh_keeps_sibling_vod_and_rejects_partial_updates() -> Result<()> {
+        let base = Url::parse("https://example.invalid/main.m3u8")?;
+        let session = session(&base);
+        let main = session.playlist("root", &base, "#EXTM3U\nlive.m3u8\nvod.m3u8")?;
+        let keys: Vec<_> = main
+            .lines()
+            .skip(1)
+            .map(|s| s.rsplit('/').next().unwrap())
+            .collect();
+        session.playlist(keys[1], &base, "#EXTM3U\nstart.ts\nend.ts\n#EXT-X-ENDLIST")?;
+        for n in [0, 1, 2, 2] {
+            let redirected = base.join(&format!("live.m3u8?expires={n}"))?;
+            session.playlist(keys[0], &redirected, &format!(
+                "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"{n}.key\"\n{n}.ts"
+            ))?;
+        }
+        assert!(
+            session
+                .playlist(keys[0], &base, "#EXTM3U\npartial.ts\nfile:///invalid")
+                .is_err()
+        );
+        let routes = session.routes.lock().unwrap();
+        let paths: HashSet<_> = routes.entries.values().map(Url::path).collect();
+        for path in [
+            "/start.ts",
+            "/end.ts",
+            "/init.mp4",
+            "/1.key",
+            "/1.ts",
+            "/2.key",
+            "/2.ts",
+        ] {
+            assert!(paths.contains(path), "{path}");
+        }
+        for path in ["/0.ts", "/0.key", "/partial.ts"] {
+            assert!(!paths.contains(path), "{path}");
+        }
+        Ok(())
     }
 
     #[test]

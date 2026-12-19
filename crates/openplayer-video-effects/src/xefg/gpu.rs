@@ -99,7 +99,7 @@ struct Commands {
     list: ID3D12GraphicsCommandList,
     slots: Vec<CommandSlot>,
     slot_index: usize,
-    pending_waits: Vec<OwnedHandle>,
+    retirement_event: Option<OwnedHandle>,
 }
 
 impl Gpu {
@@ -444,24 +444,24 @@ impl Gpu {
         Ok(true)
     }
 
-    pub(super) fn wait_neural_idle(&mut self, timeout_ms: u32) -> Result<()> {
+    pub(super) fn wait_neural_idle(&mut self) -> Result<()> {
         if let Some(capture) = &mut self.capture {
             capture
-                .wait_idle(timeout_ms)
+                .wait_idle()
                 .context("drain the original video GPU copy queue")?;
         }
         if let Some(processing) = &mut self.processing {
             processing
-                .wait_idle(timeout_ms)
+                .wait_idle()
                 .context("drain the neural rendering queue")
                 .context(NeuralRenderingFailed)?;
         }
         Ok(())
     }
 
-    pub(super) fn wait_presentation_idle(&mut self, timeout_ms: u32) -> Result<()> {
+    pub(super) fn wait_presentation_idle(&mut self) -> Result<()> {
         self.presentation
-            .wait_idle(timeout_ms)
+            .wait_idle()
             .context("drain the presentation queue")
     }
 
@@ -536,7 +536,7 @@ impl Commands {
             list,
             slots,
             slot_index: 0,
-            pending_waits: Vec::new(),
+            retirement_event: None,
         })
     }
 
@@ -629,38 +629,59 @@ impl Commands {
         Ok(completed)
     }
 
-    fn wait(&mut self, value: u64, timeout_ms: u32) -> Result<()> {
+    fn wait_idle(&mut self) -> Result<()> {
+        let value = self.signal()?;
         if self.completed()? < value {
             let event = unsafe {
                 OwnedHandle::from_raw_handle(CreateEventW(None, false, false, PCWSTR::null())?.0)
             };
             let handle = HANDLE(event.as_raw_handle());
             unsafe { self.fence.SetEventOnCompletion(value, handle)? };
-            let result = unsafe { WaitForSingleObject(handle, timeout_ms) };
-            if result != WAIT_OBJECT_0 {
-                let error = match result {
-                    WAIT_TIMEOUT => anyhow!("video effects GPU fence timed out"),
-                    WAIT_FAILED => anyhow::Error::new(std::io::Error::last_os_error())
+            // A timeout is not permission to tear down a driver-owned event.
+            // Keep exactly one registration and check for device loss on wake.
+            self.retirement_event = Some(event);
+            wait_for_retirement(self.label, value, |timeout| {
+                match unsafe { WaitForSingleObject(handle, timeout) } {
+                    WAIT_OBJECT_0 => {
+                        ensure!(
+                            self.completed()? >= value,
+                            "incomplete video effects GPU fence"
+                        );
+                        Ok(true)
+                    }
+                    WAIT_TIMEOUT => {
+                        self.completed()?;
+                        Ok(false)
+                    }
+                    WAIT_FAILED => Err(std::io::Error::last_os_error())
                         .context("wait for the video effects GPU fence"),
-                    _ => anyhow!(
+                    result => Err(anyhow!(
                         "wait for the video effects GPU fence failed ({:#x})",
                         result.0
-                    ),
-                };
-                // The driver may still signal this event. Keep it alive with
-                // the remaining GPU resources until the queue drains.
-                self.pending_waits.push(event);
-                return Err(error);
-            }
-            self.completed()?;
+                    )),
+                }
+            })?;
+            self.retirement_event = None;
         }
         Ok(())
     }
+}
 
-    fn wait_idle(&mut self, timeout_ms: u32) -> Result<()> {
-        let value = self.signal()?;
-        self.wait(value, timeout_ms)
+fn wait_for_retirement(
+    label: &str,
+    fence: u64,
+    mut signaled: impl FnMut(u32) -> Result<bool>,
+) -> Result<()> {
+    let warning_ms = STALL_LIMIT.as_millis() as u32;
+    if !signaled(warning_ms)? {
+        eprintln!(
+            "Video effects teardown still waiting for {label} fence {fence} after {warning_ms} ms"
+        );
+        // This thread owns one of the two session permits. Keep sleeping on
+        // the same event even if the host has already fallen back to playback.
+        while !signaled(5_000)? {}
     }
+    Ok(())
 }
 
 fn create_device(adapter: &IDXGIAdapter) -> Result<ID3D12Device> {
@@ -959,5 +980,56 @@ fn transition(
     unsafe {
         list.ResourceBarrier(std::slice::from_ref(&barrier));
         ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_fence_keeps_waiting_until_completion() -> Result<()> {
+        let mut waits = Vec::new();
+        wait_for_retirement("NR", 17, |timeout| {
+            waits.push(timeout);
+            Ok(waits.len() == 3)
+        })?;
+        assert_eq!(waits, [1_000, 5_000, 5_000]);
+        Ok(())
+    }
+
+    #[test]
+    fn device_loss_after_timeout_ends_wait() {
+        let mut waits = [Ok(false), Err(anyhow!("device removed"))].into_iter();
+        let error = wait_for_retirement("presentation", 5, |_| waits.next().unwrap()).unwrap_err();
+        assert_eq!(error.to_string(), "device removed");
+    }
+
+    #[test]
+    #[ignore = "requires the Windows D3D12 WARP software adapter"]
+    fn warp_delayed_fence_retires_without_resubmission() -> Result<()> {
+        use std::{sync::mpsc, time::Duration};
+        use windows::Win32::Graphics::Dxgi::CreateDXGIFactory1;
+
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter()? };
+        let device = create_device(&adapter)?;
+        let mut commands = Commands::new(&device, None, "WARP test")?;
+        let gate: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        unsafe { commands.queue.Wait(&gate, 1)? };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = commands.wait_idle();
+            let _ = tx.send((commands, result));
+        });
+        std::thread::sleep(STALL_LIMIT + Duration::from_millis(150));
+        let early = rx.try_recv();
+        unsafe { gate.Signal(1)? };
+        assert!(matches!(early, Err(mpsc::TryRecvError::Empty)));
+        let (commands, result) = rx.recv_timeout(Duration::from_secs(5))?;
+        result?;
+        assert_eq!(commands.last_signal, 1);
+        assert!(commands.retirement_event.is_none());
+        Ok(())
     }
 }
