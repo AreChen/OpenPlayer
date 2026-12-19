@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer 与紫色环形行星"></p>
 
 <p align="center"><strong>用 Rust 和 libmpv 构建的开源桌面影音播放器。</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.1.1">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="docs/architecture/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">MIT 许可证</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.2.1">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="docs/architecture/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">MIT 许可证</a></p>
 
 ## 播放
 
@@ -41,17 +41,17 @@ Windows x64 用户可以在 **AI 实时字幕**中填写自己的 Responses 兼�
 
 可以让助手把一季课程整理成播放列表，或从 IPTV 中找到四个频道并用多路播放墙打开。安装媒体库插件后，还可以让助手根据字幕生成分集简介。查看[接入和使用示例](docs/architecture/control-3.zh-CN.md)及[官方 3.0.0 插件](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0)。
 
-## 下载 OpenPlayer 3.1.1
+## 下载 OpenPlayer 3.2.1
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v3.1.1/OpenPlayer_3.1.1_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.1.1/OpenPlayer_3.1.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.1.1/OpenPlayer_3.1.1_x64.dmg) |
-| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v3.1.1/OpenPlayer_3.1.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.1.1/OpenPlayer_3.1.1_amd64.AppImage) |
+| Windows x64 | [Windows 安装程序](https://github.com/AreChen/OpenPlayer/releases/download/v3.2.1/OpenPlayer_3.2.1_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.2.1/OpenPlayer_3.2.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.2.1/OpenPlayer_3.2.1_x64.dmg) |
+| Linux x64 | [Debian 安装包](https://github.com/AreChen/OpenPlayer/releases/download/v3.2.1/OpenPlayer_3.2.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.2.1/OpenPlayer_3.2.1_amd64.AppImage) |
 
-3.1.1 和 2.5.1 的 macOS 安装包均使用临时签名，未经 Apple 公证。
+3.2.1 和 2.5.1 的 macOS 安装包均使用临时签名，未经 Apple 公证。
 
-在 **设置 → 关于** 中，常规更新只提供同一主版本的新版本。2.5.1 用户可单独选择升级至 3.x，跨主版本使用完整安装包。播放器会显示下载进度和速度，校验 SHA-256 后再安装。从 2.3.0 起，Windows 版检测到本机 libmpv 与新版一致时，会自动下载轻量升级包。Linux 可能需要系统授权。若 macOS 无法替换应用，会打开磁盘映像供手动安装。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v3.1.1)
+在 **设置 → 关于** 中，常规更新只提供同一主版本的新版本。2.5.1 用户可单独选择升级至 3.x，跨主版本使用完整安装包。播放器会显示下载进度和速度，校验 SHA-256 后再安装。从 2.3.0 起，Windows 版检测到本机 libmpv 与新版一致时，会自动下载轻量升级包。Linux 可能需要系统授权。若 macOS 无法替换应用，会打开磁盘映像供手动安装。[版本说明与校验文件](https://github.com/AreChen/OpenPlayer/releases/tag/v3.2.1)
 
 ## 下载 OpenPlayer 2.5.1
 
