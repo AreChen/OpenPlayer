@@ -11,14 +11,15 @@ use tokio::sync::watch;
 use super::{
     DirectoryEntries, EntryKind, Listing, PlayerView,
     previews::{
-        HOVER_FRAME_COUNT, HOVER_INTERVAL, MAX_PENDING, PreviewFrames, PreviewWorker, VideoCover,
-        supports_preview,
+        HOVER_FRAME_COUNT, HOVER_INTERVAL, MAX_PENDING, PreviewFrames, PreviewWorker, SeekMode,
+        VideoCover, supports_preview,
     },
 };
 
 const MAX_COVERS: usize = 64;
-const HOVER_DELAY: Duration = Duration::from_millis(360);
-const SCRUB_INTERVAL: Duration = Duration::from_millis(100);
+const HOVER_DELAY: Duration = Duration::from_millis(95);
+const SCRUB_INTERVAL: Duration = Duration::from_millis(32);
+const REFINE_DELAY: Duration = Duration::from_millis(90);
 const SCRUB_STEPS: u8 = 32;
 
 #[derive(Default)]
@@ -266,26 +267,22 @@ impl PlayerView {
         let timer = cx.background_executor().clone();
         let job = cx.spawn(async move |view, cx| {
             timer.timer(HOVER_DELAY).await;
-            // The cover may still be queued when hovering a large folder.
-            // Wait for its chosen position instead of racing a duplicate seek.
-            let info = loop {
-                let Ok(Some(cover)) = view.update(cx, |view, _| {
-                    let previews = &view.quick_open.as_ref()?.previews;
-                    if let Some((_, cover)) = previews
+            // Reuse the cover's composition when ready, but never gate
+            // interactive feedback on the background directory scan.
+            let Ok(Some(info)) = view.update(cx, |view, _| {
+                let previews = &view.quick_open.as_ref()?.previews;
+                let hover = previews.hover.as_ref()?;
+                (hover.path == request_path && hover.scrub.is_none()).then(|| {
+                    previews
                         .covers
                         .iter()
                         .find(|(path, _)| *path == request_path)
-                    {
-                        return cover.as_ref().map(|cover| Some(cover.info));
-                    }
-                    previews.visible.contains(&request_path).then_some(None)
-                }) else {
-                    return;
-                };
-                if let Some(info) = cover {
-                    break info;
-                }
-                timer.timer(SCRUB_INTERVAL).await;
+                        .and_then(|(_, cover)| cover.as_ref())
+                        .map(|cover| cover.info)
+                        .unwrap_or_default()
+                })
+            }) else {
+                return;
             };
             let Some(mut stream) = worker.hover(request_path.clone(), info) else {
                 return;
@@ -387,13 +384,37 @@ impl PlayerView {
         // Replace the autoplay task and keep only the latest requested position.
         // Dropping this task on exit also closes the in-flight decoder's reply.
         hover.job = cx.spawn(async move |view, cx| {
-            loop {
-                timer.timer(SCRUB_INTERVAL).await;
+            let mut next = Instant::now();
+            'scrub: loop {
+                if let Some(delay) = next.checked_duration_since(Instant::now()) {
+                    timer.timer(delay).await;
+                }
                 let step = *positions.borrow_and_update();
-                if let Some(reply) = worker.scrub(path.clone(), f64::from(scrub_fraction(step)))
-                    && let Ok(frames) = reply.await
-                    && !frames.is_empty()
-                {
+                let start = Instant::now();
+                next = start + SCRUB_INTERVAL;
+                // While moving, return a nearby keyframe. Only pay for a
+                // long GOP seek once the pointer rests on the same bucket.
+                for mode in [SeekMode::Keyframe, SeekMode::Exact] {
+                    if mode == SeekMode::Exact {
+                        tokio::select! {
+                            _ = timer.timer(REFINE_DELAY.saturating_sub(start.elapsed())) => {},
+                            _ = positions.changed() => continue 'scrub,
+                        }
+                    }
+                    let Some(reply) =
+                        worker.scrub(path.clone(), f64::from(scrub_fraction(step)), mode)
+                    else {
+                        break;
+                    };
+                    let frames = if mode == SeekMode::Exact {
+                        tokio::select! {
+                            result = reply => result,
+                            _ = positions.changed() => continue 'scrub,
+                        }
+                    } else {
+                        reply.await
+                    };
+                    let Ok(Some(cover)) = frames else { continue };
                     let active = view.update(cx, |view, cx| {
                         let Some(hover) = view
                             .quick_open
@@ -406,15 +427,18 @@ impl PlayerView {
                         if view.reduced_motion || cx.reduce_motion() || hover.scrub.is_none() {
                             return false;
                         }
-                        if *positions.borrow() == step {
-                            release_images(std::mem::replace(&mut hover.frames, frames), cx);
+                        if mode == SeekMode::Keyframe || *positions.borrow() == step {
+                            release_images(
+                                std::mem::replace(&mut hover.frames, vec![cover.image]),
+                                cx,
+                            );
                             hover.frame = 0;
                             cx.notify();
                         }
                         true
                     });
                     if !active.unwrap_or(false) {
-                        break;
+                        break 'scrub;
                     }
                 }
                 if positions.changed().await.is_err() {

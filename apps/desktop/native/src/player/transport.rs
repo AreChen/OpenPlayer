@@ -61,11 +61,7 @@ impl PlayerView {
                     el.child(self.native_toolbar_icon(NativePlaybackControl::Previous, window, cx))
                 },
             )
-            .child(tooltip(
-                slider("seek", position, self.ui.duration, palette, cx),
-                self.ui.label("controls.seek"),
-                palette,
-            ))
+            .child(slider("seek", position, self.ui.duration, palette, cx))
             .when(
                 layout.timeline_contains(NativePlaybackControl::Next),
                 |el| el.child(self.native_toolbar_icon(NativePlaybackControl::Next, window, cx)),

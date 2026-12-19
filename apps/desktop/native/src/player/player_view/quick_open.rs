@@ -200,6 +200,8 @@ impl PlayerView {
             _locations_task: locations_task,
         });
         self.drag_origin = None;
+        self.slider_drag = None;
+        self.seek_preview = None;
         self.last_stage_click = None;
         self.navigate_quick_open(directory, Navigation::Initial, cx);
     }
@@ -729,6 +731,9 @@ impl PlayerView {
         }
         self.last_stage_click = None;
         self.drag_origin = None;
+        self.last_pointer = None;
+        self.slider_drag = None;
+        self.seek_preview = None;
         self.activity(cx);
         cx.notify();
     }
@@ -788,6 +793,74 @@ fn scan_directory(
 
 fn is_dot_named(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
+}
+
+#[cfg(all(test, windows))]
+pub(super) async fn probe_hover(
+    window: gpui::WindowHandle<PlayerView>,
+    cx: &mut gpui::AsyncApp,
+) -> anyhow::Result<()> {
+    use gpui::{MouseExitEvent, MouseMoveEvent, PlatformInput, point, px};
+    use std::time::{Duration, Instant};
+    let media = PathBuf::from(std::env::var_os("OPENPLAYER_BENCH_MEDIA").unwrap());
+    let executor = cx.background_executor().clone();
+    let wait = |ms| executor.timer(Duration::from_millis(ms));
+    let main = window.update(cx, |_, w, _| w.window_handle())?;
+    for i in 0..4 {
+        main.update(cx, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(64.), px(112.)),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        })?;
+        window.update(cx, |v, _, cx| {
+            assert!(!v.pointer_exited);
+            v.show_quick_open(QuickOpenMode::Open, cx);
+            v.quick_open_directory(media.parent().unwrap().to_owned(), cx);
+        })?;
+        let start = Instant::now();
+        while !window.update(cx, |v, _, _| {
+            v.chrome_visible
+                && v.quick_open
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.entries, DirectoryEntries::Ready(_)))
+        })? {
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "browser did not open"
+            );
+            wait(16).await;
+        }
+        if i == 0 && !window.update(cx, |v, _, cx| v.reduced_motion || cx.reduce_motion())? {
+            let start = Instant::now();
+            window.update(cx, |v, _, cx| v.quick_preview_hover(&media, true, 0., cx))?;
+            while !window.update(cx, |v, _, _| v.quick_hover_progress(&media).is_some())? {
+                anyhow::ensure!(start.elapsed() < Duration::from_secs(5), "no hover frame");
+                wait(10).await;
+            }
+            eprintln!(
+                "browser first preview including hover delay {:?}",
+                start.elapsed()
+            );
+        }
+        window.update(cx, |v, _, cx| v.close_quick_open(cx))?;
+        if i % 2 == 1 {
+            wait(90).await;
+        }
+        main.update(cx, |_, w, cx| {
+            w.dispatch_event(PlatformInput::MouseExited(MouseExitEvent::default()), cx);
+        })?;
+        wait(350).await;
+        anyhow::ensure!(
+            window.update(cx, |v, _, _| v.pointer_exited && !v.chrome_visible)?,
+            "controls stayed visible after browser cycle {i}"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(all(test, windows))]

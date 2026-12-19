@@ -276,6 +276,12 @@ async fn exercise(
     if variant == "memory" {
         return memory::exercise(window, cx).await;
     }
+    if variant == "browser-hover" {
+        return super::quick_open::probe_hover(window, cx).await;
+    }
+    if variant == "timeline-hover" {
+        return super::filmstrip::probe::run(window, cx).await;
+    }
     if matches!(variant, "audio-focus" | "audio-inactive" | "audio-meter") {
         use windows::Win32::UI::WindowsAndMessaging::{
             SW_MINIMIZE, SW_SHOWNOACTIVATE, ShowWindowAsync,

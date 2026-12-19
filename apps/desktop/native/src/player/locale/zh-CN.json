@@ -555,6 +555,8 @@
       "clearHistory": "清除记录",
       "incognito": "无痕模式",
       "incognitoDescription": "无痕播放不保存播放记录、网络流历史或续播进度。",
+      "timelinePreview": "进度条画面预览",
+      "timelinePreviewDescription": "鼠标悬停在进度条上时预览画面，移入预览后展开附近的画面。仅适用于本地视频。",
       "quietKeyboard": "纯净快捷键控制",
       "quietKeyboardDescription": "左右调进度、上下调音量时不唤醒底部控件"
     },

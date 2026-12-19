@@ -32,18 +32,34 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(1200);
 pub(super) const HOVER_INTERVAL: Duration = Duration::from_millis(180);
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(72);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::player::player_view) enum SeekMode {
+    Keyframe,
+    Exact,
+}
+
+fn interactive_threads() -> usize {
+    use openplayer_tasks::Load;
+    let budget = match openplayer_tasks::BACKGROUND.load() {
+        Load::Idle => 6,
+        Load::Playing => 4,
+        Load::Contended => 2,
+    };
+    thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(1, budget))
+}
+
 pub(in crate::player::player_view) type PreviewFrames = Vec<Arc<RenderImage>>;
 
 mod composition;
 
 #[derive(Clone)]
-pub(super) struct VideoCover {
+pub(in crate::player::player_view) struct VideoCover {
     pub image: Arc<RenderImage>,
     pub info: CoverInfo,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CoverInfo {
+pub(in crate::player::player_view) struct CoverInfo {
     pub duration_ms: Option<u64>,
     // Index into the bounded set of sample positions, not a user seek.
     start: u8,
@@ -136,11 +152,12 @@ impl PreviewWorker {
             .then_some(receiver)
     }
 
-    pub(super) fn scrub(
+    pub(in crate::player::player_view) fn scrub(
         &self,
         path: PathBuf,
         fraction: f64,
-    ) -> Option<oneshot::Receiver<PreviewFrames>> {
+        mode: SeekMode,
+    ) -> Option<oneshot::Receiver<Option<VideoCover>>> {
         if !fraction.is_finite() {
             return None;
         }
@@ -149,9 +166,23 @@ impl PreviewWorker {
             path,
             true,
             None,
-            Reply::Scrub(reply, fraction.clamp(0.0, 0.98)),
+            Reply::Scrub(reply, fraction.clamp(0.0, 0.999999), mode),
         )
         .then_some(receiver)
+    }
+
+    pub(in crate::player::player_view) fn strip(
+        &self,
+        path: PathBuf,
+        times: Vec<u64>,
+        info: CoverInfo,
+    ) -> Option<mpsc::Receiver<Arc<RenderImage>>> {
+        if !(1..=5).contains(&times.len()) || !times.windows(2).all(|pair| pair[0] < pair[1]) {
+            return None;
+        }
+        let (reply, receiver) = mpsc::channel(times.len());
+        self.enqueue(path, true, None, Reply::Strip(reply, times, info))
+            .then_some(receiver)
     }
 
     pub(super) fn hover(
@@ -178,6 +209,23 @@ impl PreviewWorker {
             reply,
             session_closed: self.0.closed.clone(),
         };
+        // One on-demand worker for the pointer. A cold folder may already
+        // have all cover workers seeking through long GOPs.
+        if animated {
+            static INTERACTIVE: OnceLock<Arc<Queue>> = OnceLock::new();
+            return INTERACTIVE
+                .get_or_init(|| {
+                    Queue::new("OpenPlayer hover", 1, |request| {
+                        if local_directory(&request.path)
+                            && request.path.is_file()
+                            && !request.is_cancelled()
+                        {
+                            request.run();
+                        }
+                    })
+                })
+                .push(request);
+        }
         LOOKUP
             .get_or_init(|| Queue::new("OpenPlayer cover cache", 2, lookup))
             .push(request)
@@ -294,17 +342,18 @@ pub(in crate::player::player_view) fn local_directory(path: &Path) -> bool {
 enum Reply {
     Batch(oneshot::Sender<PreviewFrames>),
     Cover(oneshot::Sender<Option<VideoCover>>),
-    Scrub(oneshot::Sender<PreviewFrames>, f64),
+    Scrub(oneshot::Sender<Option<VideoCover>>, f64, SeekMode),
+    Strip(mpsc::Sender<Arc<RenderImage>>, Vec<u64>, CoverInfo),
     Hover(mpsc::Sender<Arc<RenderImage>>, CoverInfo),
 }
 
 impl Reply {
     fn finish(self, frames: PreviewFrames, info: CoverInfo) {
         match self {
-            Self::Batch(reply) | Self::Scrub(reply, _) => {
+            Self::Batch(reply) => {
                 let _ = reply.send(frames);
             }
-            Self::Cover(reply) => {
+            Self::Cover(reply) | Self::Scrub(reply, ..) => {
                 let _ = reply.send(
                     frames
                         .into_iter()
@@ -312,7 +361,7 @@ impl Reply {
                         .map(|image| VideoCover { image, info }),
                 );
             }
-            Self::Hover(..) => {}
+            Self::Hover(..) | Self::Strip(..) => {}
         }
     }
 }
@@ -331,9 +380,9 @@ impl Request {
     fn is_cancelled(&self) -> bool {
         self.session_closed.load(Ordering::Relaxed)
             || match &self.reply {
-                Reply::Batch(reply) | Reply::Scrub(reply, _) => reply.is_closed(),
-                Reply::Cover(reply) => reply.is_closed(),
-                Reply::Hover(reply, _) => reply.is_closed(),
+                Reply::Batch(reply) => reply.is_closed(),
+                Reply::Cover(reply) | Reply::Scrub(reply, ..) => reply.is_closed(),
+                Reply::Hover(reply, _) | Reply::Strip(reply, ..) => reply.is_closed(),
             }
     }
 }
@@ -461,16 +510,28 @@ fn lookup(mut request: Request) {
             .get_or_init(|| {
                 let limit =
                     thread::available_parallelism().map_or(2, |n| n.get().div_ceil(4).clamp(1, 3));
-                Queue::new("OpenPlayer preview", limit, |request| {
-                    let (frames, info) = request.decode();
-                    request.reply.finish(frames, info);
-                })
+                Queue::new("OpenPlayer preview", limit, Request::run)
             })
             .push(request);
     }
 }
 
 impl Request {
+    fn run(self) {
+        if matches!(self.reply, Reply::Scrub(..)) {
+            // Publish the interactive frame before waiting for libmpv to
+            // tear down the decoder. Scrubs never write to the cover cache.
+            let mut decoder = Decoder::new(WIDTH, HEIGHT);
+            let (frames, info) = decoder
+                .as_mut()
+                .map_or_else(Default::default, |d| d.preview(&self));
+            self.reply.finish(frames, info);
+            return;
+        }
+        let (frames, info) = self.decode();
+        self.reply.finish(frames, info);
+    }
+
     fn lookup(&mut self, metadata: &Metadata) -> Option<VideoCover> {
         self.slot = None;
         if self.animated {
@@ -520,16 +581,47 @@ impl Decoder {
             return Default::default();
         };
         let deadline = Instant::now() + FRAME_TIMEOUT;
-        if let Reply::Scrub(_, position) = &request.reply {
-            // Accurate seek matters here: adjacent pointer positions can fall
-            // within one long GOP. Never persist a user-selected frame.
+        if let Reply::Strip(_, times, _) = &request.reply {
+            // Decode a short span once, selecting the first presentation
+            // timestamp at or after each target. Reuse the draft layout so
+            // no synchronous property reads stall the running render loop.
+            let targets = times
+                .iter()
+                .enumerate()
+                .map(|(i, ms)| format!(r"{ms}*eq(selected_n\,{i})"))
+                .collect::<Vec<_>>()
+                .join("+");
+            let filter = format!(r"lavfi=[select=gte(t\,({targets})/1000)]");
+            if !self.set_preview_filter(&filter) {
+                return Default::default();
+            }
             let start = CString::new(format!(
-                "start={:.3}%,pause=yes,hr-seek=yes",
+                "start={:.3},pause=no,hr-seek=yes,untimed=yes,framedrop=no,frames={},vd-lavc-threads={}",
+                times[0].saturating_sub(50) as f64 / 1000., times.len(), interactive_threads()
+            )).unwrap();
+            let (frames, _, _) = self.sample(&path, &start, times.len(), request, deadline);
+            return (frames, CoverInfo::default());
+        }
+        if let Reply::Scrub(_, position, mode) = &request.reply {
+            let accurate = if *mode == SeekMode::Exact {
+                "yes"
+            } else {
+                "no"
+            };
+            // Only the single interactive worker expands its decode budget.
+            // The first keyframe and background covers stay on two threads.
+            let threads = if *mode == SeekMode::Exact {
+                interactive_threads()
+            } else {
+                2
+            };
+            let start = CString::new(format!(
+                "start={:.6}%,pause=yes,hr-seek={accurate},vd-lavc-threads={threads}",
                 position * 100.0
             ))
             .unwrap();
-            let (frames, _, _) = self.sample(&path, &start, 1, request, deadline);
-            return (frames, CoverInfo::default());
+            let (frames, info, _) = self.sample(&path, &start, 1, request, deadline);
+            return (frames, info);
         }
         if request.animated {
             let start = match &request.reply {
@@ -600,7 +692,7 @@ impl Decoder {
                 // Property requests on the running render thread can block
                 // behind the next frame. Only query a paused decoder.
                 info.layout = match &request.reply {
-                    Reply::Hover(_, cached) => cached.layout,
+                    Reply::Hover(_, cached) | Reply::Strip(_, _, cached) => cached.layout,
                     Reply::Batch(_) if request.animated => composition::Layout::default(),
                     _ => composition::Layout::read(mpv),
                 };
@@ -618,7 +710,7 @@ impl Decoder {
                 break;
             };
             let frame = Arc::new(RenderImage::new([Frame::new(buffer)]));
-            if let Reply::Hover(reply, _) = &request.reply
+            if let Reply::Hover(reply, _) | Reply::Strip(reply, ..) = &request.reply
                 && reply.try_send(frame.clone()).is_err()
             {
                 break;
@@ -629,7 +721,9 @@ impl Decoder {
             frames.push(frame);
             // Keep the clip cadence anchored to its first frame rather than
             // accumulating decode and frame-quantization delay on every step.
-            next += SAMPLE_INTERVAL;
+            if !matches!(request.reply, Reply::Strip(..)) {
+                next += SAMPLE_INTERVAL;
+            }
         }
         (frames, info, score)
     }
@@ -640,6 +734,62 @@ mod tests {
     use std::{fs, time::SystemTime};
 
     use super::*;
+
+    #[test]
+    fn timeline_strip_samples_five_distinct_times_without_caching_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("levels.y4m");
+        let mut video = b"YUV4MPEG2 W64 H48 F12:1 Ip A1:1 C420jpeg\n".to_vec();
+        for i in 0..96 {
+            video.extend_from_slice(b"FRAME\n");
+            video.extend(std::iter::repeat_n(24 + i / 12 * 28, 64 * 48));
+            video.extend(std::iter::repeat_n(128, 64 * 48 / 2));
+        }
+        fs::write(&path, video).unwrap();
+        let private = PrivateCovers::default();
+        let worker = PreviewWorker::new(private.clone());
+        let info = worker
+            .scrub(path.clone(), 0.40, SeekMode::Keyframe)
+            .unwrap()
+            .blocking_recv()
+            .unwrap()
+            .unwrap()
+            .info;
+        let mut stream = worker
+            .strip(path.clone(), vec![1250, 2250, 3250, 4250, 5250], info)
+            .unwrap();
+        let frames = std::iter::from_fn(|| stream.blocking_recv()).collect::<Vec<_>>();
+        assert_eq!(frames.len(), 5);
+        for (i, frame) in frames.iter().enumerate() {
+            let pixel = frame.as_bytes(0).unwrap()[STRIDE * HEIGHT / 2 + WIDTH * 2];
+            assert!(
+                (i32::from(pixel) - (42 + 33 * i as i32)).abs() < 8,
+                "{i}: {pixel}"
+            );
+        }
+        let mut stream = worker
+            .strip(path, vec![1250, 2250, 4250, 5250], info)
+            .unwrap();
+        for i in [0, 1, 3, 4] {
+            let neighbor = stream.blocking_recv().unwrap();
+            let pixel = neighbor.as_bytes(0).unwrap()[STRIDE * HEIGHT / 2 + WIDTH * 2];
+            assert!(
+                (i32::from(pixel) - (42 + 33 * i)).abs() < 8,
+                "neighbor {i}: {pixel}"
+            );
+        }
+        assert!(stream.blocking_recv().is_none());
+        let mut single = worker
+            .strip(dir.path().join("levels.y4m"), vec![3250], info)
+            .unwrap();
+        let center = single.blocking_recv().unwrap();
+        assert!(
+            (i32::from(center.as_bytes(0).unwrap()[STRIDE * HEIGHT / 2 + WIDTH * 2]) - 108).abs()
+                < 8
+        );
+        assert!(single.blocking_recv().is_none());
+        assert!(private.0.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn dropping_hover_stream_cancels_its_decoder_without_closing_the_session() {
@@ -826,17 +976,17 @@ mod tests {
             }
         }
         let sample = |fraction| {
-            let frames = worker
-                .scrub(path.clone(), fraction)
+            let frame = worker
+                .scrub(path.clone(), fraction, SeekMode::Exact)
                 .unwrap()
                 .blocking_recv()
+                .unwrap()
                 .unwrap();
-            assert_eq!(frames.len(), 1);
-            frames[0].as_bytes(0).unwrap()[STRIDE * 32 + WIDTH * 2]
+            frame.image.as_bytes(0).unwrap()[STRIDE * 32 + WIDTH * 2]
         };
         assert!(sample(0.12) < 140);
         assert!(sample(0.72) > 175);
-        assert!(worker.scrub(path, f64::NAN).is_none());
+        assert!(worker.scrub(path, f64::NAN, SeekMode::Exact).is_none());
     }
 
     #[test]
@@ -867,8 +1017,10 @@ mod tests {
             );
             for (id, frame) in [
                 (0, cover.image),
-                (12, scrub(&worker, &path, 0.12)),
-                (76, scrub(&worker, &path, 0.76)),
+                (11, scrub(&worker, &path, 0.12, SeekMode::Keyframe)),
+                (12, scrub(&worker, &path, 0.12, SeekMode::Exact)),
+                (75, scrub(&worker, &path, 0.76, SeekMode::Keyframe)),
+                (76, scrub(&worker, &path, 0.76, SeekMode::Exact)),
             ] {
                 let mut pixels = frame.as_bytes(0).unwrap().to_owned();
                 for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -884,16 +1036,16 @@ mod tests {
                 .unwrap();
             }
         }
-        fn scrub(worker: &PreviewWorker, path: &Path, t: f64) -> Arc<RenderImage> {
+        fn scrub(worker: &PreviewWorker, path: &Path, t: f64, mode: SeekMode) -> Arc<RenderImage> {
             let start = Instant::now();
             let frame = worker
-                .scrub(path.to_owned(), t)
+                .scrub(path.to_owned(), t, mode)
                 .unwrap()
                 .blocking_recv()
                 .unwrap()
-                .pop()
-                .unwrap();
-            eprintln!("scrub {t} {:?}", start.elapsed());
+                .unwrap()
+                .image;
+            eprintln!("scrub {t} {mode:?} {:?}", start.elapsed());
             frame
         }
     }

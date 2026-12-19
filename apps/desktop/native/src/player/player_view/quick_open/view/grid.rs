@@ -1,4 +1,4 @@
-use std::{cell::Cell, ops::Range, rc::Rc, time::Duration};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent,
@@ -9,7 +9,7 @@ use gpui::{
 use super::super::{
     DirectoryEntries, Entry, EntryKind, PlayerView, motion::ListingFrame, previews,
 };
-use super::{quick_tooltip, scrollbar};
+use super::scrollbar;
 use crate::player::{browser_options::Category, theme::icon, widgets::button_feedback};
 
 const CONTENT_PADDING: f32 = 16.;
@@ -381,7 +381,7 @@ impl PlayerView {
                                 el.child(icon("bookmark", palette.accent, 12.))
                             }),
                     )
-                    .when_some(location.clone(), |el, location| {
+                    .when_some(location, |el, location| {
                         el.child(
                             div()
                                 .truncate()
@@ -407,16 +407,6 @@ impl PlayerView {
                 view.click_quick_entry(index, search_path.as_deref(), event.click_count() > 1, cx);
             }));
         let card = button_feedback(card, palette);
-        let card = if location.is_some() || entry.name.chars().count() > 20 {
-            let details = if location.is_some() {
-                entry.path.to_string_lossy().into_owned().into()
-            } else {
-                entry.name.clone()
-            };
-            quick_tooltip(card, details, palette).tooltip_show_delay(Duration::from_millis(1200))
-        } else {
-            card
-        };
         if previewable {
             let path = entry.path.clone();
             card.on_hover(cx.listener(move |view, entered: &bool, window, cx| {

@@ -233,11 +233,7 @@ impl PlayerView {
                     },
                 ))
             })
-            .child(tooltip(
-                slider("seek", position, self.ui.duration, p, cx),
-                self.ui.label("controls.seek"),
-                p,
-            ))
+            .child(slider("seek", position, self.ui.duration, p, cx))
             .when(layout.can_expand, |el| {
                 let (glyph, label) = if folded {
                     ("preview", "plugins.showPreview")

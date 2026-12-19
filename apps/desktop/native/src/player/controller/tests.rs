@@ -601,6 +601,26 @@ fn leaving_incognito_does_not_record_the_current_playback() -> Result<()> {
 }
 
 #[test]
+fn private_browser_restores_only_the_explicit_folder_across_restarts() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let folder = profile.path().join("用户选择");
+    std::fs::create_dir(&folder)?;
+    {
+        let mut controller = test_controller(profile.path())?;
+        controller.action("incognito", json!(true))?;
+        controller.remember_media_directory(&folder);
+        controller.remember_playback_directory(&profile.path().join("private media"));
+        assert!(controller.browser_cache_directory().is_none());
+    }
+    let controller = test_controller(profile.path())?;
+    assert!(controller.ui.incognito);
+    assert_eq!(controller.media_browser_directory(), Some(folder));
+    assert!(controller.history.is_empty());
+    assert!(controller.browser_cache_directory().is_none());
+    Ok(())
+}
+
+#[test]
 fn private_playback_keeps_explicit_app_and_plugin_preferences() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut controller = test_controller(profile.path())?;
@@ -609,6 +629,8 @@ fn private_playback_keeps_explicit_app_and_plugin_preferences() -> Result<()> {
     assert!(controller.plugin_preference("two@digest").is_none());
     controller.action("incognito", json!(true))?;
     controller.action("quietKeyboard", json!(true))?;
+    assert!(controller.ui.timeline_preview);
+    controller.action("timelinePreview", json!(false))?;
     controller.save_plugin_preference("one@digest", "chosen".into());
     controller.set_subtitle_style(SubtitleStyleSetting::LineSpacing { value: -3.4 })?;
     controller.save_plugin_preference("settings:demo", r#"{"family":"Microsoft YaHei"}"#.into());
@@ -619,6 +641,7 @@ fn private_playback_keeps_explicit_app_and_plugin_preferences() -> Result<()> {
         Some("chosen")
     );
     assert!(controller.ui.incognito && controller.ui.quiet_keyboard);
+    assert!(!controller.ui.timeline_preview);
     assert_eq!(controller.subtitle_style.line_spacing, -3.4);
     assert_eq!(
         controller.plugin_preference("settings:demo").as_deref(),

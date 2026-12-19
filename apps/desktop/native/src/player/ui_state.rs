@@ -54,6 +54,7 @@ pub(crate) struct UiState {
     pub(super) languages: Arc<[LabeledId]>,
     pub(super) incognito: bool,
     pub(super) quiet_keyboard: bool,
+    pub(super) timeline_preview: bool,
     pub(super) titlebar_opacity: f64,
     pub(super) transport_opacity: f64,
     pub(super) shortcut_bindings: Arc<BTreeMap<String, String>>,

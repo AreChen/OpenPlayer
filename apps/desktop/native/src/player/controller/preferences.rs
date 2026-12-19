@@ -7,6 +7,7 @@ pub(super) const ACCENT: &str = "accentOverride";
 pub(super) const LANGUAGE: &str = "languageMode";
 pub(super) const INCOGNITO: &str = "incognitoMode";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
+pub(super) const TIMELINE_PREVIEW: &str = "timelinePreview";
 pub(super) const TITLEBAR_OPACITY: &str = "titlebarOpacity";
 pub(super) const TRANSPORT_OPACITY: &str = "transportOpacity";
 pub(super) const SHORTCUTS: &str = "nativeShortcutBindings";
@@ -137,6 +138,7 @@ impl Preferences {
                 LANGUAGE,
                 INCOGNITO,
                 QUIET_KEYBOARD,
+                TIMELINE_PREVIEW,
                 TITLEBAR_OPACITY,
                 TRANSPORT_OPACITY,
                 SHORTCUTS,

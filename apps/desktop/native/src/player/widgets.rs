@@ -266,6 +266,16 @@ pub(super) fn slider(
     if max <= 0. {
         return el;
     }
+    let el = if kind == "seek" {
+        let track = bounds.clone();
+        el.on_mouse_move(
+            cx.listener(move |view, event: &gpui::MouseMoveEvent, _, cx| {
+                view.preview_timeline(track.get(), event.position, cx);
+            }),
+        )
+    } else {
+        el
+    };
     el.cursor_pointer().on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, event: &MouseDownEvent, _, cx| {

@@ -21,7 +21,7 @@ use super::{
         ACCENT, DEFAULT_CHORDS, DEFAULT_TITLEBAR_OPACITY, DEFAULT_TRANSPORT_OPACITY,
         FAVORITE_DIRECTORIES, FAVORITE_MEDIA, INCOGNITO, LANGUAGE, LAST_MEDIA_DIRECTORY,
         MEDIA_BROWSER_OPTIONS, NATIVE_PLAYBACK_CONTROLS, PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD,
-        SHORTCUTS, TITLEBAR_OPACITY, TRANSPORT_OPACITY, default_chords,
+        SHORTCUTS, TIMELINE_PREVIEW, TITLEBAR_OPACITY, TRANSPORT_OPACITY, default_chords,
     },
 };
 use crate::player::{
@@ -73,6 +73,9 @@ impl Controller {
         self.ui.quiet_keyboard = stored
             .get(QUIET_KEYBOARD)
             .is_some_and(|value| value == "true");
+        self.ui.timeline_preview = stored
+            .get(TIMELINE_PREVIEW)
+            .is_none_or(|value| value != "false");
         self.ui.accent_override = stored.get(ACCENT).and_then(|value| valid_accent(value));
         self.ui.shortcut_bindings = self
             .preferences
@@ -679,7 +682,7 @@ impl Controller {
                 self.set_opacity(TITLEBAR_OPACITY, DEFAULT_TITLEBAR_OPACITY);
                 self.set_opacity(TRANSPORT_OPACITY, DEFAULT_TRANSPORT_OPACITY);
             }
-            "incognito" | "quietKeyboard" => {
+            "incognito" | "quietKeyboard" | "timelinePreview" => {
                 if let Some(enabled) = value.as_bool() {
                     let key = if kind == "incognito" {
                         self.ui.incognito = enabled;
@@ -689,6 +692,9 @@ impl Controller {
                             self.session.make_private();
                         }
                         INCOGNITO
+                    } else if kind == "timelinePreview" {
+                        self.ui.timeline_preview = enabled;
+                        TIMELINE_PREVIEW
                     } else {
                         self.ui.quiet_keyboard = enabled;
                         QUIET_KEYBOARD

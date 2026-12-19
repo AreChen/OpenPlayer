@@ -80,6 +80,10 @@ impl Decoder {
         })
     }
 
+    pub(super) fn set_preview_filter(&self, filter: &str) -> bool {
+        self.mpv.set_property("vf", filter).is_ok()
+    }
+
     pub(super) fn begin(&mut self, path: &CStr, options: &CStr) -> bool {
         self.started = false;
         self.loaded = false;
@@ -118,8 +122,10 @@ impl Decoder {
                     _ => (),
                 }
             }
-            if self.render.updated() {
-                let capture = self.loaded && self.render.frame_ready() && Instant::now() >= due;
+            // FILE_LOADED and the render callback arrive on separate queues.
+            // Leave an early update pending: a paused seek may only draw once.
+            if self.loaded && self.render.updated() {
+                let capture = self.render.frame_ready() && Instant::now() >= due;
                 let offset = self.pixels.as_ptr().align_offset(64);
                 let end = offset + self.stride * self.size[1] as usize;
                 let pixels = &mut self.pixels[offset..end];
@@ -216,9 +222,11 @@ impl SoftwareRender {
                 ),
             )
         };
-        code >= 0
-            && info.flags & u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_PRESENT)
-                != 0
+        // A redraw on unpause must not advance a timestamped frame stream.
+        let present = u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_PRESENT);
+        let redraw = u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_REDRAW);
+        let repeat = u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_REPEAT);
+        code >= 0 && info.flags & (present | redraw | repeat) == present
     }
 
     fn draw(

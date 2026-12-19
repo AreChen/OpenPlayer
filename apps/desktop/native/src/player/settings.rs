@@ -118,7 +118,15 @@ impl PlayerView {
                     "sharpen",
                 ],
             ),
-            ("playback", &["incognito", "quietKeyboard", "clearHistory"]),
+            (
+                "playback",
+                &[
+                    "incognito",
+                    "timelinePreview",
+                    "quietKeyboard",
+                    "clearHistory",
+                ],
+            ),
             ("toolbar", &["native", "plugins"]),
             (
                 "about",
@@ -775,6 +783,12 @@ impl PlayerView {
                 "settings.playback.incognitoDescription",
                 "incognito",
                 ui.incognito,
+            ),
+            (
+                "settings.playback.timelinePreview",
+                "settings.playback.timelinePreviewDescription",
+                "timelinePreview",
+                ui.timeline_preview,
             ),
             (
                 "settings.playback.quietKeyboard",

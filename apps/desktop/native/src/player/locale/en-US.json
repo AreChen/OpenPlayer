@@ -555,6 +555,8 @@
       "clearHistory": "Clear History",
       "incognito": "Incognito Mode",
       "incognitoDescription": "Do not save playback history, stream history, or resume progress for media played in this mode.",
+      "timelinePreview": "Timeline previews",
+      "timelinePreviewDescription": "Hover over the seek bar to preview a frame, then move onto it to see nearby frames. Available for local videos.",
       "quietKeyboard": "Quiet Keyboard Controls",
       "quietKeyboardDescription": "Left/right seeking and up/down volume do not wake the bottom controls"
     },

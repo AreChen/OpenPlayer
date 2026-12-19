@@ -359,7 +359,7 @@ impl Controller {
                     .filter(|media| !media.network)
                     .and_then(|media| local_media_directory(&media.source))
                 {
-                    self.remember_media_directory(&directory);
+                    self.remember_playback_directory(&directory);
                 }
             }
         }
@@ -605,8 +605,12 @@ impl Controller {
     }
 
     pub(super) fn plugin_local_video(&self) -> Option<(Arc<Mpv>, &str)> {
-        (!self.current.as_ref()?.network && !self.ui.audio_only).then_some(())?;
-        self.plugin_media()
+        Some((self.mpv.clone()?, self.local_video_source()?))
+    }
+
+    pub(super) fn local_video_source(&self) -> Option<&str> {
+        let media = self.current.as_ref()?;
+        (self.ui.loaded && !media.network && !self.ui.audio_only).then_some(&media.source)
     }
 
     pub(super) fn media_browser_options(&self) -> BrowserOptions {
@@ -637,19 +641,26 @@ impl Controller {
     }
 
     pub(super) fn media_browser_directory(&self) -> Option<PathBuf> {
-        if self.ui.incognito {
-            return None;
-        }
         if let Some(directory) = &self.last_media_directory {
             return Some(directory.clone());
+        }
+        if self.ui.incognito {
+            return None;
         }
         Path::new(&self.history.first()?.path)
             .parent()
             .map(Path::to_path_buf)
     }
 
+    fn remember_playback_directory(&mut self, directory: &Path) {
+        // Only explicit browser navigation can change this preference in private mode.
+        if !self.private_session() {
+            self.remember_media_directory(directory);
+        }
+    }
+
     pub(super) fn remember_media_directory(&mut self, directory: &Path) {
-        if self.ui.incognito || self.last_media_directory.as_deref() == Some(directory) {
+        if !directory.is_absolute() || self.last_media_directory.as_deref() == Some(directory) {
             return;
         }
         if let Some(directory_text) = directory.to_str() {
@@ -1035,7 +1046,7 @@ impl Controller {
             }
         }
         if let Some(directory) = directory {
-            self.remember_media_directory(&directory);
+            self.remember_playback_directory(&directory);
         }
         Ok(())
     }

@@ -60,6 +60,14 @@ For a verification-only build, leave the dispatch options clear. For a separatel
 
 ## User data
 
+The last folder opened successfully in the media browser is a preference (`lastMediaBrowserDirectory`). It survives restarts in private mode too. Playing a private file outside the browser does not change that preference or add a history entry.
+
+Hover previews use one on-demand worker so a busy cover queue cannot block pointer requests. After a 95 ms dwell the browser starts a short preview, using the cover's composition if available. Horizontal movement requests a nearby keyframe first. After 90 ms in the same position bucket, the browser requests an accurate frame and cancels that refinement on further movement.
+
+The timeline shares that worker for local videos. Fast sweeps request a provisional keyframe. A short dwell or upward motion toward the preview starts one sequential decode for the precise focus and up to four neighbors. The worker reuses the keyframe's layout and skips cached timestamps. Only the focused image appears on the rail. Entering the preview expands the row without restarting the decode. Hit testing uses the animated widths, including the spaces between cards, and runs again as frames arrive. Windows schedules short animation ticks even when playback is paused.
+
+Returning to the rail collapses the row. Moving to another time cancels the previous batch and reuses nearby images on a shared grid. A hover holds at most 12 accurate frames and one provisional keyframe in memory. Leaving both areas or disabling Settings → Playback → Timeline previews cancels work and releases the images. Only clicking a thumbnail or seeking with the slider changes playback.
+
 The media browser stores disposable files under `<OS cache directory>/<profile>/browser-v1`. Eight slots of up to 4 MiB hold sorted child names and types for folders with at least 256 entries. A changed directory timestamp invalidates the listing. Size and modification date sorts query the filesystem each time a folder opens.
 
 Static covers use a full path hash, source size and modification time. The browser stores 256 × 144 JPEGs at quality 85 with a format marker, duration and SHA-256 checksum. Older covers without timing information are refreshed on demand when visible. All cover files share a 64 MiB budget across 32 subdirectories and the old slots. When the total exceeds the budget, the browser removes the oldest writes first until about 60 MiB remain. This counts file lengths, including headers. Filesystem allocation and directory listings are separate.

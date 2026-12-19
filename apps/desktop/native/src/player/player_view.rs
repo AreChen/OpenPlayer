@@ -2,6 +2,7 @@
 mod cadence_probe;
 mod control;
 mod decode;
+mod filmstrip;
 mod input;
 mod opening;
 pub(super) use opening::FileRequest;
@@ -25,9 +26,9 @@ use std::{
 use gpui::WindowControlArea;
 use gpui::{
     AnyWindowHandle, App, Context, DispatchPhase, Div, ExternalPaths, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
-    Pixels, Platform, Point, Render, SharedString, Stateful, Styled, Task, Window, canvas,
-    deferred, div, prelude::*, px, rgb, transparent_black,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    PathPromptOptions, Pixels, Platform, Point, Render, SharedString, Stateful, Styled, Task,
+    Window, canvas, deferred, div, prelude::*, px, rgb, transparent_black,
 };
 use gpui_ce_motion::{Motion, MotionState, Spring, Target, Transition};
 use openplayer_core::PlaybackCommand;
@@ -121,6 +122,7 @@ pub(super) struct PlayerView {
     last_activity: Instant,
     last_pointer: Option<Point<Pixels>>,
     was_hovered: bool,
+    pointer_exited: bool,
     chrome_visible: bool,
     clock: Instant,
     playback_clock: PlaybackClock,
@@ -151,6 +153,7 @@ pub(super) struct PlayerView {
     restore_quick_focus: bool,
     pub(super) slider_drag: Option<super::widgets::SliderDrag>,
     pub(super) seek_preview: Option<f64>,
+    filmstrip: Option<filmstrip::Filmstrip>,
     topmost: bool,
     #[cfg(windows)]
     guest_surfaces: std::collections::BTreeMap<u32, super::video::ViewportSurface>,
@@ -200,6 +203,7 @@ impl PlayerView {
             if visibility.is_visible() {
                 cx.notify();
             } else {
+                view.dismiss_filmstrip(cx);
                 view.slider_drag = None;
                 view.seek_preview = None;
                 view.mini.cancel_drag();
@@ -218,6 +222,7 @@ impl PlayerView {
                     view.refresh_default_app_status(cx);
                 }
             } else {
+                view.dismiss_filmstrip(cx);
                 view.slider_drag = None;
                 view.seek_preview = None;
                 view.mini.cancel_drag();
@@ -288,6 +293,7 @@ impl PlayerView {
             last_activity: now,
             last_pointer: None,
             was_hovered: false,
+            pointer_exited: false,
             chrome_visible: false,
             clock: now,
             chrome_motion: MotionState::default(),
@@ -320,6 +326,7 @@ impl PlayerView {
             restore_quick_focus: false,
             slider_drag: None,
             seek_preview: None,
+            filmstrip: None,
             topmost: false,
             #[cfg(windows)]
             guest_surfaces: Default::default(),
@@ -559,6 +566,13 @@ impl PlayerView {
     }
 
     fn apply(&mut self, state: Arc<UiState>, cx: &mut Context<Self>, from_command: bool) {
+        if !state.timeline_preview
+            || state.incognito != self.ui.incognito
+            || !state.loaded
+            || state.loading
+        {
+            self.dismiss_filmstrip(cx);
+        }
         self.cancel_stale_files(state.incognito != self.ui.incognito);
         if state.settings.as_deref() == Some("ai") && self.ui.settings != state.settings {
             self.update_clients("inspect", None, cx);
@@ -1426,7 +1440,7 @@ impl Render for PlayerView {
             self.close_playback_control_popup();
         }
         let pinned = modal || self.has_playback_control_popup() || self.seek_preview.is_some();
-        let hovered = window.is_window_hovered();
+        let hovered = !self.pointer_exited && window.is_window_hovered();
         if hovered && !self.was_hovered {
             self.last_activity = Instant::now();
         }
@@ -1488,16 +1502,33 @@ impl Render for PlayerView {
 
         let view = cx.weak_entity();
         let release_view = view.clone();
+        let exit_view = view.clone();
         let pointer_activity = canvas(
             |_, _, _| (),
             move |_, _, window, _| {
+                // A modal can disappear between the last move and the exit.
+                // Invalidate the player itself even when the stage never saw a hover.
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx: &mut App| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = exit_view.update(cx, |view, cx| {
+                            view.dismiss_filmstrip(cx);
+                            view.pointer_exited = true;
+                            view.last_pointer = None;
+                            cx.notify();
+                        });
+                    }
+                });
                 window.on_mouse_event(
                     move |event: &MouseMoveEvent, phase, window, cx: &mut App| {
                         if phase == DispatchPhase::Capture {
                             let _ = view.update(cx, |view, cx| {
+                                if std::mem::take(&mut view.pointer_exited) || !view.was_hovered {
+                                    cx.notify();
+                                }
                                 if view.last_pointer != Some(event.position) {
                                     view.last_pointer = Some(event.position);
                                     view.activity(cx);
+                                    view.track_filmstrip(event.position, cx);
                                 }
                                 if !view.move_mini(event, cx) {
                                     view.pointer_move(event, window, cx);
@@ -1769,6 +1800,18 @@ impl Render for PlayerView {
         }
         if let Some(card) = self.next_episode_card(window, cx) {
             overlay = overlay.child(card);
+        }
+        let preview_allowed = (show_chrome || mini.is_some())
+            && !idle
+            && !wall_open
+            && !has_panel
+            && self.ui.context.is_none()
+            && self.quick_open.is_none()
+            && self.media_properties.is_none()
+            && !self.picker_open
+            && !self.has_playback_control_popup();
+        if let Some(strip) = self.render_filmstrip(preview_allowed, window, cx) {
+            overlay = overlay.child(strip);
         }
         if self.quick_open.is_some() {
             overlay = overlay.child(self.quick_open_view(window, cx));
