@@ -595,9 +595,12 @@ impl Decoder {
             if !self.set_preview_filter(&filter) {
                 return Default::default();
             }
+            // With untimed output mpv can signal EOF before the software
+            // renderer collects its last frame. Leave one frame of headroom
+            // and stop sampling at the requested count, including single seeks.
             let start = CString::new(format!(
                 "start={:.3},pause=no,hr-seek=yes,untimed=yes,framedrop=no,frames={},vd-lavc-threads={}",
-                times[0].saturating_sub(50) as f64 / 1000., times.len(), interactive_threads()
+                times[0].saturating_sub(50) as f64 / 1000., times.len() + 1, interactive_threads()
             )).unwrap();
             let (frames, _, _) = self.sample(&path, &start, times.len(), request, deadline);
             return (frames, CoverInfo::default());
