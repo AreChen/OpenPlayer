@@ -176,7 +176,7 @@ function normalizeFrameworkBundle(sourceRoot, targetRoot) {
     }
 
     const sitePackages = join(versionRoot, "lib", `python${version}`, "site-packages");
-    if (existsSync(sitePackages) && lstatSync(sitePackages).isSymbolicLink()) {
+    if (lstatSync(sitePackages, { throwIfNoEntry: false })?.isSymbolicLink()) {
       rmSync(sitePackages, { force: true });
       mkdirSync(sitePackages, { recursive: true });
     }
@@ -267,7 +267,8 @@ function bundleDependencies() {
       if (existsSync(copyTarget)) fail(`dependency would overwrite ${copyTarget}`);
       copies.set(copyTarget, realpathSync(copySource));
       if (copySource.endsWith(".framework")) {
-        cpSync(copySource, copyTarget, { recursive: true, preserveTimestamps: true });
+        // Keep relative links inside the bundle instead of resolving them into Homebrew's Cellar.
+        cpSync(copySource, copyTarget, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
         normalizeFrameworkBundle(copySource, copyTarget);
         for (const target of inspectableBinaries(copyTarget)) {
           extraImages.push({ source: join(copySource, relative(copyTarget, target)), target, runpaths });
