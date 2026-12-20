@@ -34,7 +34,7 @@ pub(super) use frame_generation::{
 pub(super) use openplayer_video_effects::{
     ComputeAdapter, ComputeGpuId, ComputeGpuPreferences, EnhancementConfig,
     FrameGenerationResolution, NR_FRAME_LIMITS, NeuralRenderingParameters, NeuralRenderingStyle,
-    NeuralRuntimeBusy, VerifiedNrRuntime, VerifiedXeFg, VideoEffect, compute_adapters,
+    NeuralRuntimeBusy, VerifiedInterpolator, VerifiedNrRuntime, VideoEffect, compute_adapters,
 };
 
 pub(super) struct VideoRenderer {

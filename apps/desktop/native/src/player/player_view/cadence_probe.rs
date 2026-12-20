@@ -567,6 +567,8 @@ async fn exercise(
     if variant == "studio" {
         return super::plugins::probe_studio(window, cx).await;
     }
+    let interpolation = std::env::var("OPENPLAYER_BENCH_INTERPOLATOR")
+        .unwrap_or_else(|_| "dev.openplayer.xefg".to_owned());
     // The isolated benchmark profile receives external fixtures from the script.
     // Never grant implicit trust to the same IDs in a normal player profile.
     window.update(cx, |v, _, cx| {
@@ -577,7 +579,7 @@ async fn exercise(
             "dev.openplayer.segment.export",
             "dev.openplayer.iptv",
             "dev.openplayer.dlssnr",
-            "dev.openplayer.xefg",
+            interpolation.as_str(),
         ] {
             v.toggle_plugin(id, cx);
         }
@@ -643,7 +645,7 @@ async fn exercise(
         window,
         cx,
         "runPluginAction",
-        json!(["dev.openplayer.xefg", "open-frame-generation"]),
+        json!([interpolation, "open-frame-generation"]),
     )?;
     cx.background_executor()
         .timer(Duration::from_millis(500))
@@ -698,12 +700,16 @@ async fn exercise(
         ("nr10coldfg2", 10, Some(FrameGenerationFactor::X2)),
         ("nr15fg2", 15, Some(FrameGenerationFactor::X2)),
         ("loop", 15, Some(FrameGenerationFactor::X2)),
+        ("nr15fg3", 15, Some(FrameGenerationFactor::X3)),
+        ("nr15fg3seek", 15, Some(FrameGenerationFactor::X3)),
         ("nr15fg4", 15, Some(FrameGenerationFactor::X4)),
         ("nr30fg2", 30, Some(FrameGenerationFactor::X2)),
         ("nr10fg2", 10, Some(FrameGenerationFactor::X2)),
         ("nr15after", 15, Some(FrameGenerationFactor::X2)),
         ("nr10again", 10, Some(FrameGenerationFactor::X2)),
         ("nr15fg6", 15, Some(FrameGenerationFactor::X6)),
+        ("fg3", 0, Some(FrameGenerationFactor::X3)),
+        ("fg3seek", 0, Some(FrameGenerationFactor::X3)),
         ("fg4", 0, Some(FrameGenerationFactor::X4)),
     ];
     ensure!(
@@ -743,6 +749,26 @@ async fn exercise(
         cx.background_executor()
             .timer(Duration::from_millis(900))
             .await;
+        if matches!(name, "fg3seek" | "nr15fg3seek") {
+            command(window, cx, "togglePlayback", Value::Null)?;
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            window.update(cx, |v, _, cx| {
+                v.playback(openplayer_core::PlaybackCommand::SeekTo(6.), cx);
+            })?;
+            cx.background_executor()
+                .timer(Duration::from_millis(700))
+                .await;
+            let paused = sample(window, cx)?;
+            ensure!(
+                (paused.position - 6.).abs() < 0.5,
+                "seek failed: {paused:?}"
+            );
+            command(window, cx, "togglePlayback", Value::Null)?;
+            command(window, cx, "setFrameGenerationResolution", json!("p720"))?;
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+        }
         if name == "loop" {
             command(window, cx, "loop", json!("one"))?;
             for _ in 0..2 {

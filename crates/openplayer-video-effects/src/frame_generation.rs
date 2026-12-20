@@ -5,7 +5,7 @@ use super::{
 };
 use openplayer_plugin_sdk::FrameGenerationFactor;
 use std::sync::Arc;
-pub type VerifiedXeFg = super::native::Provider;
+pub type VerifiedInterpolator = super::native::Provider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoEffect {
@@ -39,14 +39,15 @@ impl VideoEffect {
 
 #[derive(Clone, Default)]
 pub struct EnhancementConfig {
-    pub frame_generation: Option<(Arc<VerifiedXeFg>, FrameGenerationFactor)>,
+    pub frame_generation: Option<(Arc<VerifiedInterpolator>, FrameGenerationFactor)>,
+    pub interpolation_settings: openplayer_plugin_sdk::native::Settings,
     pub frame_generation_resolution: FrameGenerationResolution,
     pub neural_rendering: Option<Arc<VerifiedNrRuntime>>,
     pub gpus: ComputeGpuPreferences,
 }
 
 impl EnhancementConfig {
-    pub fn frame_generation(&self) -> Option<(&VerifiedXeFg, FrameGenerationFactor)> {
+    pub fn frame_generation(&self) -> Option<(&VerifiedInterpolator, FrameGenerationFactor)> {
         self.frame_generation
             .as_ref()
             .map(|(runtime, factor)| (runtime.as_ref(), *factor))

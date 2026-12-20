@@ -94,7 +94,7 @@ pub struct GpuTimes {
     pub presentation: Option<f64>,
 }
 
-pub struct XeFgSurface {
+pub struct EnhancementSurface {
     session: Option<Session>,
 }
 
@@ -131,6 +131,7 @@ struct Session {
     // remain alive until after the vendor context has been destroyed.
     swap_chain: IDXGISwapChain4,
     engine: Option<Engine>,
+    sequence: Option<crate::sequence::Sequence>,
     composition_chain: IDXGISwapChain1,
     nr_output: Option<ID3D12Resource>,
     nr: Option<NrProcessor>,
@@ -175,7 +176,7 @@ impl PresentationBacklog {
         }
         if self.last_progress.elapsed() >= STALL_LIMIT {
             return Err(anyhow!(
-                "XeMFG presentation stopped advancing with {} native presents pending (DXGI count {count})",
+                "Interpolation presentation stopped advancing with {} native presents pending (DXGI count {count})",
                 self.pending
             ))
             .context(EnhancementQueueStalled);
@@ -191,7 +192,7 @@ impl PresentationBacklog {
     }
 }
 
-impl XeFgSurface {
+impl EnhancementSurface {
     pub fn new(
         hwnd: HWND,
         device: &ID3D11Device,
@@ -204,12 +205,30 @@ impl XeFgSurface {
             "empty enhanced video output size"
         );
         let permit = SessionPermit::reserve(&LIVE_SESSIONS)?;
-        let adapters = super::adapters::resolve_effect_adapters(
-            device,
-            config.gpus,
-            config.frame_generation.is_some(),
-            config.neural_rendering.is_some(),
-        )?;
+        let texture_mode = config.frame_generation().is_some_and(|(p, _)| p.sequence);
+        if let Some((runtime, factor)) = config.frame_generation() {
+            ensure!(
+                runtime.supports_factor(factor),
+                "Unsupported interpolation multiplier"
+            );
+        }
+        let adapters = if let Some((provider, _)) =
+            config.frame_generation().filter(|_| texture_mode)
+            && config.neural_rendering.is_none()
+            && config
+                .gpus
+                .selected(super::VideoEffect::FrameGeneration)
+                .is_none()
+        {
+            super::adapters::texture_adapter(device, provider)?
+        } else {
+            super::adapters::resolve_effect_adapters(
+                device,
+                config.gpus,
+                config.frame_generation.is_some(),
+                config.neural_rendering.is_some(),
+            )?
+        };
         let viewport = [width, height];
         let generation = config.frame_generation();
         let neural_rendering = config.neural_rendering();
@@ -227,7 +246,7 @@ impl XeFgSurface {
             adapters,
         )?;
         ensure!(
-            !frame_generation || gpu.adapter_vendor == 0x10de,
+            texture_mode || !frame_generation || gpu.adapter_vendor == 0x10de,
             "CUDA XeMFG requires an NVIDIA video adapter"
         );
         let nr = neural_rendering
@@ -271,27 +290,42 @@ impl XeFgSurface {
             }
             factory.CreateSwapChainForComposition(gpu.presentation_queue(), &desc, None)?
         };
-        let (engine, swap_chain) = if let Some((runtime, factor)) = generation {
-            let mut engine = Engine::new(runtime, &gpu.device)?;
-            let swap_chain =
-                engine.swap_chain(gpu.presentation_queue(), &composition_chain, factor)?;
-            trace("set the DirectComposition swap chain scale");
-            scale_for_viewport(&composition_chain, viewport, [width, height])?;
-            (Some(engine), swap_chain)
+        let sequence = if let Some((runtime, factor)) = generation.filter(|_| texture_mode) {
+            Some(crate::sequence::Sequence::new(
+                runtime,
+                &gpu.device,
+                gpu.presentation_queue(),
+                composition_chain.cast()?,
+                factor,
+                [width, height],
+                config.interpolation_settings,
+            )?)
         } else {
-            (None, composition_chain.cast()?)
+            None
         };
+        let (engine, swap_chain) =
+            if let Some((runtime, factor)) = generation.filter(|_| !texture_mode) {
+                let mut engine = Engine::new(runtime, &gpu.device)?;
+                let swap_chain =
+                    engine.swap_chain(gpu.presentation_queue(), &composition_chain, factor)?;
+
+                (Some(engine), swap_chain)
+            } else {
+                (None, composition_chain.cast()?)
+            };
         if frame_generation {
-            trace("allocate the shared source and guide textures");
+            scale_for_viewport(&composition_chain, viewport, [width, height])?;
         }
-        let textures = FrameTextures::new(&gpu, width, height, frame_generation, nr.is_some())?;
-        let presentation = frame_generation
+        let textures = FrameTextures::new(&gpu, width, height, engine.is_some(), nr.is_some())?;
+        let presentation = engine
+            .is_some()
             .then(|| present_count(&composition_chain).map(PresentationBacklog::new))
             .transpose()?;
         let mut surface = Self {
             session: Some(Session {
                 swap_chain,
                 engine,
+                sequence,
                 composition_chain,
                 nr_output: None,
                 nr,
@@ -346,6 +380,9 @@ impl XeFgSurface {
                 .context(NeuralRenderingFailed)?;
             session.nr_output = None;
         }
+        if let Some(s) = &mut session.sequence {
+            s.settings = options[1];
+        }
         if options[1].count > 0
             && let Some(engine) = &session.engine
         {
@@ -371,13 +408,26 @@ impl XeFgSurface {
     /// Returns false while submitted work still uses the old multiplier.
     pub fn set_multiplier(&mut self, factor: FrameGenerationFactor) -> Result<bool> {
         let session = self.session.as_mut().unwrap();
+        if let Some(s) = &mut session.sequence {
+            if s.factor != factor {
+                if !s.ready()? {
+                    return Ok(false);
+                }
+                s.factor = factor;
+                session.reset_history = true;
+            }
+            return Ok(true);
+        }
         if session.engine.as_ref().and_then(Engine::multiplier) == Some(factor) {
             return Ok(true);
         }
         if !session.drained_presentation()? {
             return Ok(false);
         }
-        let engine = session.engine.as_mut().context("XeMFG is not active")?;
+        let engine = session
+            .engine
+            .as_mut()
+            .context("Swap-chain interpolation is not active")?;
         engine.set_multiplier(factor)?;
         session.reset_history = true;
         Ok(true)
@@ -527,6 +577,17 @@ impl XeFgSurface {
         if enhanced.is_some() {
             session.nr_output = enhanced;
         }
+        if let Some(sequence) = &mut session.sequence {
+            let status = sequence.submit(
+                frame_id,
+                frame_ms,
+                reset_history || session.reset_history || !generate,
+                textures.extent,
+            )?;
+            session.frame_id = frame_id.checked_add(1).unwrap_or(1);
+            session.reset_history = session.frame_id == 1;
+            return Ok(status);
+        }
         if let Some(engine) = &engine {
             trace_frame(frame_id, "tag the next presentation", || {
                 engine.marker(frame_id, Marker::RenderSubmitEnd)?;
@@ -553,7 +614,7 @@ impl XeFgSurface {
                 })
             },
             |engine| {
-                trace_frame(frame_id, "read XeMFG present status", || {
+                trace_frame(frame_id, "read provider present status", || {
                     engine.present_status()
                 })
             },
@@ -584,7 +645,7 @@ impl XeFgSurface {
     ) -> Result<bool> {
         ensure!(!viewport.contains(&0), "empty enhanced video output size");
         let session = self.session.as_mut().unwrap();
-        let frame_generation = session.engine.is_some();
+        let frame_generation = session.engine.is_some() || session.sequence.is_some();
         let extent = if frame_generation {
             resolution.extent(viewport)
         } else {
@@ -620,7 +681,7 @@ impl XeFgSurface {
                     &session.gpu,
                     width,
                     height,
-                    frame_generation,
+                    session.engine.is_some(),
                     session.nr.is_some(),
                 )?,
             };
@@ -678,6 +739,9 @@ impl Session {
     }
 
     fn presentation_ready(&mut self, budget: u32) -> Result<bool> {
+        if let Some(s) = &mut self.sequence {
+            return s.ready();
+        }
         let Some(backlog) = &mut self.presentation else {
             return Ok(true);
         };
@@ -692,7 +756,8 @@ impl Session {
 }
 
 fn present_count(chain: &IDXGISwapChain1) -> Result<u32> {
-    unsafe { chain.GetLastPresentCount() }.context("read the XeMFG DirectComposition present count")
+    unsafe { chain.GetLastPresentCount() }
+        .context("read the native DirectComposition present count")
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -741,10 +806,11 @@ fn scale_for_viewport(
         _22: height as f32 / render_height as f32,
         ..Default::default()
     };
-    unsafe { chain.SetMatrixTransform(&scale) }.context("scale XeMFG output to the video viewport")
+    unsafe { chain.SetMatrixTransform(&scale) }
+        .context("scale interpolation output to the video viewport")
 }
 
-impl Drop for XeFgSurface {
+impl Drop for EnhancementSurface {
     fn drop(&mut self) {
         // Queue drains, feature destruction and vendor unloading can all
         // block. The worker owns all COM references and DLL leases until idle.
@@ -758,7 +824,7 @@ fn retire(session: Session) {
     let started = Instant::now();
     let (send, receive) = std::sync::mpsc::channel::<Session>();
     let worker = std::thread::Builder::new()
-        .name("xefg-teardown".into())
+        .name("effects-teardown".into())
         .spawn(move || {
             if let Ok(session) = receive.recv() {
                 retire_queues(session);
@@ -779,7 +845,7 @@ fn retire(session: Session) {
             }
         }
         Err(error) => {
-            eprintln!("start XeFG teardown worker: {error}");
+            eprintln!("start effects teardown worker: {error}");
             std::mem::forget(session);
         }
     }

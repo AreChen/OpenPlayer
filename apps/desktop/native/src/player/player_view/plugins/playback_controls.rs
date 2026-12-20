@@ -503,9 +503,11 @@ impl PlayerView {
                 #[cfg(windows)]
                 let effect = panel.and_then(video_effect);
                 #[cfg(windows)]
-                let title = effect.map_or(title, |effect| {
-                    self.ui.label(Self::video_effect_title(effect)).to_string()
-                });
+                let title = effect
+                    .filter(|effect| *effect != VideoEffect::FrameGeneration)
+                    .map_or(title, |effect| {
+                        self.ui.label(Self::video_effect_title(effect)).to_string()
+                    });
                 #[cfg(windows)]
                 let effect_fields = effect.and_then(|effect| {
                     self.plugins

@@ -22,6 +22,7 @@ fn subtitles() -> PluginManifest {
         repository: None,
         runtime: None,
         video_settings: Vec::new(),
+        frame_generation_factors: Vec::new(),
         settings: Vec::new(),
         icon_path: None,
         permissions: vec![Permission::SubtitleStyle],
@@ -620,4 +621,33 @@ fn panel_opacity_is_optional_and_bounded() {
         manifest.panel_opacity = Some(invalid);
         assert!(manifest.validate().unwrap_err().contains("panelOpacity"));
     }
+}
+
+#[test]
+fn interpolation_capabilities_are_native_ordered_and_scoped() {
+    use FrameGenerationFactor::*;
+    let mut m = subtitles();
+    m.permissions = vec![Permission::FrameGeneration];
+    m.actions[0].command = HostAction::OpenPanel {
+        panel: NativePanel::FrameGeneration,
+    };
+    m.runtime = Some(Runtime::Native);
+    assert_eq!(m.interpolation_factors(), &[X2, X4, X6]);
+    assert!(!m.to_json().unwrap().contains("frameGenerationFactors"));
+    m.frame_generation_factors = vec![X2, X3, X4];
+    let decoded = PluginManifest::from_json(m.to_json().unwrap().as_bytes()).unwrap();
+    assert_eq!(decoded.interpolation_factors(), &[X2, X3, X4]);
+    for invalid in [vec![X3, X2], vec![X3, X3]] {
+        m.frame_generation_factors = invalid;
+        assert!(m.validate().is_err());
+    }
+    m.frame_generation_factors = vec![X3];
+    m.runtime = None;
+    assert!(m.validate().is_err());
+    m.runtime = Some(Runtime::Native);
+    m.permissions = vec![Permission::NeuralRendering];
+    m.actions[0].command = HostAction::OpenPanel {
+        panel: NativePanel::NeuralRendering,
+    };
+    assert!(m.validate().is_err());
 }

@@ -21,17 +21,12 @@ use crate::player::{
         ComputeGpuId, ComputeGpuPreferences, EnhancementConfig, EnhancementFrame,
         EnhancementPlayback, EnhancementSession, FrameGenerationActivity,
         FrameGenerationResolution, NR_FRAME_LIMITS, NeuralRenderingStyle, NeuralRuntimeBusy,
-        VerifiedNrRuntime, VerifiedXeFg, VideoEffect, compute_adapters,
+        VerifiedInterpolator, VerifiedNrRuntime, VideoEffect, compute_adapters,
     },
     widgets::{command, icon_button, slider, text_button, tooltip},
 };
 use openplayer_plugin_sdk::{Component, native::Settings};
 
-const MULTIPLIERS: [FrameGenerationFactor; 3] = [
-    FrameGenerationFactor::X2,
-    FrameGenerationFactor::X4,
-    FrameGenerationFactor::X6,
-];
 const SLOW_ACTIVATION_NOTICE: Duration = Duration::from_secs(8);
 const QUEUE_RETRY_INTERVAL: Duration = Duration::from_secs(20);
 const NR_RETIRE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -61,7 +56,7 @@ impl EffectChoice {
         use openplayer_plugin_sdk::native::{FILTER, INTERPOLATOR};
         match self {
             Self::FrameGeneration(factor) => Ok(EffectRequest::FrameGeneration(
-                Arc::new(unsafe { VerifiedXeFg::load(directory, module, INTERPOLATOR) }?),
+                Arc::new(unsafe { VerifiedInterpolator::load(directory, module, INTERPOLATOR) }?),
                 factor,
             )),
             Self::NeuralRendering => Ok(EffectRequest::NeuralRendering(Arc::new(unsafe {
@@ -72,7 +67,7 @@ impl EffectChoice {
 }
 
 enum EffectRequest {
-    FrameGeneration(Arc<VerifiedXeFg>, FrameGenerationFactor),
+    FrameGeneration(Arc<VerifiedInterpolator>, FrameGenerationFactor),
     NeuralRendering(Arc<VerifiedNrRuntime>),
 }
 
@@ -214,6 +209,7 @@ impl PluginPanel {
         }
         (frame_generation.is_some() || neural_rendering.is_some()).then_some(EnhancementConfig {
             frame_generation,
+            interpolation_settings: self.frame_generation.as_ref().map_or_default(|p| p.options),
             frame_generation_resolution: resolution,
             neural_rendering,
             gpus,
@@ -555,6 +551,9 @@ impl PlayerView {
                         .child(div().child(refresh()))
                     },
                 ),
+            Some(_) if effect == VideoEffect::FrameGeneration && selected.is_none() => {
+                group.child(refresh())
+            }
             Some(result) => group
                 .child(
                     div()
@@ -622,21 +621,29 @@ impl PlayerView {
             cx,
         ));
         let toggles = match effect {
-            VideoEffect::FrameGeneration => toggles.children(MULTIPLIERS.map(|factor| {
-                let label = format!("{}×", factor.multiplier());
-                command(
-                    text_button(
-                        format!("xefg-{}", factor.multiplier()),
-                        label,
-                        palette,
-                        selection == Some(EffectChoice::FrameGeneration(factor)),
-                    ),
-                    command_name,
-                    json!(factor),
-                    !waiting,
-                    cx,
-                )
-            })),
+            VideoEffect::FrameGeneration => toggles.children(
+                self.plugins
+                    .registry
+                    .as_ref()
+                    .and_then(|r| r.plugin(&panel.plugin))
+                    .into_iter()
+                    .flat_map(|m| m.interpolation_factors().iter().copied())
+                    .map(|factor| {
+                        let label = format!("{}×", factor.multiplier());
+                        command(
+                            text_button(
+                                format!("frame-generation-{}", factor.multiplier()),
+                                label,
+                                palette,
+                                selection == Some(EffectChoice::FrameGeneration(factor)),
+                            ),
+                            command_name,
+                            json!(factor),
+                            !waiting,
+                            cx,
+                        )
+                    }),
+            ),
             VideoEffect::NeuralRendering => toggles.child(command(
                 text_button(
                     "dlssnr-on",
@@ -1033,50 +1040,85 @@ impl PlayerView {
         &mut self,
         id: &str,
         change: Option<bool>,
+        requested: Option<&Value>,
         cx: &mut Context<Self>,
     ) -> Result<Value> {
-        let (effect, choice) = if id == "dev.openplayer.dlssnr" {
+        let manifest = self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|r| r.plugin(id))
+            .context("Missing video provider")?;
+        let (effect, choice) = if manifest
+            .permissions
+            .contains(&openplayer_plugin_sdk::Permission::NeuralRendering)
+        {
             (VideoEffect::NeuralRendering, EffectChoice::NeuralRendering)
         } else {
+            let factors = manifest.interpolation_factors();
+            let factor = requested
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?
+                .unwrap_or(factors[0]);
+            ensure!(
+                factors.contains(&factor),
+                "Unsupported interpolation multiplier"
+            );
             (
                 VideoEffect::FrameGeneration,
-                EffectChoice::FrameGeneration(FrameGenerationFactor::X2),
+                EffectChoice::FrameGeneration(factor),
             )
         };
-        self.prepare_video_effect(effect, id, cx)?;
-        let runtime = self.enhancement_runtime(effect);
-        let installed = match effect {
-            VideoEffect::FrameGeneration => {
+        let current = self
+            .plugins
+            .video_effect_panel(effect)
+            .filter(|p| p.plugin == id);
+        let runtime = self
+            .controller
+            .plugin_directory()
+            .with_file_name("video-runtimes")
+            .join(effect.runtime_folder());
+        let installed = match id {
+            "dev.openplayer.xefg" => {
                 runtime.join("libxess_fg.dll").is_file() && runtime.join("libxell.dll").is_file()
             }
-            VideoEffect::NeuralRendering => runtime.join("nvngx_dlssnr.dll").is_file(),
+            "dev.openplayer.dlssnr" => runtime.join("nvngx_dlssnr.dll").is_file(),
+            _ => true,
         };
         let candidate = installed
             && self
                 .controller
                 .plugin_local_video()
                 .is_some_and(|(mpv, _)| supports_enhancement(&mpv, self.ui.fps));
-        if change == Some(true) && !candidate {
-            anyhow::bail!("Requires supported local SDR video, GPU and installed runtime")
+        // A read-only status request must never replace another active provider.
+        let Some(enabled) = change else {
+            let active = current
+                .is_some_and(|p| p.selected().is_some() && p.frame.is_some() && p.error.is_none());
+            return Ok(
+                json!({"available":candidate && current.is_none_or(|p|p.error.is_none()),"enabled":active}),
+            );
+        };
+        if !enabled && current.is_none() {
+            return Ok(json!({"ok":true}));
         }
-        if let Some(enabled) = change {
-            self.select_video_effect(effect, enabled.then_some(choice), cx);
-        }
+        ensure!(
+            !enabled || candidate,
+            "Requires supported local SDR video, GPU and installed runtime"
+        );
+        self.prepare_video_effect(effect, id, cx)?;
+        self.select_video_effect(effect, enabled.then_some(choice), cx);
         let panel = self
             .plugins
             .video_effect_panel(effect)
             .context("Effect not installed")?;
-        if change == Some(true) && panel.error.is_some() {
+        if enabled && panel.error.is_some() {
             anyhow::bail!("GPU runtime unavailable")
         }
         let active = panel.selected().is_some() && panel.frame.is_some() && panel.error.is_none();
-        if let Some(enabled) = change {
-            if enabled && !active {
-                return Ok(json!({"status":"accepted"}));
-            }
-            return Ok(json!({"ok":enabled==active}));
+        if enabled && !active {
+            return Ok(json!({"status":"accepted"}));
         }
-        Ok(json!({"available":candidate && panel.error.is_none(),"enabled":active}))
+        Ok(json!({"ok":enabled==active}))
     }
 
     pub(in crate::player::player_view) fn effect_diagnostics(&self) -> Value {
@@ -1095,10 +1137,14 @@ impl PlayerView {
                     Some(EnhancementFrame::FrameGeneration { .. }) => "sourceOnly",
                     _ => "starting",
                 };
-                json!({"state":state,"reason":p.error.as_ref().map(|error|error.label)})
+                json!({"provider":p.plugin,"state":state,"reason":p.error.as_ref().map(|error|error.label)})
             })
         };
-        json!({"dlssnr":status(VideoEffect::NeuralRendering),"xefg":status(VideoEffect::FrameGeneration)})
+        let fg = status(VideoEffect::FrameGeneration);
+        let xefg = fg
+            .as_ref()
+            .filter(|v| v["provider"] == "dev.openplayer.xefg");
+        json!({"dlssnr":status(VideoEffect::NeuralRendering),"xefg":xefg,"frameGeneration":fg})
     }
 
     fn enhancement_runtime(&self, effect: VideoEffect) -> PathBuf {
@@ -1155,6 +1201,13 @@ impl PlayerView {
         {
             return;
         }
+        if let Some(EffectChoice::FrameGeneration(factor)) = choice
+            && !registry
+                .plugin(&current.plugin)
+                .is_some_and(|m| m.interpolation_factors().contains(&factor))
+        {
+            return;
+        }
         let Some(panel) = self.plugins.effect_mut(effect) else {
             return;
         };
@@ -1179,9 +1232,12 @@ impl PlayerView {
             cx.notify();
             return;
         };
-        if let Some(EffectRequest::FrameGeneration(_, factor)) = &mut panel.requested
+        if let Some(EffectRequest::FrameGeneration(runtime, factor)) = &mut panel.requested
             && let EffectChoice::FrameGeneration(selected) = choice
         {
+            if !runtime.supports_factor(selected) {
+                return;
+            }
             *factor = selected;
             panel.frame = None;
             panel.last_queue_recovery = None;

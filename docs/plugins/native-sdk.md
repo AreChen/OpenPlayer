@@ -1,6 +1,6 @@
 # Rust plugin SDK 3
 
-This guide describes the local SDK 3.2.0 development build. Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
+This guide describes the local SDK 3.3.0 development build. For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
 ## API 3 manifests and tools
 

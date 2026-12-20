@@ -196,6 +196,21 @@ fn insert_physical(adapters: &mut Vec<ComputeAdapter>, adapter: ComputeAdapter) 
     }
 }
 
+pub(super) fn texture_adapter(
+    device: &ID3D11Device,
+    provider: &crate::native::Provider,
+) -> Result<[Option<LUID>; 2]> {
+    let dxgi: IDXGIDevice = device.cast()?;
+    let source = unsafe { dxgi.GetAdapter()?.GetDesc()?.AdapterLuid };
+    let key = (u64::from(source.HighPart as u32) << 32) | u64::from(source.LowPart);
+    let selected = provider.adapter(key)?;
+    let target = LUID {
+        LowPart: selected as u32,
+        HighPart: (selected >> 32) as i32,
+    };
+    Ok([(target != source).then_some(target), None])
+}
+
 pub(super) fn resolve_effect_adapters(
     device: &ID3D11Device,
     preferences: ComputeGpuPreferences,

@@ -227,12 +227,27 @@ impl PlayerView {
                 self.control_subtitles(id, op, input, cx)
                     .map_err(|e| e.to_string())?
             }
-            ("dev.openplayer.dlssnr" | "dev.openplayer.xefg", "status" | "set") => {
-                require(&[if id.ends_with("dlssnr") {
-                    P::NeuralRendering
-                } else {
-                    P::FrameGeneration
-                }])?;
+            (_, "status" | "set")
+                if matches!(
+                    action.panel(),
+                    Some(
+                        openplayer_plugin_sdk::NativePanel::FrameGeneration
+                            | openplayer_plugin_sdk::NativePanel::NeuralRendering
+                    )
+                ) && self
+                    .plugins
+                    .registry
+                    .as_ref()
+                    .and_then(|r| r.plugin(id))
+                    .is_some_and(|m| m.runtime == Some(openplayer_plugin_sdk::Runtime::Native)) =>
+            {
+                require(&[
+                    if action.panel() == Some(openplayer_plugin_sdk::NativePanel::NeuralRendering) {
+                        P::NeuralRendering
+                    } else {
+                        P::FrameGeneration
+                    },
+                ])?;
                 #[cfg(windows)]
                 {
                     let change = if op == "set" {
@@ -240,7 +255,7 @@ impl PlayerView {
                     } else {
                         None
                     };
-                    self.control_effect(id, change, cx)
+                    self.control_effect(id, change, input.get("factor"), cx)
                         .map_err(|e| e.to_string())?
                 }
                 #[cfg(unix)]

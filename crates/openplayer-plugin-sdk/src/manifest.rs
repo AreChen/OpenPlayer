@@ -346,6 +346,9 @@ pub struct PluginManifest {
     pub runtime: Option<Runtime>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_settings: Vec<crate::VideoSetting>,
+    /// Ordered output multipliers for native interpolation. Empty selects the API 2 defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_generation_factors: Vec<FrameGenerationFactor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<crate::Setting>,
     /// A monochrome stroke path in a 24 by 24 grid. No markup or external assets.
@@ -389,6 +392,15 @@ pub(crate) fn identifier(text: &str) -> bool {
 }
 
 impl PluginManifest {
+    pub fn interpolation_factors(&self) -> &[FrameGenerationFactor] {
+        use FrameGenerationFactor::*;
+        if self.frame_generation_factors.is_empty() {
+            &[X2, X4, X6]
+        } else {
+            &self.frame_generation_factors
+        }
+    }
+
     pub fn actions_for<'a>(&'a self, ids: &'a [String]) -> impl Iterator<Item = &'a Action> {
         ids.iter()
             .filter_map(|id| self.actions.iter().find(|action| &action.id == id))
@@ -470,6 +482,16 @@ impl PluginManifest {
             );
         }
         let mut names = HashSet::new();
+        if !self.frame_generation_factors.is_empty()
+            && (self.runtime != Some(Runtime::Native)
+                || !self.permissions.contains(&Permission::FrameGeneration)
+                || self
+                    .frame_generation_factors
+                    .windows(2)
+                    .any(|pair| pair[0] >= pair[1]))
+        {
+            return Err("expected ascending, distinct native frame generation factors".into());
+        }
         if !self.video_settings.is_empty()
             && (self.runtime != Some(Runtime::Native)
                 || self.video_settings.len() > crate::native::MAX_SETTINGS
