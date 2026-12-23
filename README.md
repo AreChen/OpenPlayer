@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer beside a violet ringed planet"></p>
 
 <p align="center"><strong>An open-source desktop player for video and audio, built with Rust and libmpv.</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.3.0">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">MIT license</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.4.0">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">MIT license</a></p>
 
 ## Watch
 
@@ -29,7 +29,9 @@ Install [Multi-Stream Wall](https://github.com/AreChen/openplayer-plugins/releas
 
 On Windows x64, **AI Subtitles** can translate text tracks with a Responses-compatible service you configure. **Save on device** stores your key in Windows Credential Manager. **Reset service** clears the URL, model and key. For local recognition, select CPU or CUDA in the subtitle studio, then download a runtime and model. Audio stays on your device. Translating existing text tracks requires neither download. Update [AI Subtitles](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.1.1) and [Subtitle Typography](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0) in the plugin center after updating OpenPlayer.
 
-Open **Settings → Plugins** to mark a clip and export it as MP4 or MKV. In the IPTV sidebar, load an M3U URL, browse groups and search channels. Select a channel again to cycle through its sources. Add either tool to the playback bar in **Settings → Playback bar**.
+In **Settings → Plugins**, install or update [Video Export and Capture Tools 3.4.0](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.4.0). With FFmpeg installed, you can export a whole video or a selected range as MP4, MKV, GIF or animated WebP. On Windows, you can also capture original video or include supported NR and LSFG4 effects.
+
+In the IPTV sidebar, load an M3U URL, browse groups and search channels. Select a channel again to cycle through its sources. Add Video Export and IPTV to the playback bar in **Settings → Playback bar**.
 
 Right-click the player to open Capture Tools. In **Settings → Shortcuts**, assign a key to save a PNG screenshot. On Windows x64, press **Ctrl+Shift+P** during playback to inspect frame rates and GPU timings.
 
@@ -41,17 +43,17 @@ AI access starts off. In **Settings → AI access**, enable it and select Codex,
 
 Ask your assistant to turn a course into a playlist or find four IPTV channels and open them in Multi-Stream Wall. With the Media Library plugin, you can also save episode summaries based on subtitles. See [setup and examples](docs/architecture/control-3.md) and the [official 3.0.0 plugins](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0).
 
-## Get OpenPlayer 3.3.0
+## Get OpenPlayer 3.4.0
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v3.3.0/OpenPlayer_3.3.0_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.3.0/OpenPlayer_3.3.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.3.0/OpenPlayer_3.3.0_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v3.3.0/OpenPlayer_3.3.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.3.0/OpenPlayer_3.3.0_amd64.AppImage) |
+| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_amd64.AppImage) |
 
-Both 3.3.0 and 2.5.1 use ad hoc signatures on macOS and have not been notarized by Apple.
+Both 3.4.0 and 2.5.1 use ad hoc signatures on macOS and have not been notarized by Apple.
 
-In **Settings → About**, regular updates stay within the current major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x using the full installer. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v3.3.0)
+In **Settings → About**, regular updates stay within the current major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x using the full installer. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v3.4.0)
 
 ## Get OpenPlayer 2.5.1
 
