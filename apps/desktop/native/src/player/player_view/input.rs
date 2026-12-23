@@ -30,6 +30,24 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(650);
 const SINGLE_CLICK_WAIT: Duration = Duration::from_millis(300);
 const VOLUME_STEP: f64 = 0.05;
 
+#[cfg(windows)]
+pub(super) fn track_leave_after_click(window: &Window) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
+    // Windows capture can consume the one-shot leave tracking during activation.
+    // Re-arm it on release, even when there is no further move inside the client.
+    if let Ok(handle) = hwnd(window) {
+        let mut tracking = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: handle as _,
+            dwHoverTime: 0,
+        };
+        unsafe { TrackMouseEvent(&mut tracking) };
+    }
+}
+
 impl PlayerView {
     pub(super) fn pointer_down(
         &mut self,

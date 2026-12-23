@@ -125,6 +125,8 @@ pub(super) struct PlayerView {
     was_hovered: bool,
     pointer_exited: bool,
     chrome_visible: bool,
+    #[cfg(all(windows, test))]
+    chrome_alpha: f32,
     over_controls: [bool; 2],
     clock: Instant,
     playback_clock: PlaybackClock,
@@ -309,6 +311,8 @@ impl PlayerView {
             was_hovered: false,
             pointer_exited: false,
             chrome_visible: false,
+            #[cfg(all(windows, test))]
+            chrome_alpha: 0.,
             over_controls: [false; 2],
             clock: now,
             chrome_motion: MotionState::default(),
@@ -1230,6 +1234,17 @@ impl PlayerView {
             && self.last_activity.elapsed() >= Duration::from_secs(self.ui.hide_delay)
     }
 
+    fn pointer_left(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_filmstrip(cx);
+        self.stage_press = None;
+        self.drag_origin = None;
+        self.over_controls = [false; 2];
+        self.pointer_exited = true;
+        self.last_pointer = None;
+        self.idle_task = None;
+        cx.notify();
+    }
+
     fn activity(&mut self, cx: &mut Context<Self>) {
         if self.controls_idle() || !self.chrome_visible {
             cx.notify();
@@ -1576,7 +1591,10 @@ impl Render for PlayerView {
                     || self.over_controls.contains(&true)
                     || self.volume_control.hovered()
                     || self.filmstrip.is_some()));
-        self.chrome_visible = show_chrome;
+        if self.chrome_visible != show_chrome {
+            self.transport_tick = None;
+            self.chrome_visible = show_chrome;
+        }
         let volume_allowed = show_chrome
             && hovered
             && self.ui.context.is_none()
@@ -1595,13 +1613,18 @@ impl Render for PlayerView {
         if hovered && !show_chrome && self.platform.is_cursor_visible() {
             self.platform.hide_cursor_until_mouse_moves();
         }
-        let chrome = motion(
-            &mut self.chrome_motion,
-            self.clock,
-            show_chrome,
-            self.reduced_motion,
-            window,
+        let chrome = self.chrome_motion.sample(
+            chrome_transition(show_chrome, self.reduced_motion),
+            self.clock.elapsed(),
+            false,
         );
+        if chrome.is_animating() {
+            window.request_animation_frame();
+        }
+        #[cfg(all(windows, test))]
+        {
+            self.chrome_alpha = chrome.target().alpha();
+        }
         let panel = motion(
             &mut self.panel_motion,
             self.clock,
@@ -1636,20 +1659,27 @@ impl Render for PlayerView {
                 // Invalidate the player itself even when the stage never saw a hover.
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx: &mut App| {
                     if phase == DispatchPhase::Capture {
-                        let _ = exit_view.update(cx, |view, cx| {
-                            view.dismiss_filmstrip(cx);
-                            view.stage_press = None;
-                            view.over_controls = [false; 2];
-                            view.pointer_exited = true;
-                            view.last_pointer = None;
-                            cx.notify();
-                        });
+                        let _ = exit_view.update(cx, |view, cx| view.pointer_left(cx));
                     }
                 });
                 window.on_mouse_event(
                     move |event: &MouseMoveEvent, phase, window, cx: &mut App| {
                         if phase == DispatchPhase::Capture {
                             let _ = view.update(cx, |view, cx| {
+                                // Captured and non-client moves can arrive after MouseExited.
+                                let size = window.viewport_size();
+                                let p = event.position;
+                                if event.pressed_button.is_none()
+                                    && (p.x < px(0.)
+                                        || p.y < px(0.)
+                                        || p.x >= size.width
+                                        || p.y >= size.height)
+                                {
+                                    if !view.pointer_exited {
+                                        view.pointer_left(cx);
+                                    }
+                                    return;
+                                }
                                 if std::mem::take(&mut view.pointer_exited) || !view.was_hovered {
                                     cx.notify();
                                 }
@@ -1665,8 +1695,10 @@ impl Render for PlayerView {
                         }
                     },
                 );
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx: &mut App| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx: &mut App| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        #[cfg(windows)]
+                        input::track_leave_after_click(_window);
                         let _ = release_view.update(cx, |view, cx| {
                             view.drag_origin = None;
                             if view.finish_mini(event.position, cx) {
@@ -1809,22 +1841,24 @@ impl Render for PlayerView {
         }
 
         if chrome.is_mounted() {
-            if show_chrome
+            let update_time = show_chrome
                 && self.ui.advancing
                 && self.ui.duration > 0.
-                && self.seek_preview.is_none()
+                && self.seek_preview.is_none();
+            // DirectComposition can keep presenting video without another GPUI
+            // paint. Drive the fade through the last frame, even while paused.
+            let fade = cfg!(windows) && chrome.is_animating();
+            if (fade || update_time)
                 && window.visibility().is_visible()
                 && self.transport_tick.is_none()
             {
-                // The marker and time labels don't need a full layout on every
-                // monitor refresh. This timer never gates presentation or input.
                 self.transport_tick = Some(cx.spawn(async move |view, cx| {
                     cx.background_executor()
-                        .timer(Duration::from_millis(33))
+                        .timer(Duration::from_millis(if fade { 12 } else { 33 }))
                         .await;
                     let _ = view.update(cx, |view, cx| {
                         view.transport_tick = None;
-                        if view.chrome_visible && view.ui.advancing {
+                        if fade || (view.chrome_visible && view.ui.advancing) {
                             cx.notify();
                         }
                     });
@@ -1855,6 +1889,8 @@ impl Render for PlayerView {
                         )
                     });
             overlay = overlay.child(controls);
+        } else {
+            self.transport_tick = None;
         }
         if let Some(popup) = self.playback_control_popup(playback_popup_motion, window, cx) {
             overlay = overlay.child(popup);
@@ -1994,6 +2030,47 @@ fn system_reduced_motion() -> bool {
     }
     .is_ok();
     known && !animate.as_bool()
+}
+
+fn chrome_transition(present: bool, reduced: bool) -> Motion {
+    // Keep a short opacity fade without spatial movement on reduced-motion desktops.
+    let hidden = Target::default()
+        .y(if reduced { 0. } else { 8. })
+        .opacity(0.);
+    Motion::new(Target::default().opacity(1.))
+        .initial(hidden)
+        .exit(hidden)
+        .present(present)
+        .transition(Transition::Tween(
+            Duration::from_millis(if reduced { 120 } else { 180 }),
+            gpui_ce_motion::Easing::EaseInOut,
+        ))
+}
+
+#[test]
+fn chrome_fades_on_exit_and_can_reverse_before_unmounting() {
+    for reduced in [false, true] {
+        let mut state = MotionState::default();
+        let mut at = |ms, show| {
+            state.sample(
+                chrome_transition(show, reduced),
+                Duration::from_millis(ms),
+                false,
+            )
+        };
+        at(0, true);
+        assert_eq!(at(400, true).target().alpha(), 1.);
+        assert!(at(5000, false).is_animating());
+        let mid = at(5070, false).target();
+        assert!(mid.alpha() > 0. && mid.alpha() < 1.);
+        if reduced {
+            assert_eq!(mid.y_px(), 0.);
+        }
+        assert!((at(5070, true).target().alpha() - mid.alpha()).abs() < 0.001);
+        assert_eq!(at(5300, true).target().alpha(), 1.);
+        at(5400, false);
+        assert!(!at(5600, false).is_mounted());
+    }
 }
 
 fn motion(

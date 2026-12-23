@@ -156,7 +156,9 @@ pub(super) async fn exercise(window: WindowHandle<PlayerView>, cx: &mut AsyncApp
     motion(cx, center)?;
     wait(cx, 1300).await;
     ensure!(
-        !window.update(cx, |v, _, _| v.chrome_visible)?,
+        window.update(cx, |v, _, _| !v.chrome_visible
+            && v.chrome_alpha == 0.
+            && v.transport_tick.is_none())?,
         "controls remained visible after idle"
     );
     motion(cx, point(center.x + px(2.), center.y))?;
@@ -165,6 +167,18 @@ pub(super) async fn exercise(window: WindowHandle<PlayerView>, cx: &mut AsyncApp
         window.update(cx, |v, _, _| v.chrome_visible)?,
         "controls failed to reappear"
     );
+    // A move outside after releasing capture must not restart the idle timer.
+    click(cx, 0.)?;
+    motion(cx, point(px(-3.), center.y))?;
+    wait(cx, 250).await;
+    ensure!(
+        window.update(cx, |v, _, _| v.pointer_exited
+            && !v.chrome_visible
+            && v.chrome_alpha == 0.
+            && v.transport_tick.is_none())?,
+        "controls waited for idle after leaving the active window"
+    );
+    motion(cx, center)?;
     command(window, cx, "controlsIdle", json!(0))?;
     wait(cx, 1200).await;
     ensure!(
