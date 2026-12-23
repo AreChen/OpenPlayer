@@ -1,0 +1,29 @@
+name: 问题反馈 / Bug report
+description: 播放、界面或插件出现异常 / Something went wrong in OpenPlayer
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: 播放器版本与系统 / OpenPlayer version and OS
+      placeholder: "OpenPlayer 3.3.0 · Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 如何触发，实际和预期的表现 / Steps, actual and expected behavior
+      description: |
+        简单写几句即可。按需注明窗口模式、媒体来源或使用的设备。
+        A few lines are enough. Mention window mode, media source or device if relevant.
+      placeholder: |
+        窗口播放本地视频约五分钟后屏幕变暗，希望播放期间保持常亮。
+        The screen dims after five minutes of windowed playback. I expected it to stay on.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 补充信息（选填） / Additional details (optional)
+      description: |
+        可直接拖入截图或短录屏，也可以贴错误日志。请先移除密钥、私人链接和个人信息。
+        Drop a screenshot or short recording here, or paste the error log. Remove secrets, private links and personal details first.

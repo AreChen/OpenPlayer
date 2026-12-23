@@ -38,7 +38,7 @@ impl AudioRelay {
     }
 }
 
-pub(super) struct Relay {
+pub(in crate::player::player_view::plugins) struct Relay {
     url: String,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -860,4 +860,96 @@ mod tests {
         sink.set_nonblocking(true).unwrap();
         assert!(sink.accept().is_err());
     }
+}
+
+#[test]
+#[ignore = "requires OPENPLAYER_CLIP_SOURCE and FFmpeg"]
+fn real_video_export_authenticated_seek() -> Result<()> {
+    use crate::player::capture::{Excerpt, export};
+    use openplayer_plugin_sdk::{RecordingAcceleration, VideoExport};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    let video =
+        std::fs::read(std::env::var_os("OPENPLAYER_CLIP_SOURCE").context("video required")?)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let relay = Relay::start(Stream {
+        url: format!("http://{}/video.mp4", listener.local_addr()?),
+        headers: vec![("X-Emby-Token".into(), "test-session".into())],
+    })?;
+    listener.set_nonblocking(true)?;
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = done.clone();
+    let origin = thread::spawn(move || -> Result<bool> {
+        let mut seek = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !finished.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            let Ok((mut socket, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            socket.set_nonblocking(false)?;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+            let req = BufReader::new(&socket)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_ascii_lowercase();
+            ensure!(req.contains("x-emby-token: test-session"));
+            let offset = req
+                .lines()
+                .find_map(|l| l.strip_prefix("range: bytes="))
+                .and_then(|s| s.split_once('-'))
+                .and_then(|(s, _)| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            ensure!(offset < video.len());
+            seek |= offset > 0;
+            write!(
+                socket,
+                "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {offset}-{}/{}\r\nContent-Length: {}\r\n\r\n",
+                video.len() - 1,
+                video.len(),
+                video.len() - offset
+            )?;
+            let _ = socket.write_all(&video[offset..]);
+        }
+        Ok(seek)
+    });
+    let range = Excerpt {
+        start_ms: 11000,
+        end_ms: 12300,
+        progress: Arc::default(),
+    };
+    let dir = tempfile::tempdir()?;
+    let spec = VideoExport {
+        acceleration: RecordingAcceleration::Software,
+        width: Some(320),
+        ..Default::default()
+    };
+    let probe = crate::player::media_info::probe_relay(relay.url())?;
+    ensure!(probe.video.is_some() && probe.duration_seconds.is_some_and(|d| d > 12.3));
+    let frame = export::preview(
+        export::Input::Relay(relay.url()),
+        4300,
+        &AtomicBool::new(false),
+    )?;
+    ensure!(frame.dimensions() == (640, 360) && frame.pixels().any(|p| p.0[0] > 60));
+    let result = export::export(
+        export::Input::Relay(relay.url()),
+        dir.path(),
+        &spec,
+        &range,
+        &export::Control::default(),
+    );
+    done.store(true, Ordering::Relaxed);
+    let seek = origin.join().unwrap()?;
+    ensure!(
+        result?.metadata()?.len() > 0 && seek,
+        "Missing network range request"
+    );
+    Ok(())
 }

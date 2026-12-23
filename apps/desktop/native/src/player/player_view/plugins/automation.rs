@@ -1,5 +1,4 @@
 use super::{HostAction, PlayerView};
-use crate::player::capture::{Excerpt, save_screenshot};
 use gpui::{Context, Task};
 use openplayer_control::Reply;
 use openplayer_plugin_runtime::network;
@@ -138,13 +137,25 @@ impl PlayerView {
             }
             ("dev.openplayer.capture.tools", _) => {
                 require(&[P::Capture])?;
-                let opts = self.controller.capture_options().clone();
+                let mut opts = self.controller.capture_options().clone();
+                let mut output = json!(opts.output);
+                for key in ["source", "subtitles", "maxFps"] {
+                    if let Some(value) = input.get(key) {
+                        output[key] = value.clone();
+                    }
+                }
+                opts.output =
+                    serde_json::from_value(output).map_err(|_| "Invalid capture settings")?;
+                opts.output.validate()?;
                 match op {
                     "screenshot" if !self.ui.audio_only => {
                         let (mpv, _) = self.controller.plugin_media().ok_or("Load video first")?;
                         let source = mpv
                             .get_property::<String>("path")
                             .map_err(|_| "Missing video")?;
+                        let shot = self
+                            .prepare_screenshot(&mpv, opts.output, cx)
+                            .map_err(|e| e.to_string())?;
                         let directory = opts
                             .output_directory()
                             .map_err(|_| "Output folder unavailable")?;
@@ -152,7 +163,7 @@ impl PlayerView {
                             if cancel.load(Ordering::Acquire) {
                                 return Err("Cancelled".into());
                             }
-                            save_screenshot(&mpv, &source, &directory, opts.image_format)
+                            shot.save(&mpv, &source, &directory, opts.image_format)
                                 .map_err(|_| "Could not save screenshot")?;
                             Ok(ok)
                         }));
@@ -164,45 +175,66 @@ impl PlayerView {
                             source.as_deref(),
                             opts.recording_format,
                             opts.encoding,
+                            opts.output,
                             cx,
                         )
-                        .map_err(|_| "Cannot start recording")?;
+                        .map_err(|e| e.to_string())?;
                         ok
                     }
                     "stop" if self.controller.recording_plugin() == Some(id) => {
                         self.controller.stop_capture_recording();
                         self.schedule_samples(cx);
-                        json!({"status":"accepted"})
+                        ok
                     }
                     _ => return Err("Capture operation not available".into()),
                 }
             }
+            ("dev.openplayer.segment.export", "queue") => {
+                require(&[P::Export, P::PlaybackRead])?;
+                let job_id = input["jobId"].as_u64().ok_or("Missing jobId")?;
+                if let Some(action) = input.get("action") {
+                    let action = serde_json::from_value(action.clone())
+                        .map_err(|_| "Invalid export action")?;
+                    if matches!(action, super::exports::Action::Remove) {
+                        return Err("Remove jobs in the player".into());
+                    }
+                    self.export_action(id, job_id, action, cx)
+                        .map_err(|e| e.to_string())?;
+                }
+                let entry = self
+                    .plugins
+                    .exports
+                    .list(id, self.controller.private_session())
+                    .find(|e| e.id == job_id)
+                    .ok_or("Unknown export")?;
+                json!({"jobId":job_id,"state":entry.state,"progress":entry.progress()})
+            }
             ("dev.openplayer.segment.export", "export") => {
                 require(&[P::Export, P::PlaybackRead])?;
-                let (_, source) = self
-                    .controller
-                    .plugin_local_video()
-                    .ok_or("Select a local video")?;
-                let source = source.to_owned();
-                let directory = self
-                    .controller
-                    .capture_options()
-                    .output_directory()
-                    .map_err(|_| "Output folder unavailable")?;
-                let range = Excerpt {
-                    start_ms: input["startMs"].as_u64().ok_or("Invalid start")?,
-                    end_ms: input["endMs"].as_u64().ok_or("Invalid end")?,
-                    progress: Default::default(),
-                };
+                let (_, source) = self.controller.plugin_media().ok_or("Open a video first")?;
+                let spec = serde_json::from_value(input.clone())
+                    .map_err(|_| "Invalid video export options")?;
+                let job = super::exports::Job::current(
+                    &self.controller,
+                    self.plugins.catalog_playback.as_ref(),
+                    source,
+                    (self.ui.duration * 1000.) as u64,
+                    spec,
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
+                if decl.output_schema["properties"]["jobId"].is_object() {
+                    let job_id = self
+                        .enqueue_export(id, approval, job, cx)
+                        .map_err(|e| e.to_string())?;
+                    return Ok(Task::ready(Ok(json!({"ok":true, "jobId":job_id}))));
+                }
                 return Ok(cx.background_executor().spawn(async move {
-                    range
-                        .export(
-                            source.as_ref(),
-                            &directory,
-                            openplayer_plugin_sdk::RecordingFormat::Mp4,
-                            &cancel,
-                        )
-                        .map_err(|_| "Export failed or cancelled")?;
+                    job.run(&crate::player::capture::export::Control {
+                        cancelled: cancel,
+                        ..Default::default()
+                    })
+                    .map_err(|_| "Export failed or cancelled")?;
                     Ok(ok)
                 }));
             }

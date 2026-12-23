@@ -25,6 +25,14 @@ pub(super) struct VolumeControl {
 }
 
 impl VolumeControl {
+    pub(super) fn hovered(&self) -> bool {
+        self.hovered
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.drag_track.is_some()
+    }
+
     pub(super) fn reset(&mut self) {
         self.hovered = false;
         self.drag_track = None;

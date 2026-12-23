@@ -95,12 +95,255 @@ pub(super) fn playback_icon(plugin: &PluginManifest) -> gpui::SharedString {
     )
 }
 
+// A toolbar entry with additional commands must keep its own menu.
+fn group_panel(plugin: &PluginManifest) -> Option<NativePanel> {
+    direct_action(plugin)?.command.panel().filter(|p| {
+        matches!(
+            p,
+            NativePanel::FrameGeneration | NativePanel::NeuralRendering
+        )
+    })
+}
+
+#[derive(Default)]
+struct ToolbarGroups {
+    interpolation: bool,
+    neural: bool,
+}
+
+impl ToolbarGroups {
+    fn admit(&mut self, plugin: &PluginManifest) -> bool {
+        let seen = match group_panel(plugin) {
+            Some(NativePanel::FrameGeneration) => &mut self.interpolation,
+            Some(NativePanel::NeuralRendering) => &mut self.neural,
+            _ => return true,
+        };
+        !std::mem::replace(seen, true)
+    }
+}
+
+#[cfg(windows)]
 impl PlayerView {
+    fn engines(&self, effect: VideoEffect) -> impl Iterator<Item = &PluginManifest> {
+        self.plugins.registry.iter().flat_map(move |r| {
+            r.plugins().filter(move |p| {
+                group_panel(p).and_then(video_effect) == Some(effect)
+                    && self.is_plugin_enabled(r, &p.id)
+            })
+        })
+    }
+
+    fn preferred_engine(&self, effect: VideoEffect) -> Option<String> {
+        let current = self
+            .plugins
+            .video_effect_panel(effect)
+            .filter(|p| p.selected().is_some());
+        let preferred = current
+            .map(|p| p.plugin.clone())
+            .or_else(|| self.last_provider(effect).map(|p| p.0))?;
+        self.engines(effect)
+            .find(|p| p.id == preferred)
+            .map(|p| p.id.clone())
+    }
+
+    fn engine_summary(&self, effect: VideoEffect) -> Option<String> {
+        let panel = self.plugins.video_effect_panel(effect)?;
+        let choice = panel.selected()?;
+        let plugin = self.plugins.registry.as_ref()?.plugin(&panel.plugin)?;
+        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let mut name = plugin.name.get(chinese).to_string();
+        if let Some(factor) = choice.factor() {
+            name.push_str(&format!(" · {}×", factor.multiplier()));
+        }
+        if !panel.running() {
+            name.push_str(" …");
+        }
+        Some(name)
+    }
+
+    fn engine_button(
+        &self,
+        plugin: &PluginManifest,
+        effect: VideoEffect,
+        opened: bool,
+        chinese: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        use gpui::{Animation, AnimationExt};
+        let palette = self.palette;
+        let providers = self.plugins.providers(effect);
+        let active = self.plugins.video_effect_panel(effect);
+        let running = active.is_some_and(|p| p.running());
+        let waiting = providers.checking().is_some()
+            || active.is_some_and(|p| p.selected().is_some() && !p.running() && !p.failed());
+        let failed =
+            active.is_some_and(|p| p.failed()) || providers.viewed().is_some_and(|p| p.failed());
+        let color = if running {
+            palette.accent
+        } else if failed {
+            palette.danger
+        } else {
+            palette.muted
+        };
+        let label = self
+            .engine_summary(effect)
+            .unwrap_or_else(|| self.control_name(plugin, chinese));
+        let button = icon_button_box(item_id("playback-plugin", &plugin.id), palette, opened)
+            .relative()
+            .child(icon(playback_icon(plugin), color, 17.))
+            .when(waiting, |el| {
+                let dot = div()
+                    .absolute()
+                    .right(px(3.))
+                    .top(px(3.))
+                    .size(px(5.))
+                    .rounded_full()
+                    .bg(palette.accent);
+                if self.reduced_motion || cx.reduce_motion() {
+                    el.child(dot)
+                } else {
+                    el.child(
+                        dot.with_animation(
+                            item_id("effect-pending", &plugin.id),
+                            Animation::new(Duration::from_millis(1000))
+                                .repeat()
+                                .with_max_fps(20.),
+                            |dot, t| dot.opacity(0.3 + 0.7 * (2. * t - 1.).abs()),
+                        ),
+                    )
+                }
+            });
+        command(
+            tooltip(button, label, palette),
+            "togglePlaybackPlugin",
+            json!(plugin.id),
+            true,
+            cx,
+        )
+    }
+
+    fn engine_fields(
+        &self,
+        effect: VideoEffect,
+        panel: &super::frame_generation::Panel,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut content = div().flex().flex_col().gap_2();
+        let engines: Vec<_> = self.engines(effect).collect();
+        if engines.len() > 1 {
+            let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+            let current = self.plugins.video_effect_panel(effect);
+            content = content.child(div().flex().flex_wrap().gap_2().children(
+                engines.into_iter().map(|plugin| {
+                    let id = plugin.id.clone();
+                    let mut name = plugin.name.get(chinese).to_string();
+                    if current.is_some_and(|p| p.plugin == id && p.running()) {
+                        name.push_str(" ●");
+                    } else if self
+                        .plugins
+                        .providers(effect)
+                        .get(&id)
+                        .is_some_and(|p| p.failed())
+                    {
+                        name.push_str(" !");
+                    }
+                    text_button(
+                        item_id("effect-tab", &id),
+                        name,
+                        self.palette,
+                        panel.plugin == id,
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Err(err) = view.prepare_video_effect(effect, &id, cx) {
+                            view.plugins.message = Some(err.to_string());
+                        }
+                        cx.notify();
+                    }))
+                }),
+            ));
+            if current.is_some_and(|p| p.plugin != panel.plugin)
+                && let Some(summary) = self.engine_summary(effect)
+            {
+                content = content.child(
+                    div()
+                        .text_sm()
+                        .text_color(self.palette.accent)
+                        .child(summary),
+                );
+            }
+        }
+        content.child(self.video_effect_fields(effect, panel, cx))
+    }
+
+    pub(in crate::player::player_view) fn toggle_enhancement(
+        &mut self,
+        action: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let effect = if action == "toggleFrameGeneration" {
+            VideoEffect::FrameGeneration
+        } else {
+            VideoEffect::NeuralRendering
+        };
+        let providers = self.plugins.providers(effect);
+        if let Some(panel) = providers.checking().or_else(|| {
+            self.plugins
+                .video_effect_panel(effect)
+                .filter(|p| p.selected().is_some())
+        }) {
+            let id = panel.plugin.clone();
+            if let Err(e) = self.control_effect(&id, Some(false), None, cx) {
+                self.plugins.message = Some(e.to_string());
+            }
+            return;
+        }
+        let Some(first) = self.engines(effect).next().map(|p| p.id.clone()) else {
+            self.send("openPlugins", Value::Null, cx);
+            self.go_to_plugin_tab(0, cx);
+            self.plugins.message = Some(self.ui.label("plugins.enhancementProvider").to_string());
+            return;
+        };
+        let last = self.last_provider(effect);
+        let id = self.preferred_engine(effect);
+        let selected = id.as_deref().unwrap_or(&first);
+        let factor = last
+            .as_ref()
+            .and_then(|(_, factor)| *factor)
+            .map(|factor| json!(factor));
+        if (last.is_some() && id.is_none())
+            || self
+                .control_effect(selected, Some(true), factor.as_ref(), cx)
+                .is_err()
+        {
+            let native = match effect {
+                VideoEffect::FrameGeneration => NativePanel::FrameGeneration,
+                VideoEffect::NeuralRendering => NativePanel::NeuralRendering,
+            };
+            if let Err(e) =
+                self.open_native_plugin_panel(selected, native, ActionOrigin::Playback, cx)
+            {
+                self.plugins.message = Some(e.to_string());
+            }
+        }
+    }
+}
+
+impl PlayerView {
+    fn control_name(&self, plugin: &PluginManifest, chinese: bool) -> String {
+        match group_panel(plugin) {
+            Some(NativePanel::FrameGeneration) => self.ui.label("plugins.xefgTitle").to_string(),
+            Some(NativePanel::NeuralRendering) => self.ui.label("plugins.neuralGroup").to_string(),
+            _ => plugin.name.get(chinese).to_owned(),
+        }
+    }
+
     fn visible_playback_controls(&self) -> impl Iterator<Item = &PluginManifest> {
-        self.plugins.registry.iter().flat_map(|registry| {
-            registry.plugins().filter(|plugin| {
+        self.plugins.registry.iter().flat_map(move |registry| {
+            let mut groups = ToolbarGroups::default();
+            registry.plugins().filter(move |plugin| {
                 self.is_plugin_enabled(registry, &plugin.id)
                     && self.playback_control_visibility(plugin).unwrap_or(false)
+                    && groups.admit(plugin)
             })
         })
     }
@@ -137,14 +380,18 @@ impl PlayerView {
             return Vec::new();
         };
         let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let mut groups = ToolbarGroups::default();
         registry
             .plugins()
             .filter_map(|plugin| {
                 let visible = self.playback_control_visibility(plugin)?;
                 let enabled = self.is_plugin_enabled(registry, &plugin.id);
+                if group_panel(plugin).is_some() && (!enabled || !groups.admit(plugin)) {
+                    return None;
+                }
                 let button = toolbar_choice_button(
                     item_id("plugin-toolbar-choice", &plugin.id),
-                    plugin.name.get(chinese).to_owned(),
+                    self.control_name(plugin, chinese),
                     playback_icon(plugin),
                     visible,
                     self.palette,
@@ -176,8 +423,14 @@ impl PlayerView {
             .plugin(id)
             .and_then(|plugin| self.playback_control_visibility(plugin))
         {
-            self.controller
-                .set_plugin_playback_control_visible(id, !visible);
+            let group = registry.plugin(id).and_then(group_panel);
+            for item in registry
+                .plugins()
+                .filter(|m| m.id == id || (group.is_some() && group_panel(m) == group))
+            {
+                self.controller
+                    .set_plugin_playback_control_visible(&item.id, !visible);
+            }
             if visible
                 && matches!(&self.plugins.playback_control_popup, Some(PlaybackControlPopup::Plugin { id: opened, .. }) if opened == id)
             {
@@ -313,7 +566,10 @@ impl PlayerView {
                 if origin == ActionOrigin::Settings {
                     return self.open_video_effect(effect, id, cx);
                 }
-                self.prepare_video_effect(effect, id, cx)?;
+                let selected = self
+                    .preferred_engine(effect)
+                    .unwrap_or_else(|| id.to_owned());
+                self.prepare_video_effect(effect, &selected, cx)?;
             }
             #[cfg(not(windows))]
             anyhow::bail!("{}", self.ui.label("plugins.enhancementWindows"));
@@ -361,14 +617,12 @@ impl PlayerView {
                 let recording = self.controller.recording_plugin().is_some_and(|owner| {
                     owner == plugin.id || panel == Some(NativePanel::Capture)
                 });
-                #[cfg(windows)]
-                let opened = opened
-                    || panel.and_then(video_effect).is_some_and(|effect| {
-                        self.plugins
-                            .video_effect_panel(effect)
-                            .is_some_and(|panel| panel.selected().is_some())
-                    });
+
                 let id = item_id("playback-plugin", &plugin.id);
+                #[cfg(windows)]
+                if let Some(effect)=panel.and_then(video_effect) {
+                    return self.engine_button(plugin, effect, opened, chinese, cx);
+                }
                 let (button, label) = if recording {
                     (
                         icon_button_box(id, palette, true).child(icon("record", palette.danger, 17.)),
@@ -377,7 +631,7 @@ impl PlayerView {
                 } else {
                     (
                         icon_button(id, playback_icon(plugin), palette, opened),
-                        plugin.name.get(chinese).to_owned().into(),
+                        self.control_name(plugin,chinese).into(),
                     )
                 };
                 command(
@@ -430,7 +684,7 @@ impl PlayerView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(plugin.name.get(chinese).to_owned()),
+                                        .child(self.control_name(plugin, chinese)),
                                 )
                                 .child(icon("chevronRight", palette.muted, 13.)),
                             "choosePlaybackPlugin",
@@ -499,20 +753,15 @@ impl PlayerView {
             PlaybackControlPopup::Plugin { id, panel } => {
                 let plugin = self.plugins.registry.as_ref()?.plugin(id)?;
                 let content = div().flex().flex_col().gap_2();
-                let title = plugin.name.get(chinese).to_owned();
+                let title = self.control_name(plugin, chinese);
                 #[cfg(windows)]
                 let effect = panel.and_then(video_effect);
                 #[cfg(windows)]
-                let title = effect
-                    .filter(|effect| *effect != VideoEffect::FrameGeneration)
-                    .map_or(title, |effect| {
-                        self.ui.label(Self::video_effect_title(effect)).to_string()
-                    });
-                #[cfg(windows)]
                 let effect_fields = effect.and_then(|effect| {
                     self.plugins
-                        .video_effect_panel(effect)
-                        .map(|panel| self.video_effect_fields(effect, panel, cx))
+                        .providers(effect)
+                        .viewed()
+                        .map(|panel| self.engine_fields(effect, panel, cx))
                 });
                 #[cfg(not(windows))]
                 let effect_fields: Option<Div> = None;
@@ -602,10 +851,89 @@ impl PlayerView {
     }
 }
 
+#[cfg(all(windows, test))]
+impl PlayerView {
+    pub(in crate::player::player_view) fn probe_provider_failed(&self, id: &str) -> bool {
+        self.plugins
+            .providers(VideoEffect::FrameGeneration)
+            .get(id)
+            .is_some_and(|p| p.failed())
+    }
+
+    pub(in crate::player::player_view) fn probe_browse_provider(
+        &mut self,
+        owner: &str,
+        other: &str,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let effect = VideoEffect::FrameGeneration;
+        let group: Vec<_> = self
+            .toolbar_plugins()
+            .into_iter()
+            .filter(|m| group_panel(m) == Some(NativePanel::FrameGeneration))
+            .collect();
+        anyhow::ensure!(
+            group.len() == 1 && self.engines(effect).count() == 2,
+            "Expected two providers in one slot"
+        );
+        let id = group[0].id.clone();
+        self.open_native_plugin_panel(
+            &id,
+            NativePanel::FrameGeneration,
+            ActionOrigin::Playback,
+            cx,
+        )?;
+        anyhow::ensure!(
+            self.plugins
+                .providers(effect)
+                .viewed()
+                .is_some_and(|p| p.plugin == owner),
+            "Wrong initial tab"
+        );
+        self.prepare_video_effect(effect, other, cx)?;
+        anyhow::ensure!(
+            self.control_effect(other, None, None, cx)?["enabled"] == false,
+            "Inactive provider enabled"
+        );
+        self.control_effect(other, Some(false), None, cx)?;
+        anyhow::ensure!(
+            self.control_effect(owner, None, None, cx)?["enabled"] == true,
+            "Lost active provider"
+        );
+        cx.notify();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use openplayer_plugin_sdk::{Placement, PlaybackControl, View};
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn groups_by_effect_not_icon_or_provider_id() {
+        let mut groups = ToolbarGroups::default();
+        let engine = |panel| PluginManifest {
+            playback_control: Some(PlaybackControl {
+                icon: PlaybackControlIcon::Frames,
+                actions: vec!["open".into()],
+                default_visible: true,
+            }),
+            actions: vec![Action {
+                id: "open".into(),
+                label: Default::default(),
+                command: HostAction::OpenPanel { panel },
+            }],
+            ..Default::default()
+        };
+        assert!(groups.admit(&engine(NativePanel::FrameGeneration)));
+        assert!(!groups.admit(&engine(NativePanel::FrameGeneration)));
+        assert!(groups.admit(&engine(NativePanel::NeuralRendering)));
+        assert!(!groups.admit(&engine(NativePanel::NeuralRendering)));
+        assert!(groups.admit(&engine(NativePanel::Capture)));
+        assert!(groups.admit(&engine(NativePanel::Capture)));
+    }
 
     #[test]
     fn only_single_view_or_panel_openers_bypass_the_playback_menu() {

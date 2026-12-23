@@ -1,9 +1,13 @@
 #![cfg_attr(not(feature = "manifest"), no_std)]
 
 #[cfg(feature = "manifest")]
+mod export;
+#[cfg(feature = "manifest")]
 mod manifest;
 #[cfg(feature = "manifest")]
 mod media;
+#[cfg(feature = "manifest")]
+pub use export::*;
 #[cfg(feature = "manifest")]
 pub use manifest::*;
 #[cfg(feature = "manifest")]

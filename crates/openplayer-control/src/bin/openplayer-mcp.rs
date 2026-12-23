@@ -1,5 +1,7 @@
-//! MCP over newline-delimited stdin/stdout. No desktop process is launched here.
-use openplayer_control::{MAX_REQUEST, Request, exchange, tools_revision};
+//! MCP over newline-delimited stdin/stdout. Only player_launch starts the desktop.
+#[path = "openplayer-mcp/launch.rs"]
+mod launch;
+use openplayer_control::{MAX_REQUEST, tools_revision};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -11,7 +13,7 @@ use std::{
 use tokio::{sync::mpsc, task::AbortHandle};
 
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const UNAVAILABLE: &str = "OpenPlayer is closed or AI access is disabled";
+const UNAVAILABLE: &str = "OpenPlayer unavailable. Refresh tools and use player_launch if closed. Check state before retrying an interrupted action.";
 fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
@@ -55,10 +57,7 @@ async fn respond(profile: &Path, msg: &Value) -> Value {
                 "serverInfo":{"name":"openplayer","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
-        "tools/list" => match exchange(profile, Request::List).await {
-            Ok(Ok(list)) => json!({"tools":list}),
-            _ => json!({"tools":[]}),
-        },
+        "tools/list" => json!({"tools":launch::tools(profile).await}),
         "tools/call" => {
             let Some(name) = params["name"].as_str() else {
                 return error(id, -32602, "Missing tool name");
@@ -70,15 +69,11 @@ async fn respond(profile: &Path, msg: &Value) -> Value {
             if !arguments.is_object() {
                 return error(id, -32602, "Expected an object");
             }
-            let request = Request::Call {
-                name: name.into(),
-                arguments,
-            };
-            content(
-                exchange(profile, request)
-                    .await
-                    .unwrap_or_else(|_| Err(UNAVAILABLE.into())),
-            )
+            if name == launch::NAME {
+                content(launch::call(profile, &arguments).await)
+            } else {
+                content(launch::route(profile, name, arguments).await)
+            }
         }
         _ => return error(id, -32601, "Unknown method"),
     };
@@ -121,7 +116,15 @@ async fn main() -> io::Result<()> {
     let mut jobs = HashMap::<Value, AbortHandle>::new();
     let mut initialized = false;
     let mut ready = false;
-    let mut revision = None;
+    let revision_of = || {
+        (
+            tools_revision(&profile),
+            std::fs::metadata(profile.join("control.json"))
+                .and_then(|f| f.modified())
+                .ok(),
+        )
+    };
+    let mut revision = revision_of();
     let mut ticks = tokio::time::interval(Duration::from_secs(1));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -130,7 +133,7 @@ async fn main() -> io::Result<()> {
         let input = tokio::select! {
             input = rx.recv() => match input { Some(input) => input, None => break },
             _ = ticks.tick(), if ready => {
-                let current = tools_revision(&profile);
+                let current = revision_of();
                 if revision != current {
                     revision = current;
                     output(&json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}))?;
@@ -150,7 +153,7 @@ async fn main() -> io::Result<()> {
         }
         if msg.get("id").is_none() {
             if method == Some("notifications/initialized") && initialized && !ready {
-                revision = tools_revision(&profile);
+                revision = revision_of();
                 ready = true;
             }
             if method == Some("notifications/cancelled")
@@ -194,6 +197,7 @@ async fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openplayer_control::Request;
     #[test]
     fn image_payload_not_duplicated() {
         let out = content(Ok(
@@ -203,9 +207,65 @@ mod tests {
         assert_eq!(out["structuredContent"]["frames"][0]["actualMs"], 3);
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn offline_no_tools() {
+    async fn launch_requires_opt_in_and_explicit_empty_input() {
         let tmp = tempfile::tempdir().unwrap();
-        let r = respond(tmp.path(), &json!({"id":7,"method":"tools/list"})).await;
-        assert_eq!(r["result"]["tools"], json!([]));
+        let profile = tmp.path();
+        let policy = profile.join("control.json");
+        for data in ["", "{}", r#"{"enabled":false}"#, r#"{"enabled":"true"}"#] {
+            std::fs::write(&policy, data).unwrap();
+            assert_eq!(launch::tools(profile).await, json!([]));
+            assert!(launch::call(profile, &json!({})).await.is_err());
+        }
+        std::fs::write(&policy, r#"{"enabled":true}"#).unwrap();
+        let r = respond(profile, &json!({"id":7,"method":"tools/list"})).await;
+        let tools = r["result"]["tools"].as_array().unwrap();
+        for name in [
+            "player_launch",
+            "player_instances",
+            "player_close",
+            "player_state",
+            "playback",
+            "queue_open",
+            "plugin_list",
+            "plugin_call",
+        ] {
+            let matches = tools
+                .iter()
+                .filter(|v| v["name"] == name)
+                .collect::<Vec<_>>();
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0]["inputSchema"]["additionalProperties"], false);
+        }
+        let r = respond(
+            profile,
+            &json!({"id":8,"method":"tools/call",
+            "params":{"name":"player_launch","arguments":{"path":"other"}}}),
+        )
+        .await;
+        assert_eq!(r["result"]["isError"], true);
+        assert!(!profile.join("ai-launch.lock").exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn launch_respects_live_session_and_private_queue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path();
+        std::fs::write(profile.join("control.json"), r#"{"enabled":true}"#).unwrap();
+        let (_server, mut calls) = openplayer_control::Server::start(profile).unwrap();
+        let handler = tokio::spawn(async move {
+            for list in [json!([{"name":"player_state"}]), json!([]), json!([])] {
+                let call = calls.recv().await.unwrap();
+                assert!(matches!(call.request, Request::List));
+                call.response.send(Ok(list)).unwrap();
+            }
+        });
+        let args = json!({});
+        let reused = launch::call(profile, &args).await.unwrap();
+        assert_eq!(reused["ready"], true);
+        assert_eq!(reused["started"], false);
+        assert!(reused["instanceId"].is_string());
+        assert_eq!(launch::tools(profile).await, json!([]));
+        assert!(launch::call(profile, &args).await.is_err());
+        handler.await.unwrap();
     }
 }

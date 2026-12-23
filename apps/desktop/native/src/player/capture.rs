@@ -15,12 +15,27 @@ use image::{
 use libmpv2::Mpv;
 use openplayer_plugin_sdk::{ImageFormat, RecordingCodec, RecordingEncoding, RecordingFormat};
 use serde::Deserialize;
-use tempfile::TempPath;
+mod work;
+pub(in crate::player) use work::cleanup;
+use work::{WorkingFile, reserve_file};
 
 use super::media_info::{MediaInfo, probe_local};
 
+pub(super) mod cache;
 mod encoder;
+#[cfg(windows)]
+pub(in crate::player) use encoder::realtime::EnhancedRecording;
 
+#[cfg(windows)]
+pub(in crate::player) type Captions =
+    std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<image::RgbaImage>>>>;
+#[cfg(windows)]
+pub(in crate::player) struct CaptureFeed {
+    pub stream: openplayer_video_effects::OutputStream,
+    pub captions: Option<Captions>,
+}
+
+pub(super) use encoder::export;
 pub(super) use encoder::{Excerpt, recording_encoding_available};
 
 const LIVE_TRAILER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -52,15 +67,105 @@ pub(super) fn capture_directory(configured: Option<&Path>) -> Result<PathBuf> {
         .context("Could not locate the Downloads folder")
 }
 
-pub(super) fn save_screenshot(
+pub(super) struct Screenshot {
+    pub subtitles: bool,
+    #[cfg(windows)]
+    pub enhanced: Option<openplayer_video_effects::OutputStream>,
+    #[cfg(windows)]
+    pub overlay: Option<image::RgbaImage>,
+}
+
+impl Screenshot {
+    pub(super) fn save(
+        self,
+        mpv: &Mpv,
+        source: &str,
+        directory: &Path,
+        format: ImageFormat,
+    ) -> Result<PathBuf> {
+        ensure_source(mpv, source)?;
+        #[cfg(windows)]
+        if self.enhanced.is_some() || self.overlay.is_some() {
+            let mut image = if let Some(stream) = self.enhanced {
+                let frame = stream.recv_timeout(Duration::from_secs(4))?;
+                let [width, height] = frame.size;
+                image::RgbaImage::from_raw(width, height, frame.rgba)
+                    .context("Invalid enhanced frame")?
+            } else {
+                let png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
+                write_screenshot(mpv, &png, ImageFormat::Png, self.subtitles)?;
+                image::open(&png)?.into_rgba8()
+            };
+            composite(&mut image, self.overlay.as_ref());
+            ensure_source(mpv, source)?;
+            let file = reserve_file(directory, "OpenPlayer-", format.extension())?;
+            let mut writer = BufWriter::new(fs::File::create(&file)?);
+            let image = DynamicImage::ImageRgba8(image);
+            match format {
+                ImageFormat::Png => image.write_to(&mut writer, image::ImageFormat::Png)?,
+                ImageFormat::Webp => {
+                    image.write_with_encoder(WebPEncoder::new_lossless(&mut writer))?
+                }
+                ImageFormat::Jpeg => {
+                    image.write_with_encoder(JpegEncoder::new_with_quality(&mut writer, 92))?
+                }
+            }
+            writer.flush()?;
+            drop(writer);
+            return file.keep();
+        }
+        save_original(mpv, source, directory, format, self.subtitles)
+    }
+}
+
+#[cfg(windows)]
+fn composite(video: &mut image::RgbaImage, overlay: Option<&image::RgbaImage>) {
+    let scaled = overlay
+        .filter(|layer| layer.dimensions() != video.dimensions())
+        .map(|layer| {
+            image::imageops::resize(
+                layer,
+                video.width(),
+                video.height(),
+                image::imageops::FilterType::Triangle,
+            )
+        });
+    let layer = scaled.as_ref().or(overlay);
+    for (i, pixel) in video.pixels_mut().enumerate() {
+        pixel[3] = 255;
+        if let Some(layer) = layer {
+            // DirectComposition uses premultiplied alpha for captions.
+            let fg = &layer.as_raw()[i * 4..][..4];
+            if fg[3] != 0 {
+                for c in 0..3 {
+                    let bg = (u16::from(pixel[c]) * (255 - u16::from(fg[3])) + 127) / 255;
+                    pixel[c] = fg[c].saturating_add(bg as u8);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn save_screenshot(
     mpv: &Mpv,
     source: &str,
     directory: &Path,
     format: ImageFormat,
 ) -> Result<PathBuf> {
+    save_original(mpv, source, directory, format, true)
+}
+
+fn save_original(
+    mpv: &Mpv,
+    source: &str,
+    directory: &Path,
+    format: ImageFormat,
+    subtitles: bool,
+) -> Result<PathBuf> {
     ensure_source(mpv, source)?;
     let file = reserve_file(directory, "OpenPlayer-", format.extension())?;
-    if let Err(error) = write_screenshot(mpv, &file, format) {
+    if let Err(error) = write_screenshot(mpv, &file, format, subtitles) {
         if format == ImageFormat::Png {
             return Err(error);
         }
@@ -68,7 +173,7 @@ pub(super) fn save_screenshot(
         let fallback = (|| -> Result<()> {
             ensure_source(mpv, source)?;
             let png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
-            write_screenshot(mpv, &png, ImageFormat::Png)?;
+            write_screenshot(mpv, &png, ImageFormat::Png, subtitles)?;
             transcode_screenshot(&png, &file, format)
         })();
         fallback.with_context(|| format!("Could not use the image encoder after {error:#}"))?;
@@ -78,7 +183,7 @@ pub(super) fn save_screenshot(
         file.metadata()?.len() > 0,
         "Could not capture the current frame"
     );
-    Ok(file.keep()?)
+    file.keep()
 }
 
 fn transcode_screenshot(png: &Path, output: &Path, format: ImageFormat) -> Result<()> {
@@ -101,7 +206,7 @@ fn transcode_screenshot(png: &Path, output: &Path, format: ImageFormat) -> Resul
     Ok(())
 }
 
-fn write_screenshot(mpv: &Mpv, file: &Path, format: ImageFormat) -> Result<()> {
+fn write_screenshot(mpv: &Mpv, file: &Path, format: ImageFormat, subtitles: bool) -> Result<()> {
     let path = file_path(file)?;
     // mpv detaches screenshot writing from its core using a copy of these options.
     let fast_compression = match format {
@@ -113,7 +218,10 @@ fn write_screenshot(mpv: &Mpv, file: &Path, format: ImageFormat) -> Result<()> {
         let previous = mpv.get_property::<i64>(name).ok()?;
         (previous > level && mpv.set_property(name, level).is_ok()).then_some((name, previous))
     });
-    let result = mpv.command("screenshot-to-file", &[path, "subtitles"]);
+    let result = mpv.command(
+        "screenshot-to-file",
+        &[path, if subtitles { "subtitles" } else { "video" }],
+    );
     if let Some((name, previous)) = restore {
         let _ = mpv.set_property(name, previous);
     }
@@ -128,16 +236,6 @@ fn ensure_source(mpv: &Mpv, source: &str) -> Result<()> {
     Ok(())
 }
 
-fn reserve_file(directory: &Path, prefix: &str, extension: &str) -> Result<TempPath> {
-    fs::create_dir_all(directory).with_context(|| directory.display().to_string())?;
-    let file = tempfile::Builder::new()
-        .prefix(prefix)
-        .suffix(&format!(".{extension}"))
-        .tempfile_in(directory)?;
-    // mpv opens the file itself. Close the reservation's handle first on Windows.
-    Ok(file.into_temp_path())
-}
-
 fn file_path(file: &Path) -> Result<&str> {
     file.to_str().context("The capture path is not valid UTF-8")
 }
@@ -148,10 +246,14 @@ struct CacheSettings {
 
 impl CacheSettings {
     fn enable(mpv: &Mpv) -> Result<Self> {
+        Self::apply(mpv, &CLIP_CACHE)
+    }
+
+    fn apply(mpv: &Mpv, options: &[(&'static str, &str)]) -> Result<Self> {
         let mut settings = Self {
-            previous: Vec::with_capacity(CLIP_CACHE.len()),
+            previous: Vec::with_capacity(options.len()),
         };
-        for (name, value) in CLIP_CACHE {
+        for &(name, value) in options {
             let apply = (|| {
                 let previous = mpv.get_property::<String>(name)?;
                 mpv.set_property(name, value)?;
@@ -181,7 +283,7 @@ enum RecordingState {
     Stream,
     Stopped {
         live: bool,
-        bounded: Option<TempPath>,
+        bounded: Option<WorkingFile>,
     },
     Failed,
 }
@@ -189,7 +291,7 @@ enum RecordingState {
 pub(super) struct Recording {
     source: String,
     client: Mpv,
-    output: Option<TempPath>,
+    output: Option<WorkingFile>,
     format: RecordingFormat,
     encoding: RecordingEncoding,
     state: RecordingState,
@@ -294,7 +396,7 @@ impl Recording {
         Ok(())
     }
 
-    fn seal_clip(&self, mpv: &Mpv, start: f64) -> Result<Option<TempPath>> {
+    fn seal_clip(&self, mpv: &Mpv, start: f64) -> Result<Option<WorkingFile>> {
         let end = ensure_source(mpv, &self.source)
             .and_then(|()| playback_time(mpv))
             .ok();
@@ -312,7 +414,7 @@ impl Recording {
         Ok(self.write_bounded_clip(mpv, start, end).ok().flatten())
     }
 
-    fn write_bounded_clip(&self, mpv: &Mpv, start: f64, end: f64) -> Result<Option<TempPath>> {
+    fn write_bounded_clip(&self, mpv: &Mpv, start: f64, end: f64) -> Result<Option<WorkingFile>> {
         if !contains_capture_range(mpv, start, end)? {
             return Ok(None);
         }
@@ -367,7 +469,7 @@ impl Recording {
         }
     }
 
-    fn take_source(&mut self) -> Result<(TempPath, MediaInfo)> {
+    fn take_source(&mut self) -> Result<(WorkingFile, MediaInfo)> {
         let RecordingState::Stopped { live, bounded } = &mut self.state else {
             anyhow::bail!("Stop the recording before saving it");
         };
@@ -474,6 +576,15 @@ fn contains_capture_range(mpv: &Mpv, start: f64, end: f64) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn video_only_output_is_opaque_and_blends_premultiplied_captions_once() {
+        let mut video = image::RgbaImage::from_pixel(2, 1, image::Rgba([120, 60, 12, 0]));
+        let overlay = image::RgbaImage::from_raw(2, 1, vec![100, 50, 0, 128, 0, 0, 0, 0]).unwrap();
+        composite(&mut video, Some(&overlay));
+        assert_eq!(video.into_raw(), [160, 80, 6, 255, 120, 60, 12, 255]);
+    }
 
     const SAMPLE_RATE: u32 = 8_000;
 
@@ -670,8 +781,13 @@ mod tests {
         assert!(!contains_capture_range(&mpv, start, playback_time(&mpv)?)?);
         recording.stop(&mpv)?;
 
+        let continuous = fs::read(&spool)?;
         let path = recording.finish()?;
-        assert_eq!(path, spool);
+        assert!(!spool.exists(), "Temporary recording survived publication");
+        assert!(
+            fs::read(&path)? == continuous,
+            "Expected the continuous spool"
+        );
         let clip = probe_local(&path)?;
         assert!(clip.duration_seconds.is_some_and(|duration| duration >= 5.));
         assert_eq!(fs::read_dir(directory.path())?.count(), 2);

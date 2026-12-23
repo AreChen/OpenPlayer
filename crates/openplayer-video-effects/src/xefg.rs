@@ -33,6 +33,7 @@ use super::{
 mod abi;
 #[path = "xefg/gpu.rs"]
 mod gpu;
+pub(crate) mod output;
 mod timing;
 
 pub(super) fn trace_enabled() -> bool {
@@ -132,6 +133,7 @@ struct Session {
     swap_chain: IDXGISwapChain4,
     engine: Option<Engine>,
     sequence: Option<crate::sequence::Sequence>,
+    outputs: Vec<output::Tap>,
     composition_chain: IDXGISwapChain1,
     nr_output: Option<ID3D12Resource>,
     nr: Option<NrProcessor>,
@@ -326,6 +328,7 @@ impl EnhancementSurface {
                 swap_chain,
                 engine,
                 sequence,
+                outputs: Vec::new(),
                 composition_chain,
                 nr_output: None,
                 nr,
@@ -501,6 +504,40 @@ impl EnhancementSurface {
         Ok(())
     }
 
+    /// Subscribe only to textures the host can actually read before presentation.
+    pub fn capture_output(
+        &mut self,
+        once: bool,
+        max_fps: Option<u32>,
+    ) -> Result<output::OutputStream> {
+        let session = self.session.as_mut().unwrap();
+        ensure!(
+            session.engine.is_none(),
+            "The presentation provider does not expose generated frames"
+        );
+        session.outputs.retain(output::Tap::active);
+        ensure!(session.outputs.len() < 2, "Too many output consumers");
+        let (tap, stream) = output::Tap::new(
+            &session.gpu.device,
+            session.gpu.presentation_queue(),
+            once,
+            max_fps,
+        )?;
+        session.outputs.push(tap);
+        Ok(stream)
+    }
+
+    pub fn capture_position(&mut self, read: impl FnOnce() -> Option<f64>) {
+        let outputs = &mut self.session.as_mut().unwrap().outputs;
+        outputs.retain(output::Tap::active);
+        if !outputs.is_empty() {
+            let pts = read();
+            for tap in outputs {
+                tap.position(pts)
+            }
+        }
+    }
+
     pub fn present(
         &mut self,
         frame_ms: f32,
@@ -577,12 +614,14 @@ impl EnhancementSurface {
         if enhanced.is_some() {
             session.nr_output = enhanced;
         }
+        session.outputs.retain(output::Tap::active);
         if let Some(sequence) = &mut session.sequence {
             let status = sequence.submit(
                 frame_id,
                 frame_ms,
                 reset_history || session.reset_history || !generate,
                 textures.extent,
+                session.outputs.clone(),
             )?;
             session.frame_id = frame_id.checked_add(1).unwrap_or(1);
             session.reset_history = session.frame_id == 1;
@@ -594,6 +633,9 @@ impl EnhancementSurface {
                 engine.set_present_id(frame_id)?;
                 engine.marker(frame_id, Marker::PresentStart)
             })?;
+        }
+        for tap in &session.outputs {
+            tap.submit(&back_buffer, Instant::now(), 0, 1);
         }
         let presented = trace_frame(frame_id, "swap chain Present", || unsafe {
             chain.Present(0, DXGI_PRESENT(0)).ok()

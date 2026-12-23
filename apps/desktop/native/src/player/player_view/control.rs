@@ -170,8 +170,37 @@ impl PlayerView {
         })
         .detach();
     }
+    fn check_control_close(&self, args: &Value) -> Result<(), String> {
+        if !self.control.policy.enabled || self.controller.control_blocked() {
+            return Err("AI access is unavailable".into());
+        }
+        if !args
+            .as_object()
+            .is_some_and(|obj| obj.keys().all(|key| key == "mediaGeneration"))
+        {
+            return Err("Unexpected player_close argument".into());
+        }
+        if args
+            .get("mediaGeneration")
+            .is_some_and(|v| v.as_u64() != Some(self.controller.media_generation()))
+        {
+            return Err("Stale request. Read player_state again.".into());
+        }
+        if self.controller.recording()
+            || self.controller.recording_finalizing()
+            || self.exports_block_close()
+        {
+            return Err("Finish recording and exports before closing OpenPlayer.".into());
+        }
+        Ok(())
+    }
+
     fn control_call(&mut self, call: Call, cx: &mut Context<Self>) {
-        let Call { request, response } = call;
+        let Call {
+            request,
+            response,
+            delivered,
+        } = call;
         let blocked = !self.control.policy.enabled || self.controller.control_blocked();
         let result = match request {
             Request::List if blocked => Ok(json!([])),
@@ -182,6 +211,32 @@ impl PlayerView {
             Request::Call { name, arguments } => {
                 if !arguments.is_object() {
                     Err("Expected tool input object".into())
+                } else if name == "player_close" {
+                    let Some(delivered) = delivered else { return };
+                    if let Err(error) = self.check_control_close(&arguments) {
+                        let _ = response.send(Err(error));
+                        return;
+                    }
+                    let handle = self.window_handle;
+                    let epoch = self.control.approval_epoch();
+                    if response.send(Ok(json!({"accepted":true}))).is_ok() {
+                        cx.spawn(async move |view, cx| {
+                            if delivered.await.is_err() || epoch.load(Ordering::Acquire) {
+                                return;
+                            }
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    if view.check_control_close(&arguments).is_ok()
+                                        && view.may_close_after_exports(window, cx)
+                                    {
+                                        window.remove_window();
+                                    }
+                                });
+                            });
+                        })
+                        .detach();
+                    }
+                    return;
                 } else if name == "automation" {
                     self.plan_call(
                         arguments["action"].as_str().unwrap_or_default(),
@@ -287,7 +342,7 @@ impl PlayerView {
     }
     pub(super) fn refresh_control_plugins(&mut self, cx: &mut Context<Self>) {
         self.control.invalidate();
-        if self.control.profile.join("integrations").is_dir() {
+        if self.control.policy.enabled || self.control.profile.join("integrations").is_dir() {
             self.update_clients("sync", None, cx)
         }
     }
@@ -304,7 +359,21 @@ impl PlayerView {
         let Ok(target) = Target::for_desktop(self.control.profile.clone()) else {
             return;
         };
+        // The AppImage mount vanishes when the user closes the last window.
+        // Register the stable image path and let it dispatch --profile to MCP.
+        #[cfg(target_os = "linux")]
+        let target = {
+            use crate::unix_package::InstalledPackage;
+            let mut target = target;
+            if std::env::var_os("APPIMAGE").is_some()
+                && let Some(InstalledPackage::AppImage { path, .. }) = InstalledPackage::detect()
+            {
+                target.executable = path;
+            }
+            target
+        };
         let guides = self.control_guides();
+        let enabled = self.control.policy.enabled;
         self.control.syncing = true;
         cx.spawn(async move |view, cx| {
             let (error, status) = cx
@@ -313,6 +382,9 @@ impl PlayerView {
                     let result = match (op, selected) {
                         ("install", Some(client)) => client.install(&target, &guides),
                         ("remove", Some(client)) => client.remove(&target),
+                        ("sync", _) if enabled => {
+                            openplayer_integration::sync_enabled(&target, &guides)
+                        }
                         ("sync", _) => openplayer_integration::sync(&target, &guides),
                         _ => Ok(()),
                     };

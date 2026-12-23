@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub(super) const ACCENT: &str = "accentOverride";
 pub(super) const LANGUAGE: &str = "languageMode";
 pub(super) const INCOGNITO: &str = "incognitoMode";
+pub(super) const MOUSE: &str = "stageMouseBindings";
+pub(super) const HIDE_DELAY: &str = "playbackControlsIdleSeconds";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
 pub(super) const TIMELINE_PREVIEW: &str = "timelinePreview";
 pub(super) const TITLEBAR_OPACITY: &str = "titlebarOpacity";
@@ -19,6 +21,7 @@ pub(super) const PLUGIN_DATA: &str = "nativePluginPreferences";
 pub(super) const PLUGIN_ENABLEMENT: &str = "nativePluginEnablement";
 pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls";
 pub(super) const NATIVE_PLAYBACK_CONTROLS: &str = "hiddenNativePlaybackControls";
+pub(super) const EXPORT_QUEUE: &str = "nativeVideoExportQueue";
 pub(super) const CAPTURE_OPTIONS: &str = "nativeCaptureOptions";
 pub(super) const PICTURE: &str = "nativePicture";
 pub(super) const SUBTITLE_STYLE: &str = "nativeSubtitleStyle";
@@ -31,9 +34,14 @@ pub(super) const DEFAULT_TRANSPORT_OPACITY: f64 = 0.54;
 const FIT_WINDOW: (&str, &str) = ("fitWindowToVideo", "Ctrl+H");
 
 const MONITOR: (&str, &str) = ("performanceMonitor", "Ctrl+Shift+P");
-pub(super) const DEFAULT_CHORDS: [(&str, &str); 14 + cfg!(windows) as usize] = [
+pub(super) const DEFAULT_CHORDS: [(&str, &str);
+    14 + cfg!(windows) as usize + 2 * cfg!(all(windows, target_arch = "x86_64")) as usize] = [
     #[cfg(windows)]
     MONITOR,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    ("toggleFrameGeneration", ""),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    ("toggleNeuralRendering", ""),
     ("openMedia", "Ctrl+O"),
     ("togglePlayback", "Space"),
     ("restart", "R"),
@@ -53,6 +61,7 @@ pub(super) const DEFAULT_CHORDS: [(&str, &str); 14 + cfg!(windows) as usize] = [
 pub(super) fn default_chords() -> BTreeMap<String, String> {
     DEFAULT_CHORDS
         .into_iter()
+        .filter(|(_, chord)| !chord.is_empty())
         .map(|(action, chord)| (action.to_owned(), chord.to_owned()))
         .collect()
 }
@@ -138,6 +147,8 @@ impl Preferences {
                 LANGUAGE,
                 INCOGNITO,
                 QUIET_KEYBOARD,
+                MOUSE,
+                HIDE_DELAY,
                 TIMELINE_PREVIEW,
                 TITLEBAR_OPACITY,
                 TRANSPORT_OPACITY,
@@ -150,6 +161,7 @@ impl Preferences {
                 PLUGIN_DATA,
                 PLUGIN_PLAYBACK_CONTROLS,
                 NATIVE_PLAYBACK_CONTROLS,
+                EXPORT_QUEUE,
                 CAPTURE_OPTIONS,
                 PICTURE,
                 SUBTITLE_STYLE,

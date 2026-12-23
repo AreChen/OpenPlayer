@@ -1,7 +1,6 @@
 use super::PlayerView;
 use crate::player::{
-    capture::Excerpt, locale, motion::Entrance, player_view::quick_open::address::AddressInput,
-    ui_state::UiState,
+    locale, motion::Entrance, player_view::quick_open::address::AddressInput, ui_state::UiState,
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, Entity, prelude::*};
@@ -19,9 +18,12 @@ use std::{
     time::Duration,
 };
 mod capability;
+mod clipboard;
 pub(super) mod controls;
+mod editor;
 mod feed;
 pub(in crate::player::player_view) mod library;
+mod live;
 mod panel;
 #[cfg(all(test, windows))]
 mod probe;
@@ -62,11 +64,23 @@ pub(in crate::player::player_view) struct Session {
     collapsed: bool,
     width: f32,
     resizing: bool,
+    live: live::Live,
+    editor: Option<editor::Editor>,
+    export_options: Option<openplayer_plugin_sdk::VideoExport>,
+    export_page: ExportPage,
+    export_draft: Option<editor::Draft>,
     sessions_allowed: bool,
     catalog: Option<library::Active>,
     library: Option<library::Library>,
     covers: BTreeMap<String, Arc<gpui::RenderImage>>,
     cover_batch: Arc<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportPage {
+    Edit,
+    Options,
+    Queue,
 }
 
 impl Session {
@@ -78,6 +92,7 @@ impl Session {
                 self.spec.placement,
                 openplayer_plugin_sdk::Placement::Sidebar
                     | openplayer_plugin_sdk::Placement::Workspace
+                    | openplayer_plugin_sdk::Placement::VideoExport
             )
     }
 
@@ -150,6 +165,9 @@ impl PlayerView {
         let Some(manifest) = registry.plugin(&plugin) else {
             return;
         };
+        let can_record = manifest
+            .permissions
+            .contains(&openplayer_plugin_sdk::Permission::Capture);
         let reads_captions = manifest
             .permissions
             .contains(&openplayer_plugin_sdk::Permission::SubtitleRead);
@@ -212,15 +230,30 @@ impl PlayerView {
         } else {
             String::new()
         };
+        let mut live = live::Live::default();
+        live.can_record = can_record;
+        if spec.placement == openplayer_plugin_sdk::Placement::VideoExport {
+            live.sync(&self.controller);
+        }
         self.plugins.view = Some(Session {
+            live,
             reads_captions,
             plugin,
             action,
             approval,
             title,
             page_scroll: None,
-            expanded: spec.placement == openplayer_plugin_sdk::Placement::Workspace
-                && (!self.ui.loaded || matches!(first_event, ViewEvent::BrowserOpen { .. })),
+            editor: None,
+            export_page: ExportPage::Edit,
+            export_draft: None,
+            export_options: (spec.placement == openplayer_plugin_sdk::Placement::VideoExport)
+                .then(Default::default),
+            expanded: matches!(
+                spec.placement,
+                openplayer_plugin_sdk::Placement::Workspace
+                    | openplayer_plugin_sdk::Placement::VideoExport
+            ) && (!self.ui.loaded
+                || matches!(first_event, ViewEvent::BrowserOpen { .. })),
             spec,
             state,
             components: vec![],
@@ -242,8 +275,25 @@ impl PlayerView {
             covers: Default::default(),
             cover_batch: Arc::new(()),
         });
+        #[cfg(windows)]
+        if self
+            .plugins
+            .view
+            .as_ref()
+            .is_some_and(|view| view.export_options.is_some())
+            && self.plugins.compute_adapters.is_none()
+        {
+            self.refresh_compute_adapters(cx);
+        }
+        self.sync_export_editor(cx);
         self.open_guest_window(cx);
-        self.guest_event(first_event, cx);
+        if let ViewEvent::BrowserOpen { ref path, .. } = first_event
+            && self.drop_export_files(&[path.into()], cx)
+        {
+            self.guest_event(ViewEvent::Open, cx);
+        } else {
+            self.guest_event(first_event, cx);
+        }
     }
 
     pub(in crate::player::player_view) fn guest_events(
@@ -292,6 +342,12 @@ impl PlayerView {
             return;
         };
         for event in events {
+            if matches!(event, PlaybackEvent::Loaded | PlaybackEvent::Ended)
+                && view.export_options.is_some()
+            {
+                view.live.sync(&self.controller);
+                view.export_draft = None;
+            }
             if !view.pending.contains(&event) {
                 view.pending.push_back(event);
             }
@@ -347,6 +403,23 @@ impl PlayerView {
             fields.remove("catalog-secret");
         }
         fields.extend(view.controls.values.clone());
+        if view.export_options.is_some() {
+            fields.insert("videoExport".into(), "true".into());
+            if registry.plugin(&view.plugin).is_some_and(|m| {
+                m.permissions
+                    .contains(&openplayer_plugin_sdk::Permission::ClipboardWrite)
+            }) && !self.controller.control_blocked()
+            {
+                let saved = self
+                    .plugins
+                    .exports
+                    .list(&view.plugin, false)
+                    .filter(|e| e.output.is_some())
+                    .map(|e| e.id)
+                    .collect::<Vec<_>>();
+                fields.insert("savedExports".into(), serde_json::json!(saved).to_string());
+            }
+        }
         if let Some(manifest) = registry.plugin(&view.plugin) {
             fields.extend(super::forms::preferences(&self.controller, manifest));
         }
@@ -419,8 +492,10 @@ impl PlayerView {
         click: Option<capability::Scope>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        if matches!(response.command, Some(ViewCommand::CallCapability { .. }))
-            && !click.as_ref().is_some_and(|scope| scope.valid(self))
+        if matches!(
+            response.command,
+            Some(ViewCommand::CallCapability { .. } | ViewCommand::WriteClipboard { .. })
+        ) && !click.as_ref().is_some_and(|scope| scope.valid(self))
         {
             self.guest_event(ViewEvent::Cancelled, cx);
             return Ok(());
@@ -504,9 +579,35 @@ impl PlayerView {
             return Ok(());
         };
         let work = Arc::new(Work::default());
-        let exported = matches!(command, ViewCommand::Export { .. });
+        let exported = matches!(
+            command,
+            ViewCommand::Export { .. } | ViewCommand::ExportVideo { .. }
+        );
         let mut listing_folder = None;
         let task = match command {
+            ViewCommand::StreamCache { request } => {
+                ensure!(
+                    source.as_deref() == self.controller.plugin_media().map(|(_, s)| s),
+                    "Stream changed"
+                );
+                return self.stream_cache(request, true, cx);
+            }
+            ViewCommand::WriteClipboard { content } => {
+                ensure!(
+                    self.plugins.registry.as_ref().is_some_and(
+                        |r| r.approval_key(&view.plugin) == Some(view.approval.as_str())
+                    ) && self.controller.plugin_enabled(&view.approval, false),
+                    "Clipboard permission changed"
+                );
+                clipboard::write(content, &view.plugin, &self.plugins.exports, cx)?;
+                self.guest_event(
+                    ViewEvent::Completed {
+                        text: String::new(),
+                    },
+                    cx,
+                );
+                return Ok(());
+            }
             ViewCommand::CallCapability { request } => {
                 self.call_local_capability(request, click.context("Missing user click")?, cx);
                 return Ok(());
@@ -602,29 +703,57 @@ impl PlayerView {
                 cx.background_executor()
                     .spawn(async move { network::fetch_text(&url, &work.cancelled) })
             }
-            ViewCommand::Export {
-                start_ms,
-                end_ms,
-                format,
-            } => {
-                let source = source.context("Select a local video")?;
-                ensure!(
-                    self.controller
-                        .plugin_local_video()
-                        .is_some_and(|(_, s)| s == source),
-                    "The video changed"
-                );
-                let directory = self.controller.capture_options().output_directory()?;
-                let range = Excerpt {
-                    start_ms,
-                    end_ms,
-                    progress: work.progress.clone(),
+            command @ (ViewCommand::Export { .. } | ViewCommand::ExportVideo { .. }) => {
+                use openplayer_plugin_sdk::{ExportFormat, RecordingFormat, VideoExport};
+                let source = source.context("Select a video")?;
+                let options = match command {
+                    ViewCommand::ExportVideo { options } => options,
+                    ViewCommand::Export {
+                        start_ms,
+                        end_ms,
+                        format,
+                    } => {
+                        let mut options =
+                            view.export_options.clone().unwrap_or_else(|| VideoExport {
+                                format: if format == RecordingFormat::Mkv {
+                                    ExportFormat::Mkv
+                                } else {
+                                    ExportFormat::Mp4
+                                },
+                                ..Default::default()
+                            });
+                        ensure!(
+                            format != RecordingFormat::Ts,
+                            "Unsupported export container"
+                        );
+                        options.start_ms = start_ms;
+                        options.end_ms = Some(end_ms);
+                        options
+                    }
+                    _ => unreachable!(),
                 };
+                let job = super::exports::Job::current(
+                    &self.controller,
+                    self.plugins.catalog_playback.as_ref(),
+                    &source,
+                    (self.ui.duration * 1000.) as u64,
+                    options,
+                    work.progress.clone(),
+                )?;
+                if view.export_options.is_some() {
+                    let plugin = view.plugin.clone();
+                    let approval = view.approval.clone();
+                    self.enqueue_export(&plugin, &approval, job, cx)?;
+                    self.show_export_queue(cx);
+                    return Ok(());
+                }
                 let work = work.clone();
                 cx.background_executor().spawn(async move {
-                    range
-                        .export(source.as_ref(), &directory, format, &work.cancelled)
-                        .map(|path| path.display().to_string())
+                    job.run(&crate::player::capture::export::Control {
+                        cancelled: work.cancelled.clone(),
+                        ..Default::default()
+                    })
+                    .map(|path| path.display().to_string())
                 })
             }
         };

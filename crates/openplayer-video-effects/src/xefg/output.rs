@@ -1,0 +1,419 @@
+//! Optional bounded readback from the real presentation queue. Recycling,
+//! fence waits and CPU copies run off the presentation and window threads.
+use super::gpu::{COLOR_FORMAT, transfer, transition};
+use anyhow::{Context, Result, ensure};
+use std::{
+    mem::ManuallyDrop,
+    sync::{
+        Arc, Mutex, Weak,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::Graphics::{Direct3D12::*, Dxgi::Common::DXGI_SAMPLE_DESC},
+    core::Interface,
+};
+
+pub struct OutputFrame {
+    pub size: [u32; 2],
+    pub rgba: Vec<u8>,
+    pub timestamp: Instant,
+    pub interpolated: bool,
+    pub media_seconds: Option<f64>,
+}
+
+pub struct OutputStream {
+    frames: Receiver<Result<OutputFrame>>,
+    // Dropping the reader stops submission even if playback is paused.
+    _owner: Arc<Mutex<Producer>>,
+    session: Weak<()>,
+}
+impl OutputStream {
+    pub fn poll(&self, timeout: Duration) -> Result<Option<OutputFrame>> {
+        match self.frames.recv_timeout(timeout) {
+            Ok(frame) => frame.map(Some),
+            Err(mpsc::RecvTimeoutError::Timeout) if self.session.strong_count() > 0 => Ok(None),
+            Err(_) => anyhow::bail!("Enhanced output session ended"),
+        }
+    }
+
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<OutputFrame> {
+        self.frames
+            .recv_timeout(timeout)
+            .context("Waiting for enhanced video output")?
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Tap {
+    owner: Weak<Mutex<Producer>>,
+    _session: Arc<()>,
+    previous: Option<f64>,
+    current: Option<f64>,
+}
+
+struct Producer {
+    queue: ID3D12CommandQueue,
+    device: ID3D12Device,
+    free: Receiver<Option<Slot>>,
+    pending: SyncSender<Pending>,
+    frames: SyncSender<Result<OutputFrame>>,
+    once: bool,
+    done: bool,
+    cadence: Limit,
+}
+
+#[derive(Default)]
+struct Limit {
+    period: Option<Duration>,
+    next: Option<Instant>,
+}
+
+impl Limit {
+    fn accept(&mut self, now: Instant) -> bool {
+        let Some(period) = self.period else {
+            return true;
+        };
+        let next = self.next.unwrap_or(now);
+        if now < next {
+            return false;
+        }
+        self.next = Some(if now >= next + period { now } else { next } + period);
+        true
+    }
+}
+
+struct Pending {
+    slot: Slot,
+    timestamp: Instant,
+    interpolated: bool,
+    media_seconds: Option<f64>,
+}
+
+impl Tap {
+    pub(super) fn new(
+        device: &ID3D12Device,
+        queue: &ID3D12CommandQueue,
+        once: bool,
+        max_fps: Option<u32>,
+    ) -> Result<(Self, OutputStream)> {
+        ensure!(
+            max_fps.is_none_or(|n| (1..=240).contains(&n)),
+            "Invalid capture frame rate"
+        );
+        let depth = if once { 1 } else { 3 };
+        let (pending, work) = mpsc::sync_channel::<Pending>(depth);
+        let (recycle, free) = mpsc::sync_channel(depth);
+        let (send, frames) = mpsc::sync_channel(depth);
+        for _ in 0..depth {
+            recycle.try_send(None).unwrap();
+        }
+        let writer = send.clone();
+        thread::Builder::new()
+            .name("video-output".into())
+            .spawn(move || {
+                while let Ok(mut job) = work.recv() {
+                    // Always retire all submitted jobs, including on cancellation.
+                    let result = job.slot.read().map(|rgba| OutputFrame {
+                        size: job.slot.size,
+                        rgba,
+                        timestamp: job.timestamp,
+                        interpolated: job.interpolated,
+                        media_seconds: job.media_seconds,
+                    });
+                    let _ = writer.try_send(result);
+                    let _ = recycle.try_send(Some(job.slot));
+                }
+            })?;
+        let owner = Arc::new(Mutex::new(Producer {
+            queue: queue.clone(),
+            device: device.clone(),
+            free,
+            pending,
+            frames: send,
+            once,
+            done: false,
+            cadence: Limit {
+                period: max_fps.map(|n| Duration::from_secs_f64(1. / f64::from(n))),
+                next: None,
+            },
+        }));
+        let session = Arc::new(());
+        Ok((
+            Self {
+                owner: Arc::downgrade(&owner),
+                _session: session.clone(),
+                previous: None,
+                current: None,
+            },
+            OutputStream {
+                frames,
+                _owner: owner,
+                session: Arc::downgrade(&session),
+            },
+        ))
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.owner.strong_count() > 0
+    }
+
+    pub(super) fn position(&mut self, seconds: Option<f64>) {
+        self.previous = self.current;
+        self.current = seconds.filter(|t| t.is_finite());
+    }
+
+    pub(crate) fn submit(
+        &self,
+        texture: &ID3D12Resource,
+        timestamp: Instant,
+        index: u32,
+        count: u32,
+    ) {
+        let interpolated = index + 1 < count;
+        let media_seconds = match (self.previous, self.current) {
+            (Some(a), Some(b)) if interpolated && a < b => {
+                Some(a + (b - a) * f64::from(index + 1) / f64::from(count))
+            }
+            (_, pts) => pts,
+        };
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let Ok(mut producer) = owner.try_lock() else {
+            return;
+        };
+        if producer.done || !producer.cadence.accept(timestamp) {
+            return;
+        }
+        let Ok(slot) = producer.free.try_recv() else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let desc = unsafe { texture.GetDesc() };
+            let size = [u32::try_from(desc.Width)?, desc.Height];
+            ensure!(
+                desc.Format == COLOR_FORMAT
+                    && desc.SampleDesc.Count == 1
+                    && desc.MipLevels == 1
+                    && desc.DepthOrArraySize == 1,
+                "Unsupported video texture"
+            );
+            let mut slot = match slot {
+                Some(slot) if slot.size == size => slot,
+                _ => Slot::new(&producer.device, &desc, size)?,
+            };
+            slot.copy(&producer.queue, texture)?;
+            // Each submission consumes one free slot. Work can never exceed depth.
+            if let Err(e) = producer.pending.try_send(Pending {
+                slot,
+                timestamp,
+                interpolated,
+                media_seconds,
+            }) {
+                let (mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) = e;
+                thread::spawn(move || {
+                    let _ = job.slot.retire();
+                });
+                anyhow::bail!("Video output worker unavailable");
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            producer.done = true;
+            let _ = producer.frames.try_send(Err(e));
+        } else {
+            producer.done = producer.once;
+        }
+    }
+}
+
+mod offline;
+pub use offline::OfflineProcessor;
+
+struct Slot {
+    size: [u32; 2],
+    buffer: ID3D12Resource,
+    layout: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    bytes: usize,
+    allocator: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList,
+    fence: ID3D12Fence,
+    value: u64,
+}
+
+impl Slot {
+    fn new(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, size: [u32; 2]) -> Result<Self> {
+        Self::staging(device, desc, size, false)
+    }
+
+    fn staging(
+        device: &ID3D12Device,
+        desc: &D3D12_RESOURCE_DESC,
+        size: [u32; 2],
+        upload: bool,
+    ) -> Result<Self> {
+        let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut bytes = 0;
+        let mut buffer = None;
+        unsafe {
+            device.GetCopyableFootprints(
+                desc,
+                0,
+                1,
+                0,
+                Some(&mut layout),
+                None,
+                None,
+                Some(&mut bytes),
+            );
+            ensure!(
+                (1..=128 * 1024 * 1024).contains(&bytes),
+                "Invalid video output size"
+            );
+            device.CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES {
+                    Type: if upload {
+                        D3D12_HEAP_TYPE_UPLOAD
+                    } else {
+                        D3D12_HEAP_TYPE_READBACK
+                    },
+                    CreationNodeMask: 1,
+                    VisibleNodeMask: 1,
+                    ..Default::default()
+                },
+                D3D12_HEAP_FLAG_NONE,
+                &D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: bytes,
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    ..Default::default()
+                },
+                if upload {
+                    D3D12_RESOURCE_STATE_GENERIC_READ
+                } else {
+                    D3D12_RESOURCE_STATE_COPY_DEST
+                },
+                None,
+                &mut buffer,
+            )?;
+            let allocator: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+            list.Close()?;
+            Ok(Self {
+                size,
+                buffer: buffer.context("Missing output texture")?,
+                layout,
+                bytes: bytes as usize,
+                allocator,
+                list,
+                fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
+                value: 0,
+            })
+        }
+    }
+
+    fn copy(&mut self, queue: &ID3D12CommandQueue, texture: &ID3D12Resource) -> Result<()> {
+        unsafe {
+            self.allocator.Reset()?;
+            self.list.Reset(&self.allocator, None)?;
+        }
+        transition(
+            &self.list,
+            texture,
+            D3D12_RESOURCE_STATE_PRESENT,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        );
+        transfer::copy(
+            &self.list,
+            D3D12_TEXTURE_COPY_LOCATION {
+                pResource: ManuallyDrop::new(Some(self.buffer.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: self.layout,
+                },
+            },
+            transfer::texture_location(texture),
+        );
+        transition(
+            &self.list,
+            texture,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_PRESENT,
+        );
+        unsafe {
+            self.list.Close()?;
+            queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
+            self.value += 1;
+            queue.Signal(&self.fence, self.value)?;
+        }
+        Ok(())
+    }
+
+    fn retire(&self) -> Result<()> {
+        // A null event blocks only this worker until the fence completes.
+        unsafe {
+            self.fence
+                .SetEventOnCompletion(self.value, Default::default())?;
+            let completed = self.fence.GetCompletedValue();
+            ensure!(
+                completed != u64::MAX && completed >= self.value,
+                "Video output device lost"
+            );
+        }
+        Ok(())
+    }
+
+    fn read(&mut self) -> Result<Vec<u8>> {
+        self.retire()?;
+        let width = self.size[0] as usize * 4;
+        let height = self.size[1] as usize;
+        let pitch = self.layout.Footprint.RowPitch as usize;
+        ensure!(
+            pitch >= width && height > 0 && (height - 1) * pitch + width <= self.bytes,
+            "Invalid capture pitch"
+        );
+        let mut rgba = Vec::with_capacity(width * height);
+        let mut mapped = std::ptr::null_mut();
+        // The final row may omit trailing alignment bytes.
+        unsafe {
+            self.buffer.Map(0, None, Some(&mut mapped))?;
+            let data = std::slice::from_raw_parts(mapped.cast::<u8>(), self.bytes);
+            for row in data.chunks(pitch).take(height) {
+                rgba.extend_from_slice(&row[..width]);
+            }
+            self.buffer.Unmap(0, Some(&D3D12_RANGE::default()));
+        }
+        Ok(rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cap_skips_real_frames_without_catchup_bursts() {
+        let start = Instant::now();
+        let mut limit = Limit {
+            period: Some(Duration::from_secs_f64(1. / 30.)),
+            next: None,
+        };
+        let count = (0..120)
+            .filter(|i| limit.accept(start + Duration::from_secs_f64(*i as f64 / 120.)))
+            .count();
+        assert_eq!(count, 30);
+        assert!(limit.accept(start + Duration::from_secs(5)));
+        assert!(!limit.accept(start + Duration::from_millis(5001)));
+    }
+}

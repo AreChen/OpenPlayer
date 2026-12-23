@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::player::interaction::{Gesture, MouseAction};
 use gpui::{
     Context, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollDelta,
     ScrollEvent, Window,
@@ -26,6 +27,7 @@ use super::{PlayerView, quick_open::QuickOpenMode};
 const DRAG_THRESHOLD: f32 = 4.;
 const DOUBLE_CLICK_RADIUS: f32 = 24.;
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(650);
+const SINGLE_CLICK_WAIT: Duration = Duration::from_millis(300);
 const VOLUME_STEP: f64 = 0.05;
 
 impl PlayerView {
@@ -36,6 +38,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         self.activity(cx);
+        self.stage_press = None;
         if self.picker_open {
             return;
         }
@@ -49,25 +52,125 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        // A second press may become a window drag. Do not let a pending
+        // single-click action run while the button is still down.
+        if self.single_click.is_some() {
+            self.single_click = None;
+        }
+        self.stage_press = Some(event.position);
+        self.drag_origin = (!window.is_fullscreen()).then_some(event.position);
+    }
+
+    pub(super) fn pointer_up(
+        &mut self,
+        event: &gpui::MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = self.stage_press.take() else {
+            return;
+        };
+        let distance = event.position - origin;
+        if f32::from(distance.x).hypot(f32::from(distance.y)) >= DRAG_THRESHOLD {
+            self.cancel_click();
+            return;
+        }
+        let single = self.ui.mouse.get(Gesture::Single);
+        let double = self.ui.mouse.get(Gesture::Double);
+        let defer = self.ui.loaded
+            && single != MouseAction::Off
+            && double != MouseAction::Off
+            && single != double;
+        let interval = if defer {
+            SINGLE_CLICK_WAIT
+        } else {
+            DOUBLE_CLICK_INTERVAL
+        };
+        let position = event.position;
         let now = Instant::now();
-        let double_click = self.last_stage_click.take().is_some_and(|(at, position)| {
-            let distance = event.position - position;
-            now.duration_since(at) <= DOUBLE_CLICK_INTERVAL
-                && f32::from(distance.x).hypot(f32::from(distance.y)) <= DOUBLE_CLICK_RADIUS
+        let paired = self.last_stage_click.take().is_some_and(|(at, before)| {
+            let delta = position - before;
+            now.duration_since(at) <= interval
+                && f32::from(delta.x).hypot(f32::from(delta.y)) <= DOUBLE_CLICK_RADIUS
         });
-        if double_click && self.ui.media.is_none() {
-            self.drag_origin = None;
-            self.show_quick_open(QuickOpenMode::Open, cx);
+        if paired && (self.ui.media.is_none() || double != MouseAction::Off) {
+            self.single_click = None;
+            if self.ui.media.is_none() {
+                self.show_quick_open(QuickOpenMode::Open, cx);
+            } else if self.ui.loaded && double != single {
+                self.mouse_action(double, position, window, cx);
+            }
             return;
         }
-        if double_click && self.ui.loaded {
-            self.drag_origin = None;
-            self.send("togglePlayback", Value::Null, cx);
+        self.last_stage_click = Some((now, position));
+        if !self.ui.loaded {
             return;
         }
-        self.last_stage_click = Some((now, event.position));
-        if !window.is_fullscreen() {
-            self.drag_origin = Some(event.position);
+        if defer {
+            let executor = cx.background_executor().clone();
+            self.single_click = Some(cx.spawn_in(window, async move |view, cx| {
+                executor.timer(SINGLE_CLICK_WAIT).await;
+                let _ = view.update_in(cx, |v, w, cx| {
+                    v.last_stage_click = None;
+                    if v.ui.loaded
+                        && v.ui.context.is_none()
+                        && !v.has_playback_control_popup()
+                        && !v.guest_blocks_player()
+                        && v.quick_open.is_none()
+                        && v.media_properties.is_none()
+                        && !v.picker_open
+                    {
+                        v.mouse_action(single, position, w, cx);
+                    }
+                });
+            }));
+        } else {
+            self.mouse_action(single, position, window, cx);
+        }
+    }
+
+    pub(super) fn cancel_click(&mut self) {
+        self.stage_press = None;
+        self.last_stage_click = None;
+        self.single_click = None;
+    }
+
+    pub(super) fn auxiliary_button(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_click();
+        self.activity(cx);
+        let action = self.ui.mouse.get(Gesture::button(event.button, 1));
+        self.mouse_action(action, event.position, window, cx);
+    }
+
+    fn mouse_action(
+        &mut self,
+        action: MouseAction,
+        pos: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            MouseAction::PlayPause if self.ui.loaded => {
+                self.send("togglePlayback", Value::Null, cx)
+            }
+            MouseAction::Fullscreen => self.toggle_fullscreen(window, cx),
+            MouseAction::Rewind if self.ui.loaded => {
+                self.playback(PlaybackCommand::SeekBy(-5.), cx)
+            }
+            MouseAction::Advance if self.ui.loaded => {
+                self.playback(PlaybackCommand::SeekBy(5.), cx)
+            }
+            MouseAction::Menu => self.send(
+                "context",
+                json!({"x": f32::from(pos.x), "y": f32::from(pos.y)}),
+                cx,
+            ),
+            _ => {}
         }
     }
 
@@ -108,6 +211,12 @@ impl PlayerView {
             self.drag_origin = None;
             return;
         }
+        if self.stage_press.is_some_and(|p| {
+            let delta = event.position - p;
+            f32::from(delta.x).hypot(f32::from(delta.y)) >= DRAG_THRESHOLD
+        }) {
+            self.cancel_click();
+        }
         if let Some(origin) = self.drag_origin {
             let delta = event.position - origin;
             let crossed = f32::from(delta.x).hypot(f32::from(delta.y)) >= DRAG_THRESHOLD;
@@ -140,7 +249,14 @@ impl PlayerView {
         };
         if vertical != 0. {
             self.activity(cx);
-            self.change_volume(VOLUME_STEP * f64::from(vertical.signum()), true, cx);
+            let direction = f64::from(vertical.signum());
+            match self.ui.mouse.get(Gesture::Wheel) {
+                MouseAction::Volume => self.change_volume(VOLUME_STEP * direction, true, cx),
+                MouseAction::Seek if self.ui.loaded => {
+                    self.playback(PlaybackCommand::SeekBy(direction * 5.), cx)
+                }
+                _ => return,
+            }
             cx.stop_propagation();
         }
     }
@@ -303,6 +419,10 @@ impl PlayerView {
             "volumeUp" => self.change_volume(VOLUME_STEP, !quiet, cx),
             "toggleFullscreen" => self.toggle_fullscreen(window, cx),
             #[cfg(windows)]
+            "toggleFrameGeneration" | "toggleNeuralRendering" => {
+                self.toggle_enhancement(&action, cx)
+            }
+            #[cfg(windows)]
             "performanceMonitor" => {
                 self.monitor = !self.monitor;
                 cx.notify();
@@ -327,6 +447,7 @@ impl PlayerView {
         self.slider_drag = None;
         self.seek_preview = None;
         self.drag_origin = None;
+        self.over_controls = [false; 2];
         window.toggle_fullscreen();
         self.activity(cx);
         cx.notify();

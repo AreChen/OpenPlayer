@@ -151,7 +151,7 @@ pub(super) fn cross_adapter_fence(
     Ok((producer, consumer))
 }
 
-pub(super) fn local_video_texture(
+pub(in crate::xefg) fn local_video_texture(
     device: &ID3D12Device,
     extent: [u32; 2],
 ) -> Result<ID3D12Resource> {
@@ -237,7 +237,7 @@ fn sample() -> DXGI_SAMPLE_DESC {
     }
 }
 
-fn texture_location(resource: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
+pub(in crate::xefg) fn texture_location(resource: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
     D3D12_TEXTURE_COPY_LOCATION {
         pResource: ManuallyDrop::new(Some(resource.clone())),
         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
@@ -247,7 +247,7 @@ fn texture_location(resource: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
     }
 }
 
-fn copy(
+pub(in crate::xefg) fn copy(
     list: &ID3D12GraphicsCommandList,
     mut dest: D3D12_TEXTURE_COPY_LOCATION,
     mut source: D3D12_TEXTURE_COPY_LOCATION,

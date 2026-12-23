@@ -211,7 +211,7 @@ def run(options, base):
         with control.desktop(app, env):
             control.wait_for("Scheduled wall did not start without an assistant",
                              lambda: paths.issubset(snapshot()))
-            check(not (profile / "ai-session.json").exists(), "Unexpected AI service")
+            check(not any((profile / "ai-sessions").glob("*.json")), "Unexpected AI service")
             print("PASS scheduled four-channel playback with AI off and no client", flush=True)
 
 

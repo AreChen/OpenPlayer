@@ -57,6 +57,17 @@ impl EnhancementConfig {
         self.neural_rendering.as_ref()
     }
 
+    /// Composed effects can only supply outputs supported by every active stage.
+    pub fn supports_output(&self, usage: u32) -> bool {
+        (self.frame_generation.is_some() || self.neural_rendering.is_some())
+            && self
+                .frame_generation()
+                .is_none_or(|(p, _)| p.outputs & usage == usage)
+            && self
+                .neural_rendering()
+                .is_none_or(|p| p.outputs & usage == usage)
+    }
+
     pub fn contains(&self, effect: VideoEffect) -> bool {
         match effect {
             VideoEffect::FrameGeneration => self.frame_generation.is_some(),

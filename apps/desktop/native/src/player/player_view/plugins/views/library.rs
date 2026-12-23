@@ -8,6 +8,7 @@ pub(in crate::player::player_view) mod playback;
 mod query;
 pub(in crate::player::player_view) mod remote;
 mod scan;
+pub(super) mod selection;
 mod store;
 mod tasks;
 mod tools;
@@ -37,6 +38,7 @@ use std::{
 };
 use store::{Record, Source, Store};
 pub(in crate::player::player_view::plugins) use stream::AudioRelay;
+pub(in crate::player::player_view::plugins) use stream::Relay;
 
 const DATA: TableDefinition<&str, &[u8]> = TableDefinition::new("library");
 

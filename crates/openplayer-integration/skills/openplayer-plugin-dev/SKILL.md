@@ -3,7 +3,7 @@ name: openplayer-plugin-dev
 description: Design, validate, test and package a native OpenPlayer Rust SDK 3 plugin or maintain a compatible API 2 plugin.
 ---
 
-Check OpenPlayer's available tools and installed plugin capabilities first. Reuse a suitable existing provider when possible. Read the [offline SDK guide](references/sdk.md) and its local examples for the schema and CLI workflow.
+For live testing, check `player_instances` and use `player_launch` when needed. Pass the returned `instanceId` to each tool. Refresh `tools/list` or use `plugin_list` and `plugin_call` with a cached catalog. Use `player_close` only for an authorized shutdown of the chosen instance. Leave the player closed for offline SDK work. Check OpenPlayer's available tools and installed plugin capabilities before implementing a new feature. Reuse a suitable existing provider when possible. Read the [offline SDK guide](references/sdk.md) and its local examples for the schema and CLI workflow.
 
 Use a fresh project directory, bilingual labels and the minimum host permissions. Keep the host's authorization checks in place. Include static plugin documentation and examples for each AI tool. Cross-check the package with the local SDK and test idle and loaded states. Build only trusted projects. Cargo can execute build scripts and tests.
 

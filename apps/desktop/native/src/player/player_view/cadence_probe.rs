@@ -14,6 +14,7 @@ use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
 
 use super::PlayerView;
+mod interaction;
 mod memory;
 use crate::player::{
     controller::Controller,
@@ -273,6 +274,9 @@ async fn exercise(
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
+    if variant == "interaction" {
+        return interaction::exercise(window, cx).await;
+    }
     if variant == "memory" {
         return memory::exercise(window, cx).await;
     }
@@ -584,6 +588,13 @@ async fn exercise(
             v.toggle_plugin(id, cx);
         }
     })?;
+    if matches!(variant, "providers" | "providers-recover") {
+        ensure!(
+            interpolation == "dev.openplayer.lsfg4",
+            "Stage LSFG4 with -Interpolator"
+        );
+        window.update(cx, |v, _, cx| v.toggle_plugin("dev.openplayer.xefg", cx))?;
+    }
     if variant == "disclosure" {
         window.update(cx, |v, _, cx| {
             v.playback(openplayer_core::PlaybackCommand::Stop, cx);
@@ -682,6 +693,9 @@ async fn exercise(
         window.update(cx, |view, _, _| {
             view.controller.set_compute_gpu(effect, gpu)
         })?;
+    }
+    if matches!(variant, "providers" | "providers-recover") {
+        return provider_switches(window, cx, variant == "providers-recover").await;
     }
     if variant == "rapid" || variant == "loop" {
         window.update(cx, |view, _, cx| {
@@ -789,6 +803,9 @@ async fn exercise(
                 eprintln!("CADENCE loop to {state:?}");
             }
         }
+        if std::env::var_os("OPENPLAYER_TEST_OUTPUT").is_some() && (nr > 0 || fg.is_some()) {
+            probe_output(window, cx, fg.is_some()).await?;
+        }
         let first = sample(window, cx)?;
         eprintln!("CADENCE begin {name} {:.3} {first:?}", tick_ms());
         if std::env::var_os("OPENPLAYER_TEST_SUBTITLE_LAYER").is_some() && (nr > 0 || fg.is_some())
@@ -879,6 +896,192 @@ async fn exercise(
             Ok(())
         })??;
         eprintln!("CADENCE restored native subtitles");
+    }
+    Ok(())
+}
+
+async fn probe_output(
+    window: WindowHandle<PlayerView>,
+    cx: &mut AsyncApp,
+    interpolation: bool,
+) -> Result<()> {
+    let proxy = interpolation
+        && window.update(cx, |v, _, _| {
+            v.enhancement_config().is_some_and(|config| {
+                config
+                    .frame_generation()
+                    .is_some_and(|(provider, _)| !provider.sequence)
+            })
+        })?;
+    if proxy {
+        window.update(cx, |v, _, cx| -> Result<()> {
+            let (mpv, _) = v.controller.plugin_media().unwrap();
+            let error = v
+                .prepare_screenshot(&mpv, Default::default(), cx)
+                .err()
+                .context("Proxy silently returned source")?;
+            ensure!(
+                error.to_string().as_str() == &*v.ui.label("plugins.captureProxy"),
+                "Unexpected proxy rejection: {error}"
+            );
+            Ok(())
+        })??;
+        eprintln!("CADENCE output proxy rejected");
+        return Ok(());
+    }
+    let stream = window.update(cx, |v, _, _| {
+        v.renderer
+            .as_mut()
+            .unwrap()
+            .capture_enhanced(false, None, false)
+    })??;
+    let size = cx
+        .background_executor()
+        .spawn(async move {
+            let mut generated = 0;
+            let mut last = None;
+            let mut size = [0; 2];
+            let mut different = false;
+            let mut previous = None;
+            for _ in 0..12 {
+                let frame = stream.recv_timeout(Duration::from_secs(3))?;
+                size = frame.size;
+                ensure!(frame.rgba.len() == size[0] as usize * size[1] as usize * 4);
+                ensure!(last.is_none_or(|t| frame.timestamp > t), "Unordered output");
+                generated += usize::from(frame.interpolated);
+                last = Some(frame.timestamp);
+                different |= previous.as_ref().is_some_and(|old| old != &frame.rgba);
+                previous = Some(frame.rgba);
+            }
+            ensure!(
+                different && (generated > 0) == interpolation && generated < 12,
+                "Invalid output sequence"
+            );
+            eprintln!("CADENCE output {size:?} generated={generated}/12");
+            anyhow::Ok(size)
+        })
+        .await?;
+    command(window, cx, "togglePlayback", Value::Null)?;
+    cx.background_executor()
+        .timer(Duration::from_millis(300))
+        .await;
+    let (mpv, shot) = window.update(cx, |v, _, cx| -> Result<_> {
+        ensure!(!v.ui.playing);
+        let (mpv, _) = v.controller.plugin_media().unwrap();
+        let shot = v.prepare_screenshot(&mpv, Default::default(), cx)?;
+        ensure!(shot.enhanced.is_some());
+        Ok((mpv, shot))
+    })??;
+    cx.background_executor()
+        .spawn(async move {
+            let source = mpv.get_property::<String>("path")?;
+            let directory = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+            let path = shot.save(
+                &mpv,
+                &source,
+                &directory,
+                openplayer_plugin_sdk::ImageFormat::Png,
+            )?;
+            ensure!(image::image_dimensions(&path)? == (size[0], size[1]));
+            eprintln!("CADENCE paused output {}", path.display());
+            anyhow::Ok(())
+        })
+        .await?;
+    if std::env::var_os("OPENPLAYER_TEST_EXPORT_HOST").is_some() {
+        use crate::player::capture::{Excerpt, export};
+        let options = openplayer_plugin_sdk::VideoExport {
+            enhanced: true,
+            end_ms: Some(2500),
+            start_ms: 500,
+            ..Default::default()
+        };
+        let effects = window.update(cx, |v, _, _| v.export_effects(&options))??;
+        let directory = PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        let source = PathBuf::from(std::env::var_os("OPENPLAYER_BENCH_MEDIA").unwrap());
+        cx.background_executor()
+            .spawn(async move {
+                let control = export::Control {
+                    effects,
+                    ..Default::default()
+                };
+                let range = Excerpt {
+                    start_ms: 500,
+                    end_ms: 2500,
+                    progress: Default::default(),
+                };
+                let saved = export::export(
+                    export::Input::Local(&source),
+                    &directory,
+                    &options,
+                    &range,
+                    &control,
+                )?;
+                eprintln!("CADENCE offline {}", saved.display());
+                let info = crate::player::media_info::probe_local(&saved)?;
+                ensure!(
+                    info.duration_seconds.is_some_and(|v| (v - 2.).abs() < 0.1),
+                    "Unexpected duration {info:?}"
+                );
+                let fps = info.video.and_then(|v| v.fps).unwrap_or_default();
+                eprintln!("CADENCE offline fps={fps}");
+                anyhow::Ok(())
+            })
+            .await?;
+    }
+    command(window, cx, "togglePlayback", Value::Null)?;
+    if std::env::var_os("OPENPLAYER_TEST_RECORDING").is_some() {
+        use openplayer_plugin_sdk::{RecordingEncoding, RecordingFormat};
+        let directory = tempfile::Builder::new()
+            .prefix("record-")
+            .tempdir_in(std::env::var_os("APPDATA").unwrap())?
+            .keep();
+        cx.background_executor()
+            .timer(Duration::from_millis(400))
+            .await;
+        window.update(cx, |v, _, cx| -> Result<()> {
+            let mut options = v.controller.capture_options().clone();
+            options.directory = Some(directory.clone());
+            v.controller.set_capture_options(options)?;
+            let (mpv, source) = v.controller.plugin_media().unwrap();
+            let source = source.to_owned();
+            eprintln!(
+                "CADENCE start clock={:?} aid={:?} audio_index={:?}",
+                mpv.get_property::<f64>("time-pos"),
+                mpv.get_property::<i64>("aid"),
+                mpv.get_property::<i64>("current-tracks/audio/ff-index")
+            );
+            v.start_recording(
+                "dev.openplayer.capture.tools",
+                Some(&source),
+                RecordingFormat::Mp4,
+                RecordingEncoding::default(),
+                Default::default(),
+                cx,
+            )
+        })??;
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+        window.update(cx, |v, _, cx| {
+            v.controller.stop_capture_recording();
+            v.schedule_samples(cx);
+        })?;
+        for _ in 0..200 {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            if window.update(cx, |v, _, _| !v.controller.recording_finalizing())? {
+                break;
+            }
+        }
+        let mut files = std::fs::read_dir(&directory)?.collect::<std::io::Result<Vec<_>>>()?;
+        ensure!(
+            files.len() == 1,
+            "Expected one recording, found {} files in {}",
+            files.len(),
+            directory.display()
+        );
+        let path = files.pop().unwrap().path();
+        ensure!(path.extension().is_some_and(|s| s == "mp4") && path.metadata()?.len() > 1000);
+        eprintln!("CADENCE recording {}", path.display());
     }
     Ok(())
 }
@@ -988,5 +1191,90 @@ async fn rapid_switches(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> 
         last.2 > first.2 && last.3 > first.3,
         "late phases lost video or interpolation"
     );
+    Ok(())
+}
+
+async fn provider_switches(
+    window: WindowHandle<PlayerView>,
+    cx: &mut AsyncApp,
+    recover: bool,
+) -> Result<()> {
+    const LS: &str = "dev.openplayer.lsfg4";
+    const XE: &str = "dev.openplayer.xefg";
+    command(window, cx, "setNeuralRendering", json!(true))?;
+    command(window, cx, "setFrameGeneration", json!(3))?;
+    let steps = if recover {
+        [(LS, 3, XE), (LS, 3, XE), (LS, 3, XE)]
+    } else {
+        [(LS, 3, XE), (XE, 2, LS), (LS, 3, XE)]
+    };
+    for (index, (owner, factor, other)) in steps.into_iter().enumerate() {
+        let start = Instant::now();
+        loop {
+            let state = window.update(cx, |v, _, _| v.effect_diagnostics())?;
+            let fg = &state["frameGeneration"];
+            let restored = !recover
+                || index == 0
+                || window.update(cx, |v, _, _| v.probe_provider_failed(XE))?;
+            if restored
+                && fg["provider"] == owner
+                && fg["factor"] == factor
+                && fg["state"] == "generating"
+                && state["dlssnr"]["state"] == "processed"
+            {
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(22),
+                "Could not enable {owner}: {state}"
+            );
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+        }
+        let before = sample(window, cx)?
+            .effects
+            .context("Missing combined session")?;
+        window.update(cx, |v, _, cx| v.probe_browse_provider(owner, other, cx))??;
+        cx.background_executor()
+            .timer(Duration::from_millis(700))
+            .await;
+        command(window, cx, "closePlaybackPlugin", Value::Null)?;
+        cx.background_executor()
+            .timer(Duration::from_millis(600))
+            .await;
+        let after = sample(window, cx)?
+            .effects
+            .context("Closing a tab stopped rendering")?;
+        ensure!(
+            after.0 && after.1 && after.2 > before.2 && after.3 > before.3,
+            "Browsing interrupted {owner}"
+        );
+        eprintln!("CADENCE {owner} stayed active while browsing {other}: {before:?} -> {after:?}");
+        let fg = window.update(cx, |v, _, _| v.effect_diagnostics())?;
+        ensure!(
+            fg["frameGeneration"]["factor"] == factor && fg["frameGeneration"]["provider"] == owner,
+            "Lost selection"
+        );
+        match index {
+            0 => command(window, cx, "setFrameGeneration", json!(2))?,
+            1 if !recover => command(window, cx, "setFrameGeneration", json!(3))?,
+            1 => {
+                window.update(cx, |v, _, cx| {
+                    v.toggle_enhancement("toggleFrameGeneration", cx)
+                })?;
+                let off = window.update(cx, |v, _, _| v.effect_diagnostics())?;
+                ensure!(
+                    off["frameGeneration"]["state"] == "off",
+                    "Shortcut did not stop LSFG4"
+                );
+                window.update(cx, |v, _, cx| {
+                    v.toggle_enhancement("toggleFrameGeneration", cx)
+                })?;
+            }
+            _ => {}
+        }
+    }
+    eprintln!("CADENCE end providers recovery={recover}");
     Ok(())
 }

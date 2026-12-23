@@ -1,6 +1,6 @@
 # Rust plugin SDK 3
 
-This guide describes the local SDK 3.3.0 development build. For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
+This guide describes the local SDK 3.4.0 development build. For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
 ## API 3 manifests and tools
 
@@ -138,7 +138,7 @@ For an update, the plugin ID, owner, repository and manifest filename must match
 
 | Optional plugin | Actions |
 | --- | --- |
-| [Segment Export](https://github.com/AreChen/openplayer-plugins/tree/main/native/segment-export) | Mark a local video range and export H.264 to MP4 or MKV. |
+| [Segment Export](https://github.com/AreChen/openplayer-plugins/tree/main/native/segment-export) | Select a range, compare encodes and queue video or animation exports. |
 | [IPTV](https://github.com/AreChen/openplayer-plugins/tree/main/native/iptv) | Load a direct M3U URL, search groups and channels, then click the current channel to cycle sources. |
 | Network Stream | Open the player's stream URL dialog and play a network source. |
 | Capture Tools | Save PNG, JPEG or WebP screenshots and record the current media as MKV, MP4 or TS. The camera button opens the capture panel. |
@@ -247,10 +247,54 @@ Use `panel` for a centered form or `sidebar` for a list. GPUI renders labels, te
 | `playbackRead` | Read loaded, paused, position and duration. Subscribe the open view to `loaded`, `play`, `pause`, `seek`, `tracksChanged` or `ended`. |
 | `network` | Request `FetchText` from an existing HTTP(S) input on click. Direct responses only, UTF-8 up to 512 KiB. |
 | `openStream` | Request `PlayStream` with an HTTP(S) URL on click. |
-| `export` and `playbackRead` | Request `Export` with start and end milliseconds and a recording format. The player validates the current local video and selects the output path. |
+| `export` and `playbackRead` | Request `Export` with start and end milliseconds and a recording format. The player validates the current video and selects the output path. An SDK 3.4 host also accepts `ExportVideo` with [typed options](../../crates/openplayer-plugin-sdk/src/export.rs). |
 | `storage` | Save up to 16 KiB on click. Preferences belong to the approved package. Explicit settings persist during private playback. Never store playback history or media paths in settings. |
 
 The host checks commands after each call. Use clicks for ordinary mutations. The SDK validates API 3 catalog events and approved tool requests separately. A job returns a completion, failure or cancellation event. The panel shows progress and the cancel button. Closing the view, disabling the plugin or rescanning the registry drops subscriptions and cancels outstanding work. A new Wasm instance handles each event, with no imports, up to 24 MiB memory, 100 million fuel units and 2 MiB per JSON message. Keep state under 512 KiB and the Wasm file within 1 MiB. The original selector keeps its smaller budget. A manifest without views keeps its SDK 2.0 behavior.
+
+### Clipboard writes in 3.4
+
+A view may request `writeClipboard` only in response to a click with `nativeView` and `clipboardWrite`. The host checks the approval again and rejects requests from private sessions. There is no read command. No official plugin requests this permission.
+
+| Content | Limits |
+| --- | --- |
+| `{"kind":"text","text":"Example"}` | Nonempty UTF-8, 64 KiB maximum, no NUL bytes |
+| `{"kind":"png","base64":"…"}` | Base64 up to 256 KiB, decoded PNG up to 2048 × 2048 pixels |
+| `{"kind":"files","exportIds":[1,2]}` | Windows only, also requires `export`. Use up to 16 distinct IDs for successful jobs from this plugin. |
+
+Pass the object as `content`. A `videoExport` view with clipboard permission receives a JSON array of available job IDs in `fields.savedExports`. Removing an entry revokes its handle. Arbitrary paths are rejected. On other platforms the host returns an error for file lists.
+
+### Live stream buffers in 3.4
+
+For a non-seekable stream, a view with `nativeView`, `playbackRead` and `export` can issue one `streamCache` request per click. The guest cannot specify an input, output path or cache size.
+
+~~~json
+{"type":"streamCache","request":{"op":"acquire"}}
+~~~
+
+Use `query` to refresh. The completed event returns an array of `{startMs,endMs}` ranges as JSON text. They exclude unread future packets and gaps. Use `release` to relinquish a buffer. The last lease restores previous libmpv settings. Closing a view, changing sources and disabling the plugin end its access. The demuxer uses memory with a 16 MiB back buffer and 12 MiB forward limit. No disk ring is configured.
+
+~~~json
+{"type":"streamCache","request":{"op":"save","startMs":1250,"endMs":4100}}
+~~~
+
+Saving consumes the view's lease and rechecks coverage. Select 100 ms to 30 seconds within a single reported interval. A moving window may expire before saving. Source packets go to MKV on keyframe boundaries, so duration can exceed the selection. The player reports failure for unavailable ranges. In the official panel, the separate Record from now action requires `capture` and uses the current stream.
+
+### Video export in 3.4
+
+A native view with placement `videoExport` requires host 3.4.0, `nativeView`, `playbackRead` and `export`. A click may return the following command. Omit `endMs` for the end of a seekable video. The minimum interval is 100 ms.
+
+~~~json
+{"type":"exportVideo","options":{"startMs":1000,"endMs":5000,"format":"webp","width":480,"fps":12,"quality":80,"loopCount":0}}
+~~~
+
+On Windows set `enhanced` to `true` in `videoExport` placement to snapshot the active effects. The default is original video. An isolated worker loads only enabled provider snapshots with matching approval keys. It processes SDR frames in timestamp order, applies NR before texture interpolation and returns the resulting sequence to the encoder. An explicit `fps` resamples this sequence. A swap-chain-only provider cannot participate. Failure never substitutes the unprocessed video.
+
+The sidebar receives `fields.videoExport` set to `"true"`. It can use the original `Export` action to pass a range to the host profile. A sidebar can declare both `start` and `end` text inputs to share the current video’s range with the expanded editor. Use seconds or `HH:MM:SS.mmm`. The editor validates the interval before expanding and writes it back on collapse. Imported clips remain in the draft while the same panel and playback generation are active. The expanded view uses a host-owned input list, scrubber and range controls. The split comparison encodes up to 350 ms at the cursor without audio, soft subtitles, chapters or file size limits. The comparison image is never added to the export queue. Changing settings or moving the playhead clears it. A preset preserves the range and priority, and preserves a compatible explicit encoder device. Track indices count internal streams of that kind from zero. Batch jobs apply the same indices to each input. A browser contribution additionally needs `browserSelection`. The host keeps selected paths, relay headers and destination names outside the guest. Network inputs require a seekable source. Time-based selection and repeated output frames at a fixed rate do not imply optical flow.
+
+The host uses system FFmpeg for advanced formats. MP4 and MKV support H.264, HEVC and AV1 when an encoder is available. Use track selection `"all"`, `"none"` or `{"index":0}` in the Rust view contract. Text burn-in takes a zero-based `burnSubtitle` index. GIF and animated WebP are silent. A `maxBytes` cap fails the export if the output cannot fit. An explicit `nvencDevice` is a CUDA ordinal and precludes software fallback. Priority controls process scheduling. The default is `playback`.
+
+The official Video Export plugin returns a job ID on submission. Call its `queue` tool with that ID and wait for `saved` before reporting success. Closing the view keeps queued jobs running. The host restores unfinished local jobs held for manual resume. It excludes private and network sources from recovery. Disabling the owner or changing its approval key cancels its queue.
 
 Run `openplayer-plugin test PROJECT` to execute Rust tests and exercise the exported functions with idle and loaded states. On Windows the [isolated playback probe](../../tools/benchmarks/windows-effects.ps1) also accepts `-Cases plugins` with a local video longer than 10 seconds. It exports a clip and loads a loopback M3U into the GPUI sidebar.
 
@@ -341,11 +385,28 @@ All capture commands require the `capture` permission. The capture panel default
 
 | Command `type` | Arguments and behavior |
 | --- | --- |
+| `captureFrame` | SDK 3.4. Supply `format` and `output` for one screenshot. |
+| `recordVideo` | SDK 3.4. Supply `format`, `encoding` and `output` for one recording. |
 | `captureScreenshot` | Saves a PNG of the current video frame. |
 | `captureScreenshotAs` | Saves the frame with `format` set to `png`, `jpg` or `webp`. |
 | `startRecording` | Records the current media with `format` set to `mkv`, `mp4` or `ts`. |
 | `startRecordingEncoded` | Selects a container and an `encoding` with `codec` set to `original`, `h264` or `hevc` and `acceleration` set to `automatic`, `hardware` or `software`. |
 | `stopRecording` | Finishes the active recording and saves it. |
+
+SDK 3.4 adds per-command output settings. These overrides do not change user preferences. Existing commands follow the panel settings.
+
+```json
+{"type":"captureFrame","format":"webp","output":{"source":"enhanced","subtitles":true}}
+```
+
+```json
+{"type":"recordVideo","format":"mp4","encoding":{"codec":"h264","acceleration":"automatic"},"output":{"source":"automatic","subtitles":true,"maxFps":60}}
+```
+
+- `source` defaults to `automatic`, which follows active video effects. Choose `original` for source capture or `enhanced` to require an active provider. Windows NR and texture sequence providers expose output frames. A proxy swap chain such as XeMFG cannot supply generated textures and the host rejects those requests.
+- `subtitles` defaults to true. Enhanced capture uses the rendered video plus its isolated caption layer and excludes player controls. Hide embedded ASS before requesting a clean enhanced image. Original recording preserves the source workflow described below.
+- `maxFps` applies to enhanced recordings only. Omit it to follow output or specify 1 through 240. Frames may be skipped when the encoder falls behind. The host never pads missing frames by duplicating them. Enhanced recording uses FFmpeg from PATH. Original codec selection resolves to H.264 when recording enhanced pixels.
+- The Capture Tools MCP actions accept the same output fields directly. Empty input follows user settings. The `stop` reply acknowledges finalization. Check its outcome separately.
 
 Original mode remuxes the current media's encoded streams. Seekable sources save the buffered interval between the start and stop positions when that full range is available, with cuts aligned to keyframes. Longer recordings keep the continuously written file if the start has left the cache. This file can include packets already buffered ahead of the playback position. Live sources use incoming packets. The selected container must support the source codecs. MKV is the default. [mpv recording and cache commands](https://mpv.io/manual/master/#options-stream-record)
 

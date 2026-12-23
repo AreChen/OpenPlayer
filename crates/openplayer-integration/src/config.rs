@@ -1,6 +1,9 @@
 //! Edit just the owned stdio command. In particular, never turn a disabled
 //! server back on. OpenCode has both flat and nested MCP registries.
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use jsonc_parser::{
     ParseOptions,
@@ -21,13 +24,22 @@ pub(super) struct Config {
     pub change: Change,
     pub present: bool,
     pub disabled: bool,
+    pub previous: Option<(PathBuf, PathBuf)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Owner<'a> {
+    Current(Option<&'a Path>),
+    // Only propose an edit. The caller must validate the previous receipt
+    // and Skills before committing any part of the change.
+    Transfer,
 }
 
 impl Harness {
     pub(super) fn configuration(
         self,
         target: &Target,
-        owned: Option<&Path>,
+        owner: Owner<'_>,
         remove: bool,
     ) -> io::Result<Config> {
         let mut found = None;
@@ -35,11 +47,12 @@ impl Harness {
         for path in self.config_files(target) {
             let before = change::read(&path)?;
             let content = before.as_deref().unwrap_or_default();
-            let edit = Edit {
+            let mut edit = Edit {
                 path: &path,
                 executable: target.executable.to_str().ok_or_else(invalid)?,
                 profile: target.profile.to_str().ok_or_else(invalid)?,
-                owned,
+                owner,
+                previous: None,
                 remove,
             };
             let (present, disabled, text) = if self == Harness::Codex {
@@ -53,6 +66,7 @@ impl Harness {
                 Some(text)
             };
             let exists = before.is_some() || target.opencode_file.as_ref() == Some(&path);
+            let previous = edit.previous;
             let config = Config {
                 change: Change {
                     path,
@@ -61,6 +75,7 @@ impl Harness {
                 },
                 present,
                 disabled,
+                previous,
             };
             if present {
                 if found.replace(config).is_some() {
@@ -82,22 +97,27 @@ struct Edit<'a> {
     path: &'a Path,
     executable: &'a str,
     profile: &'a str,
-    owned: Option<&'a Path>,
+    owner: Owner<'a>,
+    previous: Option<(PathBuf, PathBuf)>,
     remove: bool,
 }
 
 impl Edit<'_> {
-    fn verify(&self, command: Option<&str>, args: &[&str]) -> io::Result<()> {
-        if self.owned.is_none()
-            || command.map(Path::new) != self.owned
-            || args != [PROFILE, self.profile]
-        {
-            return Err(conflict(self.path));
+    fn verify(&mut self, command: Option<&str>, args: &[&str]) -> io::Result<()> {
+        let command = Path::new(command.ok_or_else(|| conflict(self.path))?);
+        match self.owner {
+            Owner::Current(Some(path)) if command == path && args == [PROFILE, self.profile] => {
+                Ok(())
+            }
+            Owner::Transfer if args.len() == 2 && args[0] == PROFILE => {
+                self.previous = Some((PathBuf::from(args[1]), command.to_owned()));
+                Ok(())
+            }
+            _ => Err(conflict(self.path)),
         }
-        Ok(())
     }
 
-    fn codex(&self, text: &str) -> io::Result<(bool, bool, String)> {
+    fn codex(&mut self, text: &str) -> io::Result<(bool, bool, String)> {
         let mut doc = text.parse::<DocumentMut>().map_err(|_| invalid())?;
         let servers = table(doc.as_table_mut(), "mcp_servers")?;
         let present = servers.contains_key(SERVER);
@@ -122,7 +142,7 @@ impl Edit<'_> {
         if self.remove {
             servers.remove(SERVER);
         } else {
-            if !present {
+            if !present || self.previous.is_some() {
                 entry.insert(
                     "args",
                     value([PROFILE, self.profile].into_iter().collect::<Array>()),
@@ -135,7 +155,7 @@ impl Edit<'_> {
         Ok((present, disabled, doc.to_string()))
     }
 
-    fn json(&self, client: Harness, text: &str) -> io::Result<(bool, bool, String)> {
+    fn json(&mut self, client: Harness, text: &str) -> io::Result<(bool, bool, String)> {
         let open = client == Harness::OpenCode;
         let options = ParseOptions {
             allow_comments: open,
@@ -227,7 +247,14 @@ impl Edit<'_> {
                     entry.append("exposure", "direct".into());
                 }
             }
-            if !present || self.owned != Some(Path::new(self.executable)) {
+            if !open && self.previous.is_some() {
+                field(&entry, "args")?
+                    .ok_or_else(invalid)?
+                    .set_value(array(&[PROFILE, self.profile]));
+            }
+            if !matches!(self.owner, Owner::Current(Some(path)) if path == Path::new(self.executable))
+                || !present
+            {
                 let command = if open {
                     array(&[self.executable, PROFILE, self.profile])
                 } else {

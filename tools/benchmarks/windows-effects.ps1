@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("memory","audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
+$needsRuntime = $Cases -notin @("interaction","memory","audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
 $studioEffects = $Cases -eq 'studio' -and $env:OPENPLAYER_TEST_SUBTITLE_LAYER
 $needsRuntime = $needsRuntime -or $studioEffects
 $provider = if ($Interpolator) {
@@ -35,8 +35,8 @@ $provider = if ($Interpolator) {
     }
     $files[0].Name -replace '\.opplugin\.json$', ''
 }
-$needsXe = $needsRuntime -and (!$Interpolator -or $provider -eq 'xefg')
-$needsNr = $needsRuntime -and ($studioEffects -or $Cases -match '(^|,)(nr\d+|rapid|loop)')
+$needsXe = $needsRuntime -and (!$Interpolator -or $provider -eq 'xefg' -or $Cases -eq 'providers')
+$needsNr = $needsRuntime -and ($studioEffects -or $Cases -match '(^|,)(nr\d+|rapid|loop|providers)')
 $runtimePath = if ($needsXe -or $needsNr) { (Resolve-Path -LiteralPath $Runtimes).Path }
 $mpv = (Resolve-Path "$root/vendor/native/mpv/windows-x64").Path
 $lab = (New-Item -ItemType Directory -Path "$root/target/xe-stack-bench" -Force).FullName
@@ -58,6 +58,13 @@ if ($Interpolator) {
         if ($manifest.ai.skill -ne "skills/$provider/SKILL.md") { throw 'Unexpected Skill path' }
         New-Item -ItemType Directory -Force -Path "$plugins/skills/$provider" | Out-Null
         Copy-Item -LiteralPath "$package/skills/$provider/SKILL.md" -Destination "$plugins/skills/$provider/"
+    }
+}
+if ($Cases -eq 'plugins' -and $Example) {
+    $source = (Resolve-Path -LiteralPath $Example).Path
+    New-Item -ItemType Directory -Force -Path "$plugins/skills/segment-export" | Out-Null
+    foreach ($file in 'segment-export.opplugin.json','segment-export.wasm','skills/segment-export/SKILL.md') {
+        Copy-Item -LiteralPath "$source/$file" -Destination "$plugins/$file" -Force
     }
 }
 if ($Cases -eq 'extensions') {
@@ -92,6 +99,14 @@ foreach ($lib in 'xefg/libxess_fg.dll', 'xefg/libxell.dll', 'dlssnr/nvngx_dlssnr
     Copy-Item -LiteralPath "$runtimePath/$lib" -Destination "$profile/$lib"
     if ((Get-FileHash -LiteralPath "$runtimePath/$lib").Hash -ne (Get-FileHash -LiteralPath "$profile/$lib").Hash) {
         throw "Runtime copy differs from source: $lib. Check $run before measuring."
+    }
+}
+if ($Cases -eq 'providers-recover') {
+    # Pass file discovery but force the vendor's size check to fail at CREATE.
+    if ($provider -ne 'lsfg4') { throw 'Use -Interpolator <staged LSFG4 directory>' }
+    New-Item -ItemType Directory -Path "$profile/xefg" | Out-Null
+    foreach ($file in 'libxess_fg.dll','libxell.dll') {
+        New-Item -ItemType File -Path "$profile/xefg/$file" | Out-Null
     }
 }
 New-Item -ItemType Directory -Force -Path "$run/roaming" | Out-Null

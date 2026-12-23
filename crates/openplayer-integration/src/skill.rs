@@ -103,7 +103,7 @@ fn digest(text: &str) -> String {
     hex
 }
 
-fn check_directory(dir: &Path) -> io::Result<()> {
+pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
     match fs::symlink_metadata(dir) {
         #[cfg(windows)]
         Ok(m) if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 => {

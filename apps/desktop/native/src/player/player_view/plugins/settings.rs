@@ -606,7 +606,8 @@ impl PlayerView {
                 .into_iter()
                 .filter_map(|effect| {
                     self.plugins
-                        .video_effect_panel(effect)
+                        .providers(effect)
+                        .viewed()
                         .filter(|panel| panel.plugin == plugin.id)
                         .map(|panel| (effect, panel))
                 })
@@ -655,6 +656,7 @@ pub(super) fn permission_label(permission: Permission) -> &'static str {
         Permission::PlaybackRead => "plugins.playbackRead",
         Permission::Network => "plugins.network",
         Permission::Storage => "plugins.storage",
+        Permission::ClipboardWrite => "plugins.clipboardWrite",
         Permission::Export => "plugins.export",
         Permission::OpenStream => "plugins.openStream",
         Permission::MediaList => "plugins.mediaList",

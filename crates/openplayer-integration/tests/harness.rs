@@ -3,7 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use openplayer_integration::{Harness, PluginGuide, Status, Target, sync, sync_skills};
+use openplayer_integration::{
+    Harness, PluginGuide, Status, Target, sync, sync_enabled, sync_skills,
+};
 use serde_json::{Value, json};
 use toml_edit::DocumentMut;
 
@@ -53,6 +55,107 @@ fn discovery_and_auto_refresh_never_enroll_clients() {
     sync_skills(&target, &[guide("test.plugin")]).unwrap();
     assert!(!target.home.exists());
     assert!(!target.profile.exists());
+}
+
+fn profiles(root: &Path) -> (Target, Target) {
+    let mut old = fixture(root);
+    old.profile = root.join("dev.openplayer.gpui-smoke-acceptance300/storage");
+    let mut new = old.clone();
+    new.profile = root.join("dev.openplayer.app/storage");
+    new.executable = root
+        .join("installed")
+        .join(old.executable.file_name().unwrap());
+    write(&new.executable, "installed");
+    (old, new)
+}
+
+#[test]
+fn opted_in_installation_takes_over_only_the_registered_test_client() {
+    for client in Harness::ALL {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = profiles(tmp.path());
+        sync_enabled(&new, &[]).unwrap();
+        assert!(!new.profile.exists());
+        client.install(&old, &[guide("test.only")]).unwrap();
+        let (file, skills) = paths(client, &old);
+        let original = read(&file);
+        let disabled = match client {
+            Harness::Codex => format!("{original}\nenabled = false\n# personal option\n"),
+            _ => original.replacen(
+                "\"openplayer\": {",
+                "\"openplayer\": {\"enabled\": false,",
+                1,
+            ),
+        };
+        write(&file, &disabled);
+        assert_eq!(client.status(&old).unwrap(), Status::Disabled);
+        fs::remove_file(&old.executable).unwrap();
+        sync(&new, &[]).unwrap();
+        sync_skills(&new, &[]).unwrap();
+        assert_eq!(read(&file), disabled);
+        assert_eq!(client.status(&new).unwrap(), Status::Conflict);
+        sync_enabled(&new, &[guide("installed.only")]).unwrap();
+        assert_eq!(client.status(&new).unwrap(), Status::Disabled);
+        let transferred = read(&file);
+        assert!(!transferred.contains("gpui-smoke"));
+        assert!(transferred.contains("installed"));
+        if client == Harness::Codex {
+            assert!(transferred.contains("# personal option"));
+        }
+        let index = read(skills.join("openplayer/references/plugins/index.md"));
+        assert!(index.contains("installed.only"));
+        assert!(!index.contains("test.only"));
+        assert!(
+            !old.profile
+                .join(format!("integrations/{client:?}.json"))
+                .exists()
+        );
+        sync_enabled(&old, &[]).unwrap();
+        sync_enabled(&new, &[guide("installed.only")]).unwrap();
+        assert_eq!(read(&file), transferred);
+        for other in Harness::ALL.into_iter().filter(|&c| c != client) {
+            assert_eq!(other.status(&new).unwrap(), Status::Missing);
+        }
+        client.remove(&new).unwrap();
+        assert_eq!(client.status(&new).unwrap(), Status::Missing);
+    }
+}
+
+#[test]
+fn cross_profile_sync_leaves_foreign_or_modified_files_alone() {
+    for case in [
+        "other", "outside", "edited", "command", "deleted", "receipt", "args",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut old, new) = profiles(tmp.path());
+        let client = Harness::Codex;
+        if case == "other" {
+            old.profile = tmp.path().join("personal/storage");
+        }
+        if case == "outside" {
+            old.profile = tmp.path().join("other/dev.openplayer.gpui-smoke/storage");
+        }
+        client.install(&old, &[]).unwrap();
+        let (file, skills) = paths(client, &old);
+        let skill = skills.join("openplayer/SKILL.md");
+        let receipt = old.profile.join("integrations/Codex.json");
+        match case {
+            "edited" => write(&skill, "user edit"),
+            "command" => write(&file, &read(&file).replace("openplayer-mcp", "my-mcp")),
+            "args" => write(&file, &read(&file).replace("--profile", "--custom")),
+            "deleted" => write(&file, "# removed by user"),
+            "receipt" => fs::remove_file(&receipt).unwrap(),
+            _ => {}
+        }
+        let before = (read(&file), read(&skill), fs::read(&receipt).ok());
+        sync_enabled(&new, &[]).unwrap();
+        assert_eq!(
+            before,
+            (read(&file), read(&skill), fs::read(&receipt).ok()),
+            "{case}"
+        );
+        assert!(!new.profile.join("integrations/Codex.json").exists());
+    }
 }
 
 #[test]
@@ -109,6 +212,9 @@ fn install_upgrade_repair_and_remove_for_every_client() {
             "openplayer-plugin-dev/references/sdk.md",
         ] {
             let path = skills.join(file);
+            if file.ends_with("SKILL.md") {
+                assert!(read(&path).contains("player_launch"));
+            }
             for link in read(&path).split("](").skip(1) {
                 let dest = link.split_once(')').unwrap().0;
                 assert!(path.parent().unwrap().join(dest).is_file(), "{dest}");

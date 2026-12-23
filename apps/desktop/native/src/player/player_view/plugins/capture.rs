@@ -4,14 +4,14 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, Div, PathPromptOptions, div, prelude::*, px};
 use libmpv2::Mpv;
 use openplayer_plugin_sdk::{
-    ImageFormat, NativePanel, RecordingAcceleration, RecordingCodec, RecordingEncoding,
-    RecordingFormat,
+    CaptureSettings, CaptureSource, ImageFormat, NativePanel, RecordingAcceleration,
+    RecordingCodec, RecordingEncoding, RecordingFormat,
 };
 use serde_json::{Value, json};
 
 use super::{PlaybackControlPopup, PlayerView};
 use crate::player::{
-    capture::{recording_encoding_available, save_screenshot},
+    capture::{Screenshot, recording_encoding_available},
     theme::icon,
     widgets::{command, icon_button, item_id, text_button, tooltip},
 };
@@ -86,6 +86,54 @@ impl PlayerView {
             .flex()
             .flex_col()
             .gap_2()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child(self.ui.label("plugins.captureSource")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(
+                        [
+                            (CaptureSource::Automatic, "plugins.captureAuto"),
+                            (CaptureSource::Original, "plugins.captureOriginal"),
+                            (CaptureSource::Enhanced, "plugins.captureEnhanced"),
+                        ]
+                        .into_iter()
+                        .map(|(source, key)| {
+                            command(
+                                text_button(
+                                    item_id("capture-source", key),
+                                    self.ui.label(key),
+                                    palette,
+                                    options.output.source == source,
+                                ),
+                                "captureSource",
+                                json!(source),
+                                !recording
+                                    && !finalizing
+                                    && (cfg!(windows) || source != CaptureSource::Enhanced),
+                                cx,
+                            )
+                        }),
+                    )
+                    .child(command(
+                        text_button(
+                            "capture-subtitles",
+                            self.ui.label("plugins.captureSubtitles"),
+                            palette,
+                            options.output.subtitles,
+                        ),
+                        "captureSubtitles",
+                        json!(!options.output.subtitles),
+                        !recording && !finalizing,
+                        cx,
+                    )),
+            )
             .child(
                 div()
                     .text_size(px(12.))
@@ -256,7 +304,14 @@ impl PlayerView {
     fn recording_encoders(&self, unlocked: bool, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let encoding = &self.controller.capture_options().encoding;
+        let enhanced = self.enhanced_capture(self.controller.capture_options().output);
         let available = recording_encoding_available();
+        let limit = self.controller.capture_options().output.max_fps;
+        let selected = if enhanced && encoding.codec == RecordingCodec::Original {
+            RecordingCodec::H264
+        } else {
+            encoding.codec
+        };
         let codecs = [
             (
                 "original",
@@ -304,52 +359,96 @@ impl PlayerView {
                                 item_id("recording-codec", id),
                                 label,
                                 palette,
-                                codec == encoding.codec,
+                                codec == selected,
                             ),
                             "captureRecordingCodec",
                             json!(codec),
-                            unlocked && (available || codec == RecordingCodec::Original),
+                            unlocked
+                                && (available || codec == RecordingCodec::Original)
+                                && (!enhanced || codec != RecordingCodec::Original),
                             cx,
                         )
                     })),
             )
-            .when(
-                available && encoding.codec != RecordingCodec::Original,
-                |el| {
+            .when(available && selected != RecordingCodec::Original, |el| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(self.ui.label("plugins.captureEncodingMode")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(processors.into_iter().map(|(id, mode, label)| {
+                            command(
+                                text_button(
+                                    item_id("recording-acceleration", id),
+                                    self.ui.label(label),
+                                    palette,
+                                    mode == encoding.acceleration,
+                                ),
+                                "captureRecordingAcceleration",
+                                json!(mode),
+                                unlocked,
+                                cx,
+                            )
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(self.ui.label(if enhanced {
+                            "plugins.captureLiveEncode"
+                        } else {
+                            "plugins.captureEncodeOnStop"
+                        })),
+                )
+            })
+            .when(enhanced, |el| {
+                el.child(div().flex().gap_1().flex_wrap().children(
+                    [0, 30, 60, 90, 120].into_iter().map(|fps| {
+                        command(
+                            text_button(
+                                item_id("capture-rate", &fps.to_string()),
+                                if fps == 0 {
+                                    self.ui.label("plugins.captureFollow").to_string()
+                                } else {
+                                    fps.to_string()
+                                },
+                                palette,
+                                limit.unwrap_or(0) == fps,
+                            ),
+                            "captureFps",
+                            json!(fps),
+                            unlocked,
+                            cx,
+                        )
+                    }),
+                ))
+                .when(unlocked, |el| {
                     el.child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child(self.ui.label("plugins.captureEncodingMode")),
-                    )
-                    .child(
-                        div()
                             .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .children(processors.into_iter().map(|(id, mode, label)| {
-                                command(
-                                    text_button(
-                                        item_id("recording-acceleration", id),
-                                        self.ui.label(label),
-                                        palette,
-                                        mode == encoding.acceleration,
-                                    ),
-                                    "captureRecordingAcceleration",
-                                    json!(mode),
-                                    unlocked,
-                                    cx,
-                                )
-                            })),
+                            .gap_2()
+                            .items_center()
+                            .child(crate::player::widgets::slider(
+                                "captureFps",
+                                f64::from(limit.unwrap_or_default()),
+                                240.,
+                                palette,
+                                cx,
+                            ))
+                            .child(limit.map_or_else(
+                                || self.ui.label("plugins.captureFollow").to_string(),
+                                |n| format!("{n} FPS"),
+                            )),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child(self.ui.label("plugins.captureEncodeOnStop")),
-                    )
-                },
-            )
+                })
+            })
             .when(!available, |el| {
                 el.child(
                     div()
@@ -392,7 +491,12 @@ impl PlayerView {
             .map(|(_, source)| source.to_owned());
         match kind {
             "captureFrame" => {
-                return self.capture_screenshot(source.as_deref(), options.image_format, cx);
+                return self.capture_screenshot(
+                    source.as_deref(),
+                    options.image_format,
+                    options.output,
+                    cx,
+                );
             }
             "captureToggleRecording" if self.controller.recording() => {
                 self.controller.stop_capture_recording();
@@ -404,6 +508,7 @@ impl PlayerView {
                     source.as_deref(),
                     options.recording_format,
                     options.encoding,
+                    options.output,
                     cx,
                 );
             }
@@ -412,6 +517,16 @@ impl PlayerView {
                 self.choose_capture_directory(plugin.to_owned(), cx);
                 return Ok(());
             }
+            "captureFps" => {
+                let fps = value
+                    .as_f64()
+                    .context("Invalid frame rate")?
+                    .round()
+                    .clamp(0., 240.) as u32;
+                options.output.max_fps = (fps > 0).then_some(fps);
+            }
+            "captureSource" => options.output.source = serde_json::from_value(value)?,
+            "captureSubtitles" => options.output.subtitles = serde_json::from_value(value)?,
             "captureImageFormat" => options.image_format = serde_json::from_value(value)?,
             "captureRecordingFormat" => options.recording_format = serde_json::from_value(value)?,
             "captureRecordingCodec" => options.encoding.codec = serde_json::from_value(value)?,
@@ -475,10 +590,104 @@ impl PlayerView {
         Ok(mpv)
     }
 
+    fn enhanced_capture(&self, settings: CaptureSettings) -> bool {
+        #[cfg(windows)]
+        let enabled = self.enhancement_config().is_some();
+        #[cfg(not(windows))]
+        let enabled = false;
+        match settings.source {
+            CaptureSource::Original => false,
+            CaptureSource::Automatic => enabled,
+            CaptureSource::Enhanced => true,
+        }
+    }
+
+    #[cfg(windows)]
+    fn output_stream(
+        &mut self,
+        mpv: &Mpv,
+        settings: CaptureSettings,
+        once: bool,
+    ) -> Result<Option<openplayer_video_effects::OutputStream>> {
+        let config = self.enhancement_config();
+        let active = config.is_some();
+        ensure!(
+            settings.source != CaptureSource::Enhanced || active,
+            "{}",
+            self.ui.label("plugins.captureNoEnhancement")
+        );
+        let enhanced =
+            if let Some(config) = config.filter(|_| settings.source != CaptureSource::Original) {
+                ensure!(
+                    config.supports_output(if once {
+                        openplayer_plugin_sdk::native::output::SCREENSHOT
+                    } else {
+                        openplayer_plugin_sdk::native::output::RECORDING
+                    }),
+                    "{}",
+                    self.ui.label("plugins.captureProxy")
+                );
+                let renderer = self
+                    .renderer
+                    .as_mut()
+                    .filter(|r| r.uses_enhancement(&config))
+                    .with_context(|| self.ui.label("plugins.captureNoEnhancement").to_string())?;
+                ensure!(
+                    settings.subtitles
+                        || !mpv.get_property::<bool>("sub-visibility").unwrap_or(false)
+                        || mpv.get_property::<i64>("sid").unwrap_or(0) <= 0,
+                    "{}",
+                    self.ui.label("plugins.captureBurned")
+                );
+                let stream = renderer.capture_enhanced(
+                    once,
+                    if once { None } else { settings.max_fps },
+                    !self.ui.playing,
+                )?;
+                Some(stream)
+            } else {
+                None
+            };
+        Ok(enhanced)
+    }
+
+    pub(in crate::player::player_view) fn prepare_screenshot(
+        &mut self,
+        _mpv: &Mpv,
+        settings: CaptureSettings,
+        cx: &mut Context<Self>,
+    ) -> Result<Screenshot> {
+        #[cfg(windows)]
+        let enhanced = self.output_stream(_mpv, settings, true)?;
+        #[cfg(not(windows))]
+        ensure!(
+            !self.enhanced_capture(settings),
+            "{}",
+            self.ui.label("plugins.captureNoEnhancement")
+        );
+        cx.notify();
+        Ok(Screenshot {
+            subtitles: settings.subtitles,
+            #[cfg(windows)]
+            enhanced,
+            #[cfg(windows)]
+            overlay: if settings.subtitles {
+                self.renderer
+                    .as_ref()
+                    .map(|r| r.caption_image())
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            },
+        })
+    }
+
     pub(super) fn capture_screenshot(
         &mut self,
         source: Option<&str>,
         format: ImageFormat,
+        settings: CaptureSettings,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let mpv = self.capture_media(source)?;
@@ -492,11 +701,12 @@ impl PlayerView {
         }
         let source = mpv.get_property::<String>("path")?;
         let directory = self.controller.capture_options().output_directory()?;
+        let shot = self.prepare_screenshot(&mpv, settings, cx)?;
         self.plugins.screenshot_pending = true;
         self.plugins.capture_notice = None;
         let task = cx
             .background_executor()
-            .spawn(async move { save_screenshot(&mpv, &source, &directory, format) });
+            .spawn(async move { shot.save(&mpv, &source, &directory, format) });
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
@@ -509,15 +719,17 @@ impl PlayerView {
         Ok(())
     }
 
-    pub(super) fn start_recording(
+    pub(in crate::player::player_view) fn start_recording(
         &mut self,
         plugin: &str,
         source: Option<&str>,
         format: RecordingFormat,
         encoding: RecordingEncoding,
+        settings: CaptureSettings,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.capture_media(source)?;
+        settings.validate().map_err(anyhow::Error::msg)?;
+        let _mpv = self.capture_media(source)?;
         if encoding.codec != RecordingCodec::Original {
             ensure!(
                 !self.ui.audio_only,
@@ -526,8 +738,36 @@ impl PlayerView {
             );
         }
         let directory = self.controller.capture_options().output_directory()?;
-        self.controller
-            .start_capture_recording(plugin, format, encoding, &directory)?;
+        #[cfg(windows)]
+        let feed = if let Some(stream) = self.output_stream(&_mpv, settings, false)? {
+            let captions = if settings.subtitles {
+                Some(
+                    self.renderer
+                        .as_mut()
+                        .context("Missing renderer")?
+                        .record_captions()?,
+                )
+            } else {
+                None
+            };
+            Some(crate::player::capture::CaptureFeed { stream, captions })
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        ensure!(
+            !self.enhanced_capture(settings),
+            "{}",
+            self.ui.label("plugins.captureNoEnhancement")
+        );
+        self.controller.start_capture_recording(
+            plugin,
+            format,
+            encoding,
+            &directory,
+            #[cfg(windows)]
+            feed,
+        )?;
         self.plugins.capture_notice = None;
         self.show_indicator("record", self.ui.label("plugins.captureRecording"), cx);
         self.schedule_samples(cx);
@@ -539,6 +779,10 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         if let Some(result) = self.controller.poll_capture_recording() {
+            #[cfg(test)]
+            if let Err(e) = &result {
+                eprintln!("CADENCE recording failed {e:#}");
+            }
             let detail = result.as_ref().ok().and_then(|saved| {
                 if let Some(warning) = saved.warning.as_ref() {
                     Some(

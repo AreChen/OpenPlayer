@@ -63,6 +63,8 @@ pub enum Permission {
     MediaList,
     /// Read frame content independently of the ability to save a capture.
     FrameRead,
+    /// Write a bounded item in response to a user click. No clipboard read access.
+    ClipboardWrite,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -99,6 +101,15 @@ pub enum HostAction {
     OpenPanel {
         panel: NativePanel,
     },
+    CaptureFrame {
+        format: ImageFormat,
+        output: crate::CaptureSettings,
+    },
+    RecordVideo {
+        format: RecordingFormat,
+        encoding: RecordingEncoding,
+        output: crate::CaptureSettings,
+    },
     CaptureScreenshot,
     CaptureScreenshotAs {
         format: ImageFormat,
@@ -131,7 +142,9 @@ impl HostAction {
             Self::OpenView { .. } => Permission::NativeView,
             Self::OpenPanel { panel } => panel.permission(),
             Self::OpenStreamDialog => Permission::OpenStream,
-            Self::CaptureScreenshot
+            Self::CaptureFrame { .. }
+            | Self::RecordVideo { .. }
+            | Self::CaptureScreenshot
             | Self::CaptureScreenshotAs { .. }
             | Self::StartRecording { .. }
             | Self::StartRecordingEncoded { .. }
@@ -156,6 +169,10 @@ impl HostAction {
 
     fn validate(&self) -> Result<(), String> {
         match self {
+            Self::CaptureFrame { output, .. } if output.max_fps.is_some() => {
+                Err("Unexpected screenshot frame limit".into())
+            }
+            Self::RecordVideo { output, .. } => output.validate(),
             Self::SetSubtitleScale { scale } => {
                 SubtitleStyleSetting::Scale { value: *scale }.validate()
             }

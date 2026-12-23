@@ -46,7 +46,7 @@ use windows::{
 use super::{EnhancementQueueStalled, NeuralRenderingFailed, STALL_LIMIT, trace, trace_frame};
 
 #[path = "transfer.rs"]
-mod transfer;
+pub(super) mod transfer;
 
 use transfer::{CrossAdapterCopy, cross_adapter_fence, local_video_texture};
 
@@ -684,7 +684,7 @@ fn wait_for_retirement(
     Ok(())
 }
 
-fn create_device(adapter: &IDXGIAdapter) -> Result<ID3D12Device> {
+pub(super) fn create_device(adapter: &IDXGIAdapter) -> Result<ID3D12Device> {
     let mut device = None;
     unsafe {
         D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, &mut device)?;
@@ -959,7 +959,7 @@ fn guide_texture(
     texture.context("missing XeFG guide texture")
 }
 
-fn transition(
+pub(super) fn transition(
     list: &ID3D12GraphicsCommandList,
     buffer: &ID3D12Resource,
     before: D3D12_RESOURCE_STATES,

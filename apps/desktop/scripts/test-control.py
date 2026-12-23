@@ -6,6 +6,7 @@ Build openplayer-desktop and openplayer-mcp with --release first. Requires Pytho
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
@@ -184,6 +185,99 @@ def client(binary, env, profile):
         child.stdout.close()
 
 
+@contextmanager
+def launched_desktop(mcp, other):
+    # Restrict cleanup to direct children of these two disposable bridges.
+    def children():
+        query = ("Get-CimInstance Win32_Process -Filter "
+                 f'"Name=\'openplayer-desktop.exe\' AND (ParentProcessId={mcp.child.pid} OR '
+                 f'ParentProcessId={other.child.pid})" | Select-Object -ExpandProperty ProcessId')
+        return [int(pid) for pid in subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-Command", query], timeout=10).split()]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda c: c.call("player_launch"), [mcp, other]))
+        check(all(r["ready"] for r in results) and sum(r["started"] for r in results) == 1,
+              "Two bridges must share a single desktop")
+        check(not mcp.call("player_launch")["started"], "Repeated launch opened another player")
+        pids = children()
+        check(len(pids) == 1 and windows(pids[0]), "Expected one visible desktop")
+        yield (mcp, other) if results[0]["started"] else (other, mcp)
+    finally:
+        for pid in children():
+            for hwnd in windows(pid):
+                ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)
+        wait_for("Launched player did not close", lambda: not children(), timeout=12)
+
+
+def exercise_instances(mcp, root):
+    """One cached client, two players. No discovery or reconnect during control."""
+    instances = set()
+
+    def launch(extra=False):
+        result = mcp.call("player_launch", newInstance=extra)
+        check(result["started"] and result["ready"], "Instance did not start")
+        key = result["instanceId"]
+        check(key not in instances, "Duplicate instance")
+        instances.add(key)
+        return key
+
+    def close(key):
+        result = mcp.call("player_close", instanceId=key)
+        check(result == {"closed": True, "instanceId": key}, "Unconfirmed shutdown")
+        instances.remove(key)
+
+    def state(key):
+        result = mcp.call("player_state", instanceId=key)
+        check(result["instanceId"] == key, "Wrong instance reply")
+        return result
+
+    try:
+        a, b = launch(), launch(True)
+        for tool in ("player_state", "player_close", "player_launch"):
+            mcp.call(tool, denied=True)
+        for key, filename in [(a, "sample.mkv"), (b, "second.mp4")]:
+            mcp.call("queue_open", instanceId=key, paths=[str(Path(root) / filename)])
+            wait_for("No playback in instance", lambda: state(key)["playing"])
+        summaries = mcp.call("player_instances")["instances"]
+        check({s["instanceId"] for s in summaries} == instances, "Missing open instance")
+        titles = {s["instanceId"]: s["title"] for s in summaries}
+        check("sample" in titles[a] and "second" in titles[b], "Wrong instance titles")
+        check(mcp.call("queue_list", instanceId=b)["items"] == [titles[b]], "Wrong instance queue")
+        generation = state(a)["mediaGeneration"]
+        mcp.call("player_close", denied=True, instanceId=a, mediaGeneration=generation+1)
+        mcp.call("playback", denied=True, action="pause", mediaGeneration=generation)
+        mcp.call("playback", instanceId=a, action="pause", mediaGeneration=generation)
+        wait_for("Pause failed", lambda: not state(a)["playing"])
+        pos = state(b)["position"]
+        wait_for("Second instance stalled", lambda: state(b)["position"] > pos + 0.3)
+        mcp.call("playback", instanceId=a, action="play", mediaGeneration=generation)
+        wait_for("Resume failed", lambda: state(a)["playing"])
+        mcp.call("playback", instanceId=a, action="stop", mediaGeneration=generation)
+        wait_for("Stop failed", lambda: not state(a)["loaded"])
+        check(state(b)["playing"], "Stopped the wrong instance")
+        close(a)
+        mcp.call("player_state", instanceId=a, denied=True)
+        mcp.call("player_close", instanceId=a, denied=True)
+        check(mcp.call("player_state")["instanceId"] == b and state(b)["playing"],
+              "Closing one window affected its sibling")
+        close(b)
+        c = launch()
+        check(c not in (a, b), "Stale instance ID reused")
+        mcp.call("queue_open", instanceId=c, paths=[str(Path(root) / "second.mp4")])
+        wait_for("Playback after relaunch failed", lambda: state(c)["playing"])
+        close(c)
+        check(not mcp.call("player_instances")["instances"], "Unclosed test instance")
+        print("PASS cached tools, two players, targeted pause/resume/stop/close and relaunch", flush=True)
+    finally:
+        for key in list(instances):
+            try:
+                close(key)
+            except Exception as exc:
+                print(f"Test player cleanup: {exc}", flush=True)
+
+
 def exercise(mcp, root, outside, captures):
     expected = {"media_scan", "media_probe", "queue_open", "player_state", "playback",
                 "subtitle_tracks", "subtitle_read", "frame_read", "setting_set", "track_select"}
@@ -261,8 +355,10 @@ def exercise(mcp, root, outside, captures):
 
 
 def inspect_output(directory, pattern, duration=None):
+    patterns = (pattern,) if isinstance(pattern, str) else pattern
+
     def probe():
-        files = list(directory.glob(pattern))
+        files = [path for glob in patterns for path in directory.glob(glob)]
         if len(files) != 1 or files[0].stat().st_size == 0:
             return None
         info = subprocess.run(
@@ -307,12 +403,15 @@ def exercise_media_plugins(mcp, generation, other_video, subtitles, captures):
     mcp.call("plugin_segment_export_export", startMs=4000, endMs=3000, denied=True)
     check(mcp.call("plugin_segment_export_export", startMs=1000, endMs=3000)["ok"],
           "Clip export failed")
-    inspect_output(captures, "OpenPlayer-clip-*.mp4", (1.65, 2.35))
+    # FFmpeg uses the export queue name. The native fallback uses the clip name.
+    inspect_output(captures, ("OpenPlayer-export-*.mp4", "OpenPlayer-clip-*.mp4"), (1.65, 2.35))
     print("PASS screenshot and two-second export in isolated capture folder", flush=True)
 
     mcp.call("playback", action="play", mediaGeneration=generation)
     start = mcp.state(lambda s: s["playing"], "Playback unavailable for recording")["position"]
     check(mcp.call("plugin_capture_tools_start")["ok"], "Recording failed to start")
+    mcp.state(lambda s: s["recording"], "Expected recording")
+    mcp.call("player_close", denied=True, mediaGeneration=generation)
     mcp.call("frame_read", path=other_video, timesMs=[4000], width=160, height=90)
     mcp.state(lambda s: s["playing"] and s["position"] >= start + 3, "Playback stalled during recording")
     sealed = mcp.call("plugin_capture_tools_stop")
@@ -336,21 +435,25 @@ def exercise_plugins(mcp, root):
     wait_for("Media Library did not register", lambda: "plugin_media_library_scan" in mcp.tools())
     installed = mcp.call("plugin_list")["plugins"]
     check(any(p["id"] == library for p in installed), "Missing library")
-    mcp.call("plugin_media_library_scan", denied=True, folder=root + "\\..", offset=0, limit=1)
-    result = mcp.call("plugin_media_library_scan", folder=root, offset=0, limit=1)
-    check(result["scanned"] == 1 and result["total"] == 2 and result["nextOffset"] == 1,
-          "Unexpected preview page")
-    second = mcp.call("plugin_media_library_scan", folder=root, offset=result["nextOffset"], limit=64)
-    check(second["nextOffset"] == second["total"] == 2, "Unexpected scan continuation")
+    mcp.call("plugin_media_library_scan", denied=True, folder=root + "\\..")
+    result = mcp.call("plugin_media_library_scan", folder=root)
+    check(result["scanned"] == result["total"] == 2, "Unexpected library index size")
+    first = mcp.call("plugin_media_library_list", source=result["source"], limit=1)
+    check(len(first["items"]) == first["nextOffset"] == 1, "Unexpected preview page")
+    second = mcp.call("plugin_media_library_list", source=result["source"], offset=first["nextOffset"], limit=1)
+    check(second["nextOffset"] == second["total"] == 2 and first["items"] != second["items"],
+          "Unexpected library continuation")
     listing = mcp.call("capability_call", capability="library.search", provider=library,
                        input={"query": "", "offset": 0})
     item = listing["items"][0]
     ids = {entry["id"] for entry in mcp.call("media_scan", path=root)["items"]}
-    check(listing["total"] == 2 and item["id"] in ids, "Library and host media handles differ")
+    details = mcp.call("plugin_media_library_details", id=item["id"])
+    check(listing["total"] == 2 and details["mediaId"] in ids, "Library and host media handles differ")
     mcp.call("plugin_media_library_annotate", id=item["id"], title="Sample",
              summary="Generated local fixture")
     saved = mcp.call("plugin_media_library_search", query="", offset=0)
-    check(saved["items"][0]["summarized"] and not saved["items"][0]["manual"],
+    saved_item = next(entry for entry in saved["items"] if entry["id"] == item["id"])
+    check(saved_item["summarized"] and not saved_item["manual"],
           "Guest did not persist the annotation")
     mcp.call("plugin_media_library_play", denied=True, id="unknown")
     previous = mcp.call("player_state")["mediaGeneration"]
@@ -360,7 +463,7 @@ def exercise_plugins(mcp, root):
     print("PASS plugin registry, Wasm scan, capability call, isolated storage and play", flush=True)
 
 
-def run(binaries, base, plugins):
+def run(binaries, base, plugins, packages, helper):
     from nt import _getfinalpathname
 
     app, server = (binaries / f"openplayer-{name}.exe" for name in ("desktop", "mcp"))
@@ -373,14 +476,32 @@ def run(binaries, base, plugins):
     with desktop(app, env), client(server, env, profile) as mcp:
         check(not mcp.tools(), "Tools available without opt-in")
         mcp.call("player_state", denied=True)
-        check(not (profile / "ai-session.json").exists(), "Disabled host started the IPC service")
+        mcp.call("player_launch", denied=True)
+        check(not any((profile / "ai-sessions").glob("*.json")), "Disabled host started the IPC service")
     print("PASS disabled by default", flush=True)
+
+    # Exercise the default profile layout without any smoke launcher variables.
+    normal = base / "dev.openplayer.app" / "storage"
+    normal.mkdir(parents=True)
+    (normal / "control.json").write_text('{"enabled":true}', encoding="utf-8")
+    external = env.copy()
+    del external["OPENPLAYER_WINDOWS_SMOKE_PROFILE"]
+    with client(server, external, normal) as a, client(server, external, normal) as b:
+        with launched_desktop(a, b) as (starter, survivor):
+            starter.child.stdin.close()
+            check(starter.child.wait(timeout=5) == 0, "Starting bridge failed to exit")
+            try:
+                check(starter.lines.get(timeout=5) is None, "Expected EOF after bridge exit")
+            except Empty as error:
+                raise TimeoutError("Desktop inherited the MCP output pipe") from error
+            check(not survivor.call("player_launch")["started"], "Lost player on disconnect")
+            survivor.call("player_state")
+    print("PASS desktop survives launcher exit without inheriting MCP pipes", flush=True)
 
     if plugins:
         fresh = base / "dev.openplayer.gpui-smoke-install" / "storage"
         fresh.mkdir(parents=True)
         (fresh / "control.json").write_text('{"enabled":true}', encoding="utf-8")
-        packages = ROOT.parent / "openplayer-plugins/native/target/openplayer-3.0.0"
         isolated = dict(env, OPENPLAYER_WINDOWS_SMOKE_PROFILE="install")
         with desktop(app, isolated), client(server, isolated, fresh) as mcp:
             wait_for("Package tools unavailable", lambda: "plugin_install" in mcp.tools())
@@ -421,30 +542,58 @@ def run(binaries, base, plugins):
     if plugins:
         profile = base / "dev.openplayer.gpui-smoke-plugins" / "storage"
         env["OPENPLAYER_WINDOWS_SMOKE_PROFILE"] = "plugins"
-        helper = ROOT / "target/release/examples/prepare_plugin_fixture.exe"
-        if not helper.exists():
-            helper = ROOT / "target/prepare_plugin_fixture.exe"
-        bundle = ROOT.parent / "openplayer-plugins/native/target/openplayer-3.0.0"
         profile.parent.mkdir()
-        prepared = subprocess.run([helper, bundle, profile], env=env, check=True,
+        prepared = subprocess.run([helper, packages, profile], env=env, check=True,
                                   stdout=subprocess.PIPE, timeout=90)
         check(len(json.loads(prepared.stdout)) == 10, "Incomplete plugin fixture")
         check((profile / "captures").is_dir(), "Update the smoke fixture to isolate capture output")
     (profile / "control.json").write_text(json.dumps(policy), encoding="utf-8")
-    with client(server, env, profile) as mcp:
-        check(not mcp.tools(), "Unexpected tools before the desktop opened")
-        with desktop(app, env):
+    mismatched = dict(env, OPENPLAYER_WINDOWS_SMOKE_PROFILE="different")
+    with client(server, mismatched, profile) as wrong:
+        error = wrong.call("player_launch", denied=True)
+        check("exited" in error and not any((profile / "ai-sessions").glob("*.json")),
+              "Mismatched profile opened a desktop or timed out")
+    print("PASS rejected mismatched profile and detected early exit", flush=True)
+
+    # A registered harness inherits no environment from the test launcher.
+    with client(server, external, profile) as mcp:
+        definitions = mcp.rpc("tools/list")["tools"]
+        cached = {tool["name"] for tool in definitions}
+        check(len(cached) == len(definitions), "Duplicate cached tool")
+        for tool in definitions:
+            if tool["name"] not in ("player_launch", "player_instances"):
+                check("instanceId" in tool["inputSchema"]["properties"], "Target missing from schema")
+        check({"player_launch", "player_instances", "player_state", "player_close", "playback",
+               "queue_open", "plugin_call", "plugin_list"} <= cached, "Offline core tools missing")
+        check(not mcp.call("player_instances")["instances"], "Discovery opened a player")
+        mcp.call("player_launch", denied=True, newInstance="true")
+        mcp.call("player_launch", denied=True, path="other.exe")
+        mcp.call("player_state", denied=True)
+        check(not any((profile / "ai-sessions").glob("*.json")), "Discovery or invalid call launched desktop")
+        stale = {"name": os.urandom(32).hex(), "secret": os.urandom(32).hex()}
+        directory = profile / "ai-sessions"
+        directory.mkdir(exist_ok=True)
+        abandoned = directory / (os.urandom(16).hex() + ".json")
+        abandoned.write_text(json.dumps(stale), encoding="utf-8")
+        check(mcp.tools() == cached and not abandoned.exists(), "Stale IPC session not reclaimed")
+        mcp.changed.clear()
+        with client(server, external, profile) as other, launched_desktop(mcp, other):
             check(mcp.changed.wait(8), "No tool notification on startup")
             exercise(mcp, root, _getfinalpathname(str(outside)), profile / "captures" if plugins else None)
             if plugins:
                 exercise_plugins(mcp, root)
-        check(not mcp.tools(), "Tools remained available after shutdown")
+        check(mcp.tools() == cached, "Core tools disappeared or plugin tools leaked after shutdown")
+        exercise_instances(mcp, root)
+        print("PASS concurrent launch, reuse, playback and shutdown", flush=True)
         mcp.changed.clear()
         with desktop(app, env):
             check(mcp.changed.wait(8), "No tool notification on restart")
             check("player_state" in mcp.tools(), "Tool list did not recover on the original connection")
             mcp.call("player_state")
-        print("PASS stdio session survived desktop restart", flush=True)
+        (profile / "control.json").write_text('{"enabled":false}', encoding="utf-8")
+        check(not mcp.tools(), "Revoked launch remained available")
+        mcp.call("player_launch", denied=True)
+        print("PASS stdio session survived desktop restart and revocation", flush=True)
 
 
 if __name__ == "__main__":
@@ -452,7 +601,12 @@ if __name__ == "__main__":
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
     parser.add_argument("--plugins", action="store_true",
                         help="Use the local SDK 3 bundle and prepare_plugin_fixture.exe")
+    parser.add_argument("--packages", type=Path, default=ROOT.parent / "openplayer-plugins/native/target/packages-v3",
+                        help="Trusted SDK 3 package directory with the current media library")
+    parser.add_argument("--helper", type=Path, help="Path to prepare_plugin_fixture.exe")
     options = parser.parse_args()
     check(os.name == "nt", "This smoke test requires Windows")
     with TemporaryDirectory(prefix="openplayer-control-", dir=ROOT / "target") as directory:
-        run(options.bin_dir.resolve(), Path(directory).resolve(), options.plugins)
+        binaries = options.bin_dir.resolve()
+        helper = options.helper or binaries / "examples/prepare_plugin_fixture.exe"
+        run(binaries, Path(directory).resolve(), options.plugins, options.packages.resolve(), helper.resolve())

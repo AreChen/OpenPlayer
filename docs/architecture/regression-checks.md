@@ -9,6 +9,22 @@ Run the Rust tests and Clippy on each target. Use a disposable OS account or pro
 - **Window.** Play portrait and landscape footage, drag-resize, then press Ctrl+H to resume fitting. Check dragging from the stage, fullscreen, titlebar actions, focus and keyboard input. On Linux verify both X11 and Wayland. On macOS also open a file from Finder with the application already running.
 - **Update.** Exercise the installed package on an isolated release feed. Verify the original package survives a failed download, bad checksum or cancellation. Install the next fixture and confirm playback, favorites and history after relaunch. Windows uses NSIS, macOS opens the downloaded DMG, and Linux tests both apt and AppImage replacement. [Harness](../../apps/desktop/scripts/run-upgrade-smoke.mjs)
 
+## 3.4 playback interaction
+
+Run the Windows probe in an elevated terminal with other OpenPlayer instances closed so that `powercfg /requests` identifies this run. Use a local seekable clip of at least 30 seconds. Repeat with an audio-only file.
+
+~~~powershell
+./tools/benchmarks/windows-effects.ps1 -DebugBuild -Cases interaction -Width 1280 -Media C:\media\sample.mp4
+~~~
+
+- Check that the DISPLAY and SYSTEM requests appear for video, only SYSTEM for audio, and neither after pause, stop, end of playback or closing the last player. Repeat on battery beyond the idle timeout, in a window, fullscreen and with the floating preview. In a video wall, pause all feeds except one, then pause the last feed. Explicit lock and sleep should remain available.
+- On a precision touchpad, scroll Settings with two fingers while drifting slightly sideways. Check both the content and navigation at small window heights. Moving over shortcuts or the mouse input area must still scroll. Verify that the underlying volume is unchanged.
+- Bind left click to Play / Pause and double click to Fullscreen. Check each once, drag the window, dismiss a popup, then double-click an empty window. Restore shortcuts and confirm Space, double click, middle click and the context menu.
+- Hover the transport, slider and volume popup beyond the selected timeout. Move to the picture, let the controls fade out, then move again. Test leaving and re-entering, changing the timeout, disabling hiding and returning to 3 seconds.
+- On macOS use `pmset -g assertions`. On Linux check the desktop portal on X11 and Wayland. Test pause before the portal responds. A late response must release its request.
+
+The Windows probe dispatches GPUI events in a real player window. It cannot validate the physical touchpad driver or display firmware. The power policy belongs to the host window. [mpv's screensaver option](https://mpv.io/manual/stable/#options-stop-screensaver) depends on the video output and the pinned 0.42.0 and development [libmpv output](https://github.com/mpv-player/mpv/blob/master/video/out/vo_libmpv.c) do not own this window. GPUI Fast 0.1.23, 0.1.24, [main](https://github.com/longbridge/gpui-fast/blob/79323c89a286662a7a94d0bcc32aaa58308cf35d/crates/gpui_platform_windows/src/platform.rs) and [direct upstream](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform_windows/src/platform.rs) request system idle protection on Windows. Video also needs the [display request](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest). For input, use the existing GPUI Fast single-axis setting. The separate [momentum transfer report](https://github.com/zed-industries/zed/issues/66013) covers moving between panes.
+
 ## 3.1 workspace on Windows
 
 Use a trusted sibling media library build and a local test clip long enough for the playback checks. The probe stages the selected clip and package in an isolated cadence profile. It checks docking during playback, expanding a browser folder, scanning, settings, Escape, opening an item and toggling playback with Space.

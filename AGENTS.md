@@ -2,6 +2,10 @@
 
 在现有 `main` 上开发 OpenPlayer 2.x。沿用 Rust、GPUI Fast 和唯一播放内核 libmpv，保持原生界面，不引入 WebView。[当前架构](docs/architecture/README.md)记录已实现的行为，[2.x 路线图](docs/architecture/roadmap.zh-CN.md)记录下一步设计。拆包时以实际 [Cargo 工作区](Cargo.toml)为准，逐步迁移并保持每一步可构建。
 
+## 公共能力与上游贡献
+
+新增公共基础能力前，对照锁定版本、最新正式版、开发分支及直接上游，查阅相关 Issue、Discussion 和 PR。优先复用成熟实现，核实目标平台上的实际行为，避免重复开发。具有普遍价值的缺口按上游贡献规范推进，提供最小复现、测试和真实环境验证。项目专属逻辑保留在宿主、SDK 或插件中。外部讨论、PR 和宣传发布需获得授权。合并后可在项目文档中记录贡献、实际应用及上游链接，注明原作者和支持范围。
+
 ## 按改动范围检查
 
 - 平台入口和共享界面目前位于[桌面包](apps/desktop/native/Cargo.toml)。复用[原生主题和控件](apps/desktop/native/src/player/)，同步维护[中英文语言包](apps/desktop/native/src/player/locale/)。新增内部命令优先使用 Rust 类型。

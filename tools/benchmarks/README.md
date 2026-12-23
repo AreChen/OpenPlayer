@@ -83,6 +83,10 @@ Use a silent synthetic 30 fps video lasting at least 90 seconds instead of the s
 ~~~powershell
 ./tools/benchmarks/windows-effects.ps1 -Media $clip -Trace
 ./tools/benchmarks/windows-effects.ps1 -Media $clip -Cases rapid
+# Install both providers in an isolated profile. The second run uses empty Xe
+# runtime files to test recovery and shortcut restore after failed initialization.
+./tools/benchmarks/windows-effects.ps1 -Media $clip -Interpolator $stagedLsfg4 -Cases providers
+./tools/benchmarks/windows-effects.ps1 -Media $clip -Interpolator $stagedLsfg4 -Cases providers-recover
 ./tools/benchmarks/windows-effects.ps1 -Media $clip -Width 1920 -NeuralGpu 1 -GenerationGpu 0 -Cases nr15fg2,nr15fg4,nr15fg6 -Trace
 ~~~
 
@@ -99,3 +103,37 @@ Run `cargo test --locked -p openplayer-renderer --test check_layer -- --ignored`
 Use a local 60 fps clip of at least ten seconds. Compare `windows-effects.ps1 -Media <clip> -Cases background-default -Trace` and `-Cases background -Trace` with the window visible and unfocused. The former uses the GPUI default and the latter uses the player setting. Compare the video submissions and, where available, DXGI observations. These are same-machine diagnostics.
 
 The `audio-focus` case opens a second test window and logs WASAPI audio position and A/V sync before, during and after focus loss and minimization. Use `audio-inactive` for an initially inactive window. The optional `audio-meter` case plays an unmuted synthetic file named `quiet-continuous-test.mkv` for a separate audio-session meter. Use a low-level continuous test tone and at least 30 seconds of video. Clock samples alone do not measure device output.
+
+### Windows enhanced capture
+
+Set `OPENPLAYER_TEST_OUTPUT=1` before running `windows-effects.ps1` with
+`-Cases 'nr15,fg2,nr15fg2'`, a moving SDR video, the local NR runtime and
+a staged LSFG4 provider. The isolated probe checks the actual RGBA frame
+stream, generated frames and a paused PNG for each case. Omit the texture
+provider to verify rejection of proxy capture. Set `OPENPLAYER_TEST_RECORDING=1`
+as well to save four-second recording samples. Use a source with audio and
+verify the resulting streams with ffprobe. The probe only writes in the
+isolated profile and never installs a plugin into the user profile.
+
+### Video export workspace (3.4)
+
+Stage the API 3 Video Export plugin in a separate directory, including its Wasm and Skill. With system FFmpeg on PATH and a seekable fixture longer than 15 seconds, run the isolated Windows test from the repository root.
+
+~~~powershell
+./tools/benchmarks/windows-effects.ps1 -DebugBuild -Media C:/fixtures/movie.mp4 -Cases plugins -Example target/340/editor
+~~~
+
+The probe opens the expanded view, waits for a frame, moves its playhead independently and queues MKV and WebP samples. It closes the panel before waiting for both outputs and checks that the main video resumes. Omit `-Example` to exercise the API 2 fixture instead.
+
+For the network, codec and pause tests, set `OPENPLAYER_CLIP_SOURCE` to a seekable video longer than 15 seconds with audio and `OPENPLAYER_LIVE_TS` to a 20-second MPEG-TS with one keyframe per second. Run `cargo test --locked -p openplayer-desktop --lib real_video_export -- --ignored --test-threads=1 --nocapture`. The live test serves a local HTTP response without a length or Range support. It verifies lease sharing, unavailable range rejection, saving and restoration of all five cache properties.
+
+### Offline exports on Windows
+
+Build the desktop binary and point `OPENPLAYER_TEST_EXPORT_HOST` at its absolute path.
+Use the same `OPENPLAYER_TEST_OUTPUT=1` probe with the LSFG4 provider and NR runtime.
+It exports seconds 0.5 through 2.5 in a separate process while playback owns its
+provider sessions. The test profile must contain only approved local fixtures.
+Inspect the three files in the isolated roaming directory with ffprobe. For a
+24 fps constant-rate source expect 48 source frames, plus 47 intermediate frames
+with 2× interpolation. The first input seeds the optical flow history. Check
+strictly increasing video PTS, a matching audio duration, and a valid final frame.

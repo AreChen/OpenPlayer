@@ -8,6 +8,8 @@ mod frame_generation;
 mod native;
 mod nr;
 mod sequence;
+pub use xefg::output::OfflineProcessor;
+pub use xefg::output::{OutputFrame, OutputStream};
 mod source_pacing;
 mod xefg;
 

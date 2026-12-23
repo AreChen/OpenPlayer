@@ -49,7 +49,7 @@ pub struct ComputeAdapter {
     pub name: String,
     pub pci: String,
     pub cuda_ordinal: i32,
-    luid: LUID,
+    pub(crate) luid: LUID,
 }
 
 #[derive(Debug)]

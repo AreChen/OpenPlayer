@@ -17,6 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 pub(in crate::player) struct EnhancementPlayback {
     pub options: [openplayer_plugin_sdk::native::Settings; 2],
     pub advancing: bool,
+    pub capture_clock: Option<std::sync::Arc<libmpv2::Mpv>>,
     pub generation: u64,
     // Inverting a rounded frame interval can make an equal NR cap appear lower.
     pub source_fps: f32,
@@ -71,6 +72,7 @@ pub(in crate::player) struct EnhancementSession {
     generation: Option<u64>,
     timeline_interrupted: bool,
     retry_frame: bool,
+    snapshot_requested: bool,
     pacing: SourcePacing,
     last_generated: Option<Instant>,
     applied: [openplayer_plugin_sdk::native::Settings; 2],
@@ -112,6 +114,7 @@ impl EnhancementInitialization {
             generation: None,
             timeline_interrupted: false,
             retry_frame: false,
+            snapshot_requested: false,
             pacing: SourcePacing::default(),
             last_generated: None,
             applied: Default::default(),
@@ -209,6 +212,22 @@ pub(super) struct Warmup {
 }
 
 impl VideoRenderer {
+    pub(in crate::player) fn capture_enhanced(
+        &mut self,
+        once: bool,
+        max_fps: Option<u32>,
+        paused: bool,
+    ) -> Result<openplayer_video_effects::OutputStream> {
+        let session = self
+            .enhancement
+            .as_mut()
+            .context("No enhanced video output")?;
+        let stream = session.surface.capture_output(once, max_fps)?;
+        // Force a redraw for a paused screenshot while retaining cached NR output.
+        session.snapshot_requested |= once && paused;
+        Ok(stream)
+    }
+
     #[cfg(test)]
     pub(in crate::player) fn subtitle_pixels(&self) -> Result<(usize, usize)> {
         let session = self
@@ -456,6 +475,7 @@ impl VideoRenderer {
         let controls_pending =
             changed || (nr_active && generation.last_rendered_controls != Some(controls));
         if !updated
+            && !generation.snapshot_requested
             && !reset
             && !generation.retry_frame
             && !generation.pacing.retrying()
@@ -549,6 +569,12 @@ impl VideoRenderer {
             self.warm_first_pair(window, frame_ms)?;
             return Ok(None);
         }
+        if let Some(mpv) = playback.capture_clock {
+            generation
+                .surface
+                .capture_position(|| mpv.get_property::<f64>("time-pos").ok());
+        }
+        generation.snapshot_requested = false;
         let start = self.metrics.as_ref().map(|_| Instant::now());
         let status = generation
             .surface

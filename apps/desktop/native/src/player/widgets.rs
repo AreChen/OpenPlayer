@@ -310,7 +310,14 @@ impl PlayerView {
             return;
         }
         drag.last = Some(value);
-        if drag.kind == "seek" {
+        if matches!(drag.kind, "live-in" | "live-out") {
+            let kind = drag.kind;
+            self.scrub_live(kind, value, cx);
+        } else if drag.kind == "export-split" {
+            self.split_export(value, cx);
+        } else if drag.kind == "export-scrub" {
+            self.scrub_export(value, cx);
+        } else if drag.kind == "seek" {
             self.seek_preview = Some(value);
             cx.notify();
         } else {

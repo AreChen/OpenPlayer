@@ -9,7 +9,7 @@ use std::{
 
 type Handle = WindowHandle<PlayerView>;
 
-async fn wait(
+pub(super) async fn wait(
     window: Handle,
     cx: &mut AsyncApp,
     stage: &str,
@@ -94,6 +94,11 @@ pub(in crate::player::player_view) async fn probe_views(
     })
     .await?;
     open(window, cx, "dev.openplayer.segment.export").await?;
+    if window.update(cx, |v, _, _| {
+        v.plugins.view.as_ref().unwrap().export_options.is_some()
+    })? {
+        return super::editor::probe_export(window, cx).await;
+    }
     click(window, cx, "mark-start").await?;
     click(window, cx, "mkv").await?;
     click(window, cx, "export").await?;

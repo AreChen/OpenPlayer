@@ -17,6 +17,7 @@ pub(super) use explorer::ExplorerPreview;
 pub(super) const ASSOCIATIONS: &str = "associations";
 
 use super::{
+    interaction::{Gesture, HIDE_DELAYS},
     player_view::{EditTarget, PlayerView},
     theme::{Palette, icon, logo, parse},
     toolbar::NativePlaybackControl,
@@ -124,6 +125,7 @@ impl PlayerView {
                     "incognito",
                     "timelinePreview",
                     "quietKeyboard",
+                    "controlsIdle",
                     "clearHistory",
                 ],
             ),
@@ -203,6 +205,12 @@ impl PlayerView {
                 control.action(),
             );
         }
+        add(
+            "shortcuts",
+            "settings.shortcuts.mouse",
+            self.ui.label("settings.shortcuts.mouse").to_string(),
+            &self.ui.label("settings.shortcuts.mouseHint"),
+        );
         for shortcut in self
             .ui
             .shortcut_rows
@@ -286,10 +294,12 @@ impl PlayerView {
                 _ => self.appearance(cx),
             }
         };
-        let content = div()
-            .id(SharedString::from(format!(
-                "settings-{section}-{searching}"
-            )))
+        let pane = div().id(SharedString::from(format!(
+            "settings-{section}-{searching}"
+        )));
+        #[cfg(all(test, windows))]
+        let pane = pane.track_scroll(&self.settings_scroll);
+        let content = pane
             .when_some(
                 self.search_jump.as_ref().filter(|_| !searching),
                 |d, jump| d.track_scroll(&jump.handle),
@@ -298,6 +308,9 @@ impl PlayerView {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
+            // Precision touchpads can send separate horizontal and vertical messages.
+            // Do not redirect horizontal drift into the only scrollable axis.
+            .restrict_scroll_to_axis()
             .p(content_padding)
             .child(
                 content
@@ -453,6 +466,7 @@ impl PlayerView {
                                     .w(nav_width)
                                     .flex_none()
                                     .overflow_y_scroll()
+                                    .restrict_scroll_to_axis()
                                     .p(px(if compact { 8. } else { 12. }))
                                     .flex()
                                     .flex_col()
@@ -802,6 +816,38 @@ impl PlayerView {
             .flex_col()
             .gap_3()
             .child(heading(ui.label("settings.playback.title"), palette))
+            .child(
+                card(palette)
+                    .id("find-controls-idle")
+                    .anchor_scroll(self.search_anchor("settings.playback.controlsIdle"))
+                    .child(ui.label("settings.playback.controlsIdle"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(HIDE_DELAYS.map(|seconds| {
+                                let label = if seconds == 0 {
+                                    ui.label("settings.playback.alwaysShow")
+                                } else {
+                                    format!("{seconds} {}", ui.label("settings.playback.seconds"))
+                                        .into()
+                                };
+                                command(
+                                    text_button(
+                                        item_id("hide", &seconds.to_string()),
+                                        label,
+                                        palette,
+                                        ui.hide_delay == seconds,
+                                    ),
+                                    "controlsIdle",
+                                    json!(seconds),
+                                    true,
+                                    cx,
+                                )
+                            })),
+                    ),
+            )
             .children(
                 options
                     .into_iter()
@@ -850,6 +896,77 @@ impl PlayerView {
             )
     }
 
+    fn mouse_settings(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = &self.ui;
+        let palette = self.palette;
+        let selected = self.mouse_gesture;
+        let gesture_name = |g: Gesture| ui.label(&format!("settings.shortcuts.mouse{g:?}"));
+        let gestures = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(Gesture::ALL.map(|g| {
+                text_button(
+                    item_id("gesture", &format!("{g:?}")),
+                    gesture_name(g),
+                    palette,
+                    g == selected,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.mouse_gesture = g;
+                    cx.notify();
+                }))
+            }));
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(selected.actions().iter().map(|action| {
+                let label = ui.label(&format!("settings.shortcuts.mouse{action:?}"));
+                command(
+                    text_button(
+                        item_id("mouse-action", &format!("{action:?}")),
+                        label,
+                        palette,
+                        ui.mouse.get(selected) == *action,
+                    ),
+                    "assignMouse",
+                    json!([selected, action]),
+                    true,
+                    cx,
+                )
+            }));
+        let mut listener = div()
+            .id("mouse-input")
+            .rounded_md()
+            .p_2()
+            .bg(palette.strong)
+            .text_color(palette.muted)
+            .child(ui.label("settings.shortcuts.mouseHint"));
+        for button in MouseButton::all() {
+            listener = listener.on_mouse_down(
+                button,
+                cx.listener(|v, ev: &gpui::MouseDownEvent, _, cx| {
+                    v.mouse_gesture = Gesture::button(ev.button, ev.click_count);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        }
+        card(palette)
+            .id("find-mouse")
+            .anchor_scroll(self.search_anchor("settings.shortcuts.mouse"))
+            .child(heading(ui.label("settings.shortcuts.mouse"), palette))
+            .child(gestures)
+            .child(listener)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(gesture_name(selected)),
+            )
+            .child(actions)
+    }
+
     fn shortcut_settings(&self, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
         let palette = self.palette;
@@ -872,6 +989,7 @@ impl PlayerView {
                         cx,
                     )),
             )
+            .child(self.mouse_settings(cx))
             .children(
                 ui.shortcut_rows
                     .iter()

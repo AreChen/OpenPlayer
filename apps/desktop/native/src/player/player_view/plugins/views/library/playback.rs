@@ -14,7 +14,7 @@ pub(in crate::player::player_view) struct PreparedMedia {
     record: Record,
     source: Source,
     address: String,
-    relay: Option<stream::Relay>,
+    relay: Option<Arc<stream::Relay>>,
     provider: Option<Arc<dyn Provider>>,
     resume: u64,
     next: Option<(String, String)>,
@@ -221,7 +221,7 @@ fn prepare_record(
             }
         })?;
         let relay = stream::Relay::start(stream)?;
-        (relay.url().into(), Some(relay), Some(provider))
+        (relay.url().into(), Some(Arc::new(relay)), Some(provider))
     };
     Ok(PreparedMedia {
         store: store.clone(),
@@ -427,6 +427,18 @@ impl Playing {
                 .is_some_and(|relay| relay.url() == source)
     }
 
+    pub(in crate::player::player_view::plugins) fn export_relay(
+        &self,
+        generation: u64,
+        source: &str,
+    ) -> Option<Arc<stream::Relay>> {
+        self.media
+            .relay
+            .as_ref()
+            .filter(|_| self.owns_stream(generation, source))
+            .cloned()
+    }
+
     pub(in crate::player::player_view::plugins) fn audio_relay(
         &self,
         generation: u64,
@@ -436,7 +448,7 @@ impl Playing {
             .relay
             .as_ref()
             .filter(|_| self.owns_stream(generation, source))
-            .map(stream::Relay::audio)
+            .map(|relay| relay.audio())
     }
 }
 

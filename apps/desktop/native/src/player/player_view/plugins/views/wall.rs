@@ -318,6 +318,13 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(in crate::player::player_view) fn wall_playing(&self) -> bool {
+        self.plugins
+            .view
+            .as_ref()
+            .is_some_and(|session| session.wall.feeds.iter().any(Feed::playing))
+    }
+
     pub(in crate::player::player_view) fn empty_wall(&self) -> bool {
         self.plugins
             .view
@@ -620,6 +627,7 @@ impl PlayerView {
                 surface.remove(window);
             }
         }
+        let idle = self.controls_idle();
         let background = self.plugin_panel_background(&self.plugins.view.as_ref()?.plugin);
         let session = self.plugins.view.as_mut()?;
         let fullscreen = window.is_fullscreen();
@@ -646,7 +654,6 @@ impl PlayerView {
             wall.stride = cols;
         }
         let pad = if wall.gapless { 0. } else { 2. };
-        let idle = self.last_activity.elapsed() >= crate::player::player_view::CHROME_IDLE;
         wall.tiles.clear();
         let palette = self.palette;
         let mut grid = div()

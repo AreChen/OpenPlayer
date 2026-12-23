@@ -1,4 +1,3 @@
-use super::tools::tool;
 use super::*;
 use crate::plugins::PluginRegistry;
 use gpui::Task;
@@ -33,23 +32,6 @@ impl PlayerView {
         let Some(registry) = self.plugins.registry.as_ref() else {
             return;
         };
-        list.push(tool(
-            "plugin_list",
-            "List installed plugins plus tools and capabilities for enabled API 3 plugins.",
-            json!({}),
-            &[],
-        ));
-        list.push(tool(
-            "plugin_call",
-            "Invoke an authorized plugin. See plugin_list for identifiers and schema.",
-            json!({"plugin":{"type":"string"},"tool":{"type":"string"},"input":{"type":"object"}}),
-            &["plugin", "tool", "input"],
-        ));
-        list.push(tool("capability_call","Invoke a provider by capability. Optional caller must declare a compatible requirement.",json!({"capability":{"type":"string"},"caller":{"type":"string"},"provider":{"type":"string"},"input":{"type":"object"}}),&["capability","input"]));
-        list.push(tool("plugin_catalog", "Browse the official catalog or a configured source (owner/repository). Use path instead to inspect a local .opplugin. Returns IDs, versions, permissions and installed state.",
-            json!({"source":{"type":"string"},"path":{"type":"string"}}), &[]));
-        list.push(tool("plugin_install","Install a new plugin by id from the default or configured catalog, or with path to a local .opplugin. Pin version after inspection. New installs are enabled by default. Pass enable=false to install disabled. Never replaces an installed plugin.",
-            json!({"id":{"type":"string"},"version":{"type":"string"},"source":{"type":"string"},"path":{"type":"string"},"enable":{"type":"boolean","default":true}}), &["id"]));
         for m in registry
             .plugins()
             .filter(|m| self.tool_access(registry, &m.id, true).is_ok())

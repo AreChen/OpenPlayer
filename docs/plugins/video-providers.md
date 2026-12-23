@@ -52,6 +52,61 @@ For optional AI control, declare tools named `status` and `set` on the same acti
 
 See [LSFG4](https://github.com/AreChen/openplayer-plugins/tree/main/native/gpu/lsfg4) for the texture contract and [XeMFG](https://github.com/AreChen/openplayer-plugins/tree/main/native/gpu/xefg) for swap-chain delivery.
 
+## Coexisting providers since 3.3.1
+
+Expose a single playback control action opening the corresponding native panel
+(`frameGeneration` or `neuralRendering`) to participate in the shared toolbar
+entry. Controls with other actions keep their own menu. Grouping uses the panel
+kind, never a provider ID or icon. Only enabled plugins appear in the selector.
+
+Opening a provider loads its form without loading a new GPU runtime. Settings
+belong to the provider. GPU selection is shared within a group, as is the
+interpolation output resolution. Selecting a multiplier or enabling a filter
+requests a switch. Interpolation and filtering may run together, with one
+provider per group. The host validates the replacement before changing the
+render request and retains the previous verified request until first output.
+If startup fails, the host attempts to restore it without keeping two GPU
+sessions alive. Closing the panel has no effect on processing.
+
+The plugin tools `status` and `set` address their own provider. Disabling an
+inactive provider has no effect on another plugin. `player_diagnostics` reports
+the current provider, state and interpolation factor. A request accepted for
+initialization does not mean frames are already being generated.
+
+## Enhanced capture on Windows
+
+The SDK 3.4 native trait exposes `Provider::OUTPUTS`. Combine
+`native::output::{SCREENSHOT, RECORDING, OFFLINE}` or set the mask to zero
+for playback only. The dispatcher writes the mask and `output::DECLARED`
+into `DESCRIBE.enabled` without changing the call layout. Other operations
+keep their existing semantics. Older providers without this marker follow
+the delivery mode. Filters and texture sequences default to all three uses.
+A swap chain cannot grant access to generated textures through a flag.
+The host checks every active stage before starting capture and rechecks
+offline support in the worker.
+
+For offline export, the host creates fresh sessions on a worker device.
+It sends SDR frames with their presentation timestamps through the filter
+and then the interpolator. Each batch is read completely before the next
+input. There is no playback deadline or playback frame rate cap. The
+first source frame seeds interpolation and a discontinuity resets it.
+See [video export](native-sdk.md) for source and encoder options.
+
+The host reads an SDR RGBA8 texture just before presentation. NR uses the
+filtered back buffer. A texture sequence provider must submit each
+`COPY_FRAME` to the supplied direct queue, with the last index containing
+the new source frame and preceding indices containing generated frames.
+Indices that missed their presentation deadlines are skipped. The provider
+returns its destination in the common/present state. A proxy swap chain
+exposing only statistics has no enhanced capture capability.
+
+When active, each recording consumer has three reusable readback slots.
+The host submits copies without waiting for the encoder. A worker waits on
+the copy fence before reading the row-aligned buffer. With no consumer, the
+host allocates no readback slots and submits no video copies for capture.
+The player composites the separate caption layer on request. Window controls
+are outside the capture path. See [capture commands](native-sdk.md#capture-commands).
+
 ## API 2 view controls
 
 For a compact panel or a floating overlay, set the view's `placement` to `quickPanel` or `overlay` and `minimumHostVersion` to `2.2.0`. Existing `panel` and `sidebar` placements still work.

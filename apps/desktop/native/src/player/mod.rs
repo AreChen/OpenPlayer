@@ -11,6 +11,7 @@ mod browser_options;
 mod capture;
 mod controller;
 mod frame_read;
+mod interaction;
 mod locale;
 mod media_info;
 mod motion;
@@ -46,6 +47,7 @@ const WINDOW_TITLE: &str = "OpenPlayer";
 struct Options {
     media: Vec<PathBuf>,
     adapter: Option<u32>,
+    mcp_profile: Option<PathBuf>,
     update_smoke: Option<updates::UpdateSmoke>,
 }
 
@@ -57,9 +59,9 @@ impl Options {
             match arg.to_str() {
                 Some("--help" | "-h") => {
                     #[cfg(windows)]
-                    println!("openplayer-desktop [--adapter DXGI_INDEX] [MEDIA ...]");
+                    println!("openplayer-desktop [--adapter DXGI_INDEX] [MEDIA ... | URL]");
                     #[cfg(unix)]
-                    println!("openplayer-desktop [MEDIA ...]");
+                    println!("openplayer-desktop [MEDIA ... | URL]");
                     return Ok(None);
                 }
                 Some("--version" | "-V") => {
@@ -75,6 +77,9 @@ impl Options {
                             .parse()
                             .context("invalid DXGI index")?,
                     );
+                }
+                Some("--mcp-launch") => {
+                    options.mcp_profile = Some(args.next().context("missing MCP profile")?.into());
                 }
                 Some("--smoke-update") => {
                     let action = args.next().context("missing smoke update action")?;
@@ -96,6 +101,16 @@ impl Options {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--openplayer-offline-video"))
+    {
+        if let Err(error) = capture::export::offline::process() {
+            eprintln!("Offline processing failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(error) = run_player() {
         eprintln!("OpenPlayer startup failed: {error:#}");
         #[cfg(windows)]
@@ -119,10 +134,22 @@ pub fn run() {
     }
 }
 
+// A single stream uses the same validation and private-history rules as
+// the Open URL dialog. Never treat it as a filesystem path or local media.
+fn startup_stream(media: &[PathBuf]) -> Option<String> {
+    let [only] = media else { return None };
+    let (address, _) = crate::playback_store::network_stream(only.to_str()?).ok()?;
+    Some(address)
+}
+
 fn run_player() -> Result<()> {
     let Some(options) = Options::parse()? else {
         return Ok(());
     };
+    let _presence = controller::desktop_presence(options.mcp_profile.as_deref());
+    if options.mcp_profile.is_some() && _presence.is_none() {
+        return Ok(());
+    }
     let launch_error = Rc::new(RefCell::new(None));
     let result = launch_error.clone();
 
@@ -131,7 +158,8 @@ fn run_player() -> Result<()> {
     #[cfg(windows)]
     let preparation =
         (!options.media.is_empty()).then(|| video::PreparedVideo::start(options.adapter));
-    let startup_files = (!options.media.is_empty()).then(|| {
+    let stream = startup_stream(&options.media);
+    let startup_files = (stream.is_none() && !options.media.is_empty()).then(|| {
         player_view::FileRequest::start(
             options
                 .media
@@ -200,7 +228,9 @@ fn run_player() -> Result<()> {
                     {
                         player.video_preparation = preparation;
                     }
-                    if let Some(files) = startup_files {
+                    if let Some(address) = stream {
+                        player.send("submitStream", serde_json::Value::String(address), cx);
+                    } else if let Some(files) = startup_files {
                         player.open_files(files, false, cx);
                     }
                     player
@@ -248,5 +278,25 @@ fn hwnd(window: &Window) -> Result<isize> {
     match handle.as_raw() {
         RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get()),
         _ => bail!("OpenPlayer requires a Win32 window handle"),
+    }
+}
+
+#[test]
+fn startup_routes_only_a_single_supported_stream() {
+    let url = "https://example.org/media.mp4?part=1&lang=zh";
+    assert_eq!(startup_stream(&[url.into()]).as_deref(), Some(url));
+    assert_eq!(
+        startup_stream(&["HTTP://127.0.0.1/live".into()]).as_deref(),
+        Some("http://127.0.0.1/live")
+    );
+    assert!(startup_stream(&[]).is_none());
+    assert!(startup_stream(&[url.into(), "clip.mp4".into()]).is_none());
+    for local in [
+        r"C:\media\clip.mp4",
+        "movie.mkv",
+        "file:///media.mp4",
+        "https://",
+    ] {
+        assert!(startup_stream(&[local.into()]).is_none());
     }
 }

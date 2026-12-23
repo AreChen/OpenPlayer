@@ -59,6 +59,7 @@ jiff = "1"
 gpui-platform = { package = "gpui-fast-platform", version = "=0.1.23", default-features = false, features = ["x11", "wayland"] }
 libc = "0.2"
 x11rb = "0.13"
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "inhibit"] }
 url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -66,6 +67,8 @@ gpui-platform = { package = "gpui-fast-platform", version = "=0.1.23", default-f
 libc = "0.2"
 security-framework = "3"
 objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSProcessInfo"] }
+gpui-apple = { package = "gpui-fast-apple", version = "=0.1.23", default-features = false }
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
@@ -88,6 +91,8 @@ windows = { version = "0.62", features = [
   "Win32_Security",
   "Win32_System_Com",
   "Win32_System_Ole",
+  "Win32_System_Power",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_Accessibility",
@@ -104,6 +109,8 @@ features = [
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
   "Win32_System_Pipes",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_JobObjects",

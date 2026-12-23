@@ -14,6 +14,39 @@ fn test_controller(directory: &Path) -> Result<Controller> {
     Ok(Controller::with_storage(directory.to_owned(), Vec::new()))
 }
 
+#[test]
+fn mouse_and_idle_preferences_are_independent_of_keyboard_shortcuts() -> Result<()> {
+    use crate::player::interaction::{Gesture, MouseAction, MouseBindings};
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let keyboard = c.ui.shortcut_bindings.clone();
+    assert_eq!(c.ui.hide_delay, 3);
+    assert_eq!(c.ui.mouse.get(Gesture::Single), MouseAction::Off);
+    assert_eq!(c.ui.mouse.get(Gesture::Double), MouseAction::PlayPause);
+    assert_eq!(c.ui.mouse.get(Gesture::Right), MouseAction::Menu);
+    assert_eq!(c.ui.mouse.get(Gesture::Middle), MouseAction::Fullscreen);
+    c.action("assignMouse", json!(["single", "playPause"]))?;
+    c.action("assignMouse", json!(["double", "fullscreen"]))?;
+    c.action("assignMouse", json!(["wheel", "seek"]))?;
+    c.action("assignMouse", json!(["single", "volume"]))?;
+    c.action("assignMouse", json!(["wheel", "playPause"]))?;
+    c.action("controlsIdle", json!(0))?;
+    c.action("controlsIdle", json!(999))?;
+    assert_eq!(c.ui.shortcut_bindings, keyboard);
+    drop(c);
+    let mut c = test_controller(profile.path())?;
+    assert_eq!(c.ui.mouse.get(Gesture::Single), MouseAction::PlayPause);
+    assert_eq!(c.ui.mouse.get(Gesture::Double), MouseAction::Fullscreen);
+    assert_eq!(c.ui.mouse.get(Gesture::Wheel), MouseAction::Seek);
+    assert_eq!(c.ui.hide_delay, 0);
+    c.action("resetShortcuts", Value::Null)?;
+    drop(c);
+    let c = test_controller(profile.path())?;
+    assert_eq!(c.ui.mouse, MouseBindings::default());
+    assert_eq!(c.ui.hide_delay, 0);
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn initial_video_clock_releases_on_present_timeout_or_audio_and_respects_pause() -> Result<()> {

@@ -12,6 +12,10 @@ use libmpv2::Mpv;
 use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
 
+mod providers;
+pub(super) use providers::Providers;
+use providers::preference_key;
+
 use super::{
     PlayerView, PluginPanel,
     views::controls::{Controls, Form, Target},
@@ -121,6 +125,14 @@ impl Panel {
         true
     }
 
+    pub(super) fn running(&self) -> bool {
+        self.requested.is_some() && self.frame.is_some() && self.error.is_none()
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.error.is_some()
+    }
+
     pub(super) fn selected(&self) -> Option<EffectChoice> {
         self.requested.as_ref().map(EffectRequest::choice)
     }
@@ -130,9 +142,10 @@ impl PluginPanel {
     pub(in crate::player::player_view) fn reset_enhancement_support(&mut self) {
         self.enhancement_support = None;
         self.release_ready_session();
-        for panel in [&mut self.frame_generation, &mut self.neural_rendering]
-            .into_iter()
-            .flatten()
+        for panel in self
+            .frame_generation
+            .all_mut()
+            .chain(self.neural_rendering.all_mut())
         {
             panel.frame = None;
             if panel
@@ -145,18 +158,22 @@ impl PluginPanel {
         }
     }
 
-    pub(super) fn video_effect_panel(&self, effect: VideoEffect) -> Option<&Panel> {
+    pub(super) fn providers(&self, effect: VideoEffect) -> &Providers {
         match effect {
-            VideoEffect::FrameGeneration => self.frame_generation.as_ref(),
-            VideoEffect::NeuralRendering => self.neural_rendering.as_ref(),
+            VideoEffect::FrameGeneration => &self.frame_generation,
+            VideoEffect::NeuralRendering => &self.neural_rendering,
         }
     }
 
-    pub(super) fn effect_mut(&mut self, effect: VideoEffect) -> &mut Option<Panel> {
+    pub(super) fn providers_mut(&mut self, effect: VideoEffect) -> &mut Providers {
         match effect {
             VideoEffect::FrameGeneration => &mut self.frame_generation,
             VideoEffect::NeuralRendering => &mut self.neural_rendering,
         }
+    }
+
+    pub(super) fn video_effect_panel(&self, effect: VideoEffect) -> Option<&Panel> {
+        self.providers(effect).active.as_ref()
     }
 
     // A finished session can still be waiting for its first draw. Never
@@ -168,9 +185,12 @@ impl PluginPanel {
 
     pub(in crate::player::player_view) fn stop_video_effects(&mut self) {
         self.release_ready_session();
-        for panel in [&mut self.frame_generation, &mut self.neural_rendering]
-            .into_iter()
-            .flatten()
+        self.frame_generation.rollback = None;
+        self.neural_rendering.rollback = None;
+        for panel in self
+            .frame_generation
+            .all_mut()
+            .chain(self.neural_rendering.all_mut())
         {
             panel.stop();
             panel.error = None;
@@ -184,6 +204,7 @@ impl PluginPanel {
     ) -> Option<EnhancementConfig> {
         let frame_generation = match self
             .frame_generation
+            .active
             .as_ref()
             .and_then(|panel| panel.requested.as_ref())
         {
@@ -194,6 +215,7 @@ impl PluginPanel {
         };
         let neural_rendering = match self
             .neural_rendering
+            .active
             .as_ref()
             .and_then(|panel| panel.requested.as_ref())
         {
@@ -209,7 +231,11 @@ impl PluginPanel {
         }
         (frame_generation.is_some() || neural_rendering.is_some()).then_some(EnhancementConfig {
             frame_generation,
-            interpolation_settings: self.frame_generation.as_ref().map_or_default(|p| p.options),
+            interpolation_settings: self
+                .frame_generation
+                .active
+                .as_ref()
+                .map_or_default(|p| p.options),
             frame_generation_resolution: resolution,
             neural_rendering,
             gpus,
@@ -225,10 +251,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.prepare_video_effect(effect, plugin, cx)?;
-        self.plugins.expanded_plugin = self
-            .plugins
-            .video_effect_panel(effect)
-            .map(|panel| panel.plugin.clone());
+        self.plugins.expanded_plugin = Some(plugin.to_owned());
         self.send("openPlugins", Value::Null, cx);
         Ok(())
     }
@@ -252,9 +275,10 @@ impl PlayerView {
             .and_then(|registry| registry.approval_key(plugin))
             .context("The video enhancement plugin is disabled")?
             .to_owned();
-        let panel = self.plugins.effect_mut(effect);
-        if panel
-            .as_ref()
+        if self
+            .plugins
+            .providers(effect)
+            .get(plugin)
             .is_none_or(|panel| panel.plugin != plugin || panel.approval != approval)
         {
             let manifest = self
@@ -304,7 +328,7 @@ impl PlayerView {
                 .collect();
             let mut form = Form::default();
             form.refresh(&components);
-            *self.plugins.effect_mut(effect) = Some(Panel {
+            self.plugins.providers_mut(effect).insert(Panel {
                 options,
                 form,
                 plugin: plugin.to_owned(),
@@ -317,6 +341,7 @@ impl PlayerView {
                 last_queue_recovery: None,
             });
         }
+        self.plugins.providers_mut(effect).viewed = plugin.to_owned();
         if self.plugins.compute_adapters.is_none() {
             self.refresh_compute_adapters(cx);
         }
@@ -333,7 +358,7 @@ impl PlayerView {
         let Some(registry) = self.plugins.registry.clone() else {
             return;
         };
-        let Some(panel) = self.plugins.effect_mut(effect) else {
+        let Some(panel) = self.plugins.providers_mut(effect).viewed_mut() else {
             return;
         };
         let Some(manifest) = registry.plugin(&panel.plugin) else {
@@ -455,7 +480,9 @@ impl PlayerView {
         if self.controller.compute_gpus().selected(effect) == gpu {
             return;
         }
-        let Some(panel) = self.plugins.effect_mut(effect) else {
+        let Some(panel) = self.plugins.providers_mut(effect).active.as_mut() else {
+            self.controller.set_compute_gpu(effect, gpu);
+            cx.notify();
             return;
         };
         panel.error = None;
@@ -573,11 +600,11 @@ impl PlayerView {
         }
     }
 
-    pub(super) fn video_effect_title(effect: VideoEffect) -> &'static str {
-        match effect {
-            VideoEffect::FrameGeneration => "plugins.xefgTitle",
-            VideoEffect::NeuralRendering => "plugins.nrTitle",
-        }
+    pub(super) fn last_provider(
+        &self,
+        effect: VideoEffect,
+    ) -> Option<(String, Option<FrameGenerationFactor>)> {
+        serde_json::from_str(&self.controller.plugin_preference(preference_key(effect))?).ok()
     }
 
     pub(super) fn video_effect_fields(
@@ -604,22 +631,32 @@ impl PlayerView {
                     && start.started.elapsed() >= SLOW_ACTIVATION_NOTICE
             });
         let runtime_folder = effect.runtime_folder();
-        let toggles = div().flex().flex_wrap().gap_2().child(command(
-            text_button(
-                format!("{runtime_folder}-off"),
-                ui.label(if waiting {
-                    "plugins.enhancementCancel"
-                } else {
-                    "plugins.enhancementOff"
-                }),
-                palette,
-                selection.is_none() && !waiting,
-            ),
-            command_name,
-            off,
-            true,
-            cx,
-        ));
+        let other_active = self
+            .plugins
+            .video_effect_panel(effect)
+            .is_some_and(|other| other.plugin != panel.plugin && other.selected().is_some());
+        let toggles = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .when(!other_active || waiting, |row| {
+                row.child(command(
+                    text_button(
+                        format!("{runtime_folder}-off"),
+                        ui.label(if waiting {
+                            "plugins.enhancementCancel"
+                        } else {
+                            "plugins.enhancementOff"
+                        }),
+                        palette,
+                        selection.is_none() && !waiting,
+                    ),
+                    command_name,
+                    off,
+                    true,
+                    cx,
+                ))
+            });
         let toggles = match effect {
             VideoEffect::FrameGeneration => toggles.children(
                 self.plugins
@@ -703,6 +740,7 @@ impl PlayerView {
                     let input = if self
                         .plugins
                         .neural_rendering
+                        .active
                         .as_ref()
                         .is_some_and(|nr| nr.selected().is_some())
                     {
@@ -986,7 +1024,7 @@ impl PlayerView {
     }
 
     pub(in crate::player::player_view) fn compare_neural_rendering(&mut self, original: bool) {
-        if let Some(panel) = &mut self.plugins.neural_rendering
+        if let Some(panel) = &mut self.plugins.neural_rendering.active
             && panel.requested.is_some()
         {
             panel.compare_original = original;
@@ -1059,6 +1097,12 @@ impl PlayerView {
             let factor = requested
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()?
+                .or_else(|| {
+                    self.controller
+                        .plugin_preference(&format!("host:factor:{id}"))
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .filter(|factor| factors.contains(factor))
+                })
                 .unwrap_or(factors[0]);
             ensure!(
                 factors.contains(&factor),
@@ -1069,22 +1113,13 @@ impl PlayerView {
                 EffectChoice::FrameGeneration(factor),
             )
         };
-        let current = self
-            .plugins
-            .video_effect_panel(effect)
-            .filter(|p| p.plugin == id);
+        let current = self.plugins.providers(effect).get(id);
         let runtime = self
             .controller
             .plugin_directory()
             .with_file_name("video-runtimes")
             .join(effect.runtime_folder());
-        let installed = match id {
-            "dev.openplayer.xefg" => {
-                runtime.join("libxess_fg.dll").is_file() && runtime.join("libxell.dll").is_file()
-            }
-            "dev.openplayer.dlssnr" => runtime.join("nvngx_dlssnr.dll").is_file(),
-            _ => true,
-        };
+        let installed = runtime_present(id, &runtime);
         let candidate = installed
             && self
                 .controller
@@ -1092,29 +1127,31 @@ impl PlayerView {
                 .is_some_and(|(mpv, _)| supports_enhancement(&mpv, self.ui.fps));
         // A read-only status request must never replace another active provider.
         let Some(enabled) = change else {
-            let active = current
-                .is_some_and(|p| p.selected().is_some() && p.frame.is_some() && p.error.is_none());
+            let active = current.is_some_and(Panel::running);
             return Ok(
                 json!({"available":candidate && current.is_none_or(|p|p.error.is_none()),"enabled":active}),
             );
         };
-        if !enabled && current.is_none() {
+        if !enabled && current.is_none_or(|p| p.selected().is_none() && p.checking.is_none()) {
             return Ok(json!({"ok":true}));
         }
         ensure!(
             !enabled || candidate,
             "Requires supported local SDR video, GPU and installed runtime"
         );
+        let viewed = self.plugins.providers(effect).viewed.clone();
         self.prepare_video_effect(effect, id, cx)?;
         self.select_video_effect(effect, enabled.then_some(choice), cx);
+        self.plugins.providers_mut(effect).viewed = viewed;
         let panel = self
             .plugins
-            .video_effect_panel(effect)
+            .providers(effect)
+            .get(id)
             .context("Effect not installed")?;
         if enabled && panel.error.is_some() {
             anyhow::bail!("GPU runtime unavailable")
         }
-        let active = panel.selected().is_some() && panel.frame.is_some() && panel.error.is_none();
+        let active = panel.running();
         if enabled && !active {
             return Ok(json!({"status":"accepted"}));
         }
@@ -1137,7 +1174,7 @@ impl PlayerView {
                     Some(EnhancementFrame::FrameGeneration { .. }) => "sourceOnly",
                     _ => "starting",
                 };
-                json!({"provider":p.plugin,"state":state,"reason":p.error.as_ref().map(|error|error.label)})
+                json!({"provider":p.plugin,"factor":p.selected().and_then(EffectChoice::factor),"state":state,"reason":p.error.as_ref().map(|error|error.label)})
             })
         };
         let fg = status(VideoEffect::FrameGeneration);
@@ -1148,7 +1185,7 @@ impl PlayerView {
     }
 
     fn enhancement_runtime(&self, effect: VideoEffect) -> PathBuf {
-        let custom = self.plugins.video_effect_panel(effect).and_then(|panel| {
+        let custom = self.plugins.providers(effect).viewed().and_then(|panel| {
             let plugin = self.plugins.registry.as_ref()?.plugin(&panel.plugin)?;
             (plugin.runtime == Some(openplayer_plugin_sdk::Runtime::Native)
                 && !matches!(
@@ -1172,7 +1209,7 @@ impl PlayerView {
         match fs::create_dir_all(&path) {
             Ok(()) => cx.reveal_path(&path),
             Err(error) => {
-                if let Some(panel) = self.plugins.effect_mut(effect) {
+                if let Some(panel) = self.plugins.providers_mut(effect).viewed_mut() {
                     panel.error = Some(EffectError {
                         label: "plugins.enhancementFolderError",
                         detail: Some(error.to_string()),
@@ -1193,7 +1230,7 @@ impl PlayerView {
         let Some(registry) = self.plugins.registry.clone() else {
             return;
         };
-        let Some(current) = self.plugins.video_effect_panel(effect) else {
+        let Some(current) = self.plugins.providers(effect).viewed() else {
             return;
         };
         if !self.is_plugin_enabled(&registry, &current.plugin)
@@ -1208,15 +1245,17 @@ impl PlayerView {
         {
             return;
         }
-        let Some(panel) = self.plugins.effect_mut(effect) else {
-            return;
-        };
-        panel.error = None;
+        let providers = self.plugins.providers_mut(effect);
         let Some(choice) = choice else {
-            panel.stop();
+            providers.stop_viewed();
             cx.notify();
             return;
         };
+        providers.cancel_other_checks();
+        let Some(panel) = providers.viewed_mut() else {
+            return;
+        };
+        panel.error = None;
         if panel.checking.is_some() || panel.selected() == Some(choice) {
             return;
         }
@@ -1247,6 +1286,7 @@ impl PlayerView {
         }
         let source = source.to_owned();
         let approval = panel.approval.clone();
+        let id = panel.plugin.clone();
         let Some(module) = registry.native_module(&panel.plugin, &approval) else {
             panel.error = Some(EffectError {
                 label: "plugins.enhancementProvider",
@@ -1255,9 +1295,16 @@ impl PlayerView {
             cx.notify();
             return;
         };
-        let verify = cx
-            .background_executor()
-            .spawn(async move { choice.verify(&directory, &module) });
+        let verify = cx.background_executor().spawn({
+            let plugin = id.clone();
+            async move {
+                ensure!(
+                    runtime_present(&plugin, &directory),
+                    "Missing runtime for {plugin}"
+                );
+                choice.verify(&directory, &module)
+            }
+        });
         panel.checking = Some(cx.spawn(async move |view, cx| {
             let result = verify.await;
             let _ = view.update(cx, |view, cx| {
@@ -1265,7 +1312,8 @@ impl PlayerView {
                     .controller
                     .plugin_local_video()
                     .is_some_and(|(current, path)| Arc::ptr_eq(&mpv, &current) && source == path);
-                let Some(panel) = view.plugins.effect_mut(effect) else {
+                let providers = view.plugins.providers_mut(effect);
+                let Some(panel) = providers.get_mut(&id) else {
                     return;
                 };
                 if panel.approval != approval {
@@ -1278,7 +1326,7 @@ impl PlayerView {
                 if same_media && supported {
                     match result {
                         Ok(config) => {
-                            panel.requested = Some(config);
+                            providers.activate(&id, config);
                             view.plugins.last_enhancement_selection = Some(effect);
                         }
                         Err(error) => {
@@ -1298,6 +1346,30 @@ impl PlayerView {
             });
         }));
         cx.notify();
+    }
+
+    fn confirm_frame(&mut self, effect: VideoEffect, frame: Option<EnhancementFrame>) {
+        let providers = self.plugins.providers_mut(effect);
+        let Some(panel) = providers.active.as_mut() else {
+            return;
+        };
+        let first = panel.frame.is_none() && frame.is_some();
+        panel.frame = frame;
+        if first && let Some(choice) = panel.selected() {
+            let saved = json!([panel.plugin, choice.factor()]).to_string();
+            let key = preference_key(effect);
+            if self.controller.plugin_preference(key).as_ref() != Some(&saved) {
+                self.controller.save_plugin_preference(key, saved);
+            }
+            if let Some(factor) = choice.factor() {
+                let key = format!("host:factor:{}", panel.plugin);
+                let value = json!(factor).to_string();
+                if self.controller.plugin_preference(&key).as_ref() != Some(&value) {
+                    self.controller.save_plugin_preference(&key, value);
+                }
+            }
+            providers.rollback = None;
+        }
     }
 
     pub(in crate::player::player_view) fn draw_video_enhancements(
@@ -1335,8 +1407,8 @@ impl PlayerView {
                 .map_or(Some(false), |(mpv, _)| enhancement_format_supported(&mpv));
             if self.plugins.enhancement_support == Some(false) {
                 for panel in [
-                    &mut self.plugins.frame_generation,
-                    &mut self.plugins.neural_rendering,
+                    &mut self.plugins.frame_generation.active,
+                    &mut self.plugins.neural_rendering.active,
                 ]
                 .into_iter()
                 .flatten()
@@ -1367,6 +1439,7 @@ impl PlayerView {
         if self
             .plugins
             .neural_rendering
+            .active
             .as_ref()
             .is_some_and(|p| p.options.count > 0)
         {
@@ -1375,6 +1448,7 @@ impl PlayerView {
         if self
             .plugins
             .neural_rendering
+            .active
             .as_ref()
             .is_some_and(|panel| panel.compare_original)
         {
@@ -1384,13 +1458,20 @@ impl PlayerView {
             options: [
                 self.plugins
                     .neural_rendering
+                    .active
                     .as_ref()
                     .map_or_default(|p| p.options),
                 self.plugins
                     .frame_generation
+                    .active
                     .as_ref()
                     .map_or_default(|p| p.options),
             ],
+            capture_clock: self
+                .controller
+                .recording()
+                .then(|| self.controller.plugin_media().map(|(mpv, _)| mpv))
+                .flatten(),
             generation: self.ui.timeline_generation,
             advancing: self.ui.advancing && window.visibility().is_visible(),
             source_fps: (fps * self.ui.speed) as f32,
@@ -1419,12 +1500,8 @@ impl PlayerView {
         };
         match result {
             Ok(Some(frames)) => {
-                if let Some(panel) = &mut self.plugins.frame_generation {
-                    panel.frame = frames.frame_generation;
-                }
-                if let Some(panel) = &mut self.plugins.neural_rendering {
-                    panel.frame = frames.neural_rendering;
-                }
+                self.confirm_frame(VideoEffect::FrameGeneration, frames.frame_generation);
+                self.confirm_frame(VideoEffect::NeuralRendering, frames.neural_rendering);
             }
             Ok(None) => {}
             Err(error) => {
@@ -1434,7 +1511,8 @@ impl PlayerView {
                     .as_mut()
                     .context("Missing video renderer")?
                     .stop_enhancement(window)?;
-                if let Some(panel) = self.plugins.effect_mut(failed_effect) {
+                let providers = self.plugins.providers_mut(failed_effect);
+                if let Some(panel) = providers.active.as_mut() {
                     if VideoEffect::queue_stalled(&error) && panel.retry_queue(Instant::now()) {
                         self.plugins.last_enhancement_selection = Some(failed_effect);
                     } else {
@@ -1443,6 +1521,7 @@ impl PlayerView {
                             label: "plugins.enhancementFailed",
                             detail: Some(format!("{error:#}")),
                         });
+                        providers.restore();
                     }
                 }
                 if self.enhancement_config().is_some() {
@@ -1454,7 +1533,7 @@ impl PlayerView {
         Ok(true)
     }
 
-    fn enhancement_config(&self) -> Option<EnhancementConfig> {
+    pub(in crate::player::player_view) fn enhancement_config(&self) -> Option<EnhancementConfig> {
         self.plugins.enhancement_config(
             self.controller.compute_gpus(),
             self.controller.frame_generation_resolution(),
@@ -1521,8 +1600,8 @@ impl PlayerView {
             result: None,
         });
         for panel in [
-            &mut self.plugins.frame_generation,
-            &mut self.plugins.neural_rendering,
+            &mut self.plugins.frame_generation.active,
+            &mut self.plugins.neural_rendering.active,
         ]
         .into_iter()
         .flatten()
@@ -1570,6 +1649,18 @@ impl PlayerView {
         })
         .detach();
         Ok(false)
+    }
+}
+
+// Check cheap prerequisites before replacing a working session. The native
+// provider still validates the actual libraries when creating its GPU context.
+fn runtime_present(id: &str, directory: &std::path::Path) -> bool {
+    match id {
+        "dev.openplayer.xefg" => {
+            directory.join("libxess_fg.dll").is_file() && directory.join("libxell.dll").is_file()
+        }
+        "dev.openplayer.dlssnr" => directory.join("nvngx_dlssnr.dll").is_file(),
+        _ => true,
     }
 }
 

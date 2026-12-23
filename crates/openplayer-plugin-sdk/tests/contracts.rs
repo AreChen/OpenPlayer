@@ -1,10 +1,10 @@
 #![cfg(feature = "manifest")]
 
 use openplayer_plugin_sdk::{
-    API_VERSION, Action, FrameGenerationFactor, HostAction, ImageFormat, LocalizedText,
-    NativePanel, PanelSlot, Permission, PlaybackControl, PlaybackControlIcon, PluginManifest,
-    PluginRepository, RecordingAcceleration, RecordingCodec, RecordingEncoding, RecordingFormat,
-    Runtime, SubtitleStyleSetting,
+    API_VERSION, Action, CaptureSettings, CaptureSource, FrameGenerationFactor, HostAction,
+    ImageFormat, LocalizedText, NativePanel, PanelSlot, Permission, PlaybackControl,
+    PlaybackControlIcon, PluginManifest, PluginRepository, RecordingAcceleration, RecordingCodec,
+    RecordingEncoding, RecordingFormat, Runtime, SubtitleStyleSetting,
 };
 use serde_json::{Value, json};
 
@@ -251,6 +251,19 @@ fn a_third_party_panel_can_place_its_approved_commands_in_tracks() {
 fn native_media_operations_only_accept_declared_formats_and_style_values() {
     let mut manifest = subtitles();
     for command in [
+        HostAction::CaptureFrame {
+            format: ImageFormat::Webp,
+            output: CaptureSettings::default(),
+        },
+        HostAction::RecordVideo {
+            format: RecordingFormat::Mkv,
+            encoding: RecordingEncoding::default(),
+            output: CaptureSettings {
+                source: CaptureSource::Enhanced,
+                subtitles: false,
+                max_fps: Some(60),
+            },
+        },
         HostAction::CaptureScreenshotAs {
             format: ImageFormat::Jpeg,
         },
@@ -280,6 +293,10 @@ fn native_media_operations_only_accept_declared_formats_and_style_values() {
         );
     }
     for command in [
+        json!({"type":"recordVideo","format":"mkv","encoding":{},"output":{"maxFps":241}}),
+        json!({"type":"recordVideo","format":"mp4","encoding":{},"output":{"maxFps":0}}),
+        json!({"type":"captureFrame","format":"png","output":{"maxFps":60}}),
+        json!({"type":"captureFrame","format":"png","output":{"source":"screen"}}),
         json!({ "type": "captureScreenshotAs", "format": "gif" }),
         json!({ "type": "startRecording", "format": "avi" }),
         json!({ "type": "stopRecording", "path": "test.mkv" }),

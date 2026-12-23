@@ -1,9 +1,17 @@
 ---
 name: openplayer
-description: Control an existing OpenPlayer desktop session, inspect playback, manage its queue, tracks, settings and tasks, diagnose problems or discover authorized plugins.
+description: Launch or control OpenPlayer on the desktop, inspect playback, manage its queue, tracks, settings and tasks, diagnose problems or discover authorized plugins.
 ---
 
-Use the OpenPlayer MCP server for requests involving the native player. Start with the client's available tools or MCP `tools/list` and read their input schemas. Use the actual names exposed by the client. If the list is empty, check that OpenPlayer is running, AI access is enabled and this client has an active registration. Ask the user to review disabled access in the player before retrying. Keep the client’s decision to disable a server intact.
+Use the OpenPlayer MCP server and the actual tool names exposed by the client. Read their input schemas. Respect disabled access and client registrations.
+
+## Opening and closing OpenPlayer
+
+- With AI access enabled, core tools are discoverable even when the player is closed. Discovery never opens a window. Call `player_instances` to see controllable windows and their playback summaries. When asked to start OpenPlayer, call `player_launch` with `{}`. It reuses a single running window. Use `{"newInstance":true}` only when another independent player was requested.
+- Wait for `ready: true` and keep the returned `instanceId`. Pass it on every call to that player, including `player_state`, `queue_open`, settings, plugins and `player_close`. If multiple windows exist, match the requested video using `player_instances` or clarify an ambiguous target. Never substitute a different window after an instance closes.
+- Read `player_state` before controlling a video. Pass its `mediaGeneration` to `playback` with `action` set to `pause`, `play` or `stop`. Stopping media leaves the window open. For an explicit request to exit, use `player_close` with the instance ID and, when targeting a particular video, its generation. Wait for `closed: true`. Respect recording and export refusals.
+- For a closed player, launch before playback or control. Refresh tool discovery after launch when possible. With a cached tool list use `plugin_list` and `plugin_call` for live plugin capabilities. Recheck state after interruptions. Never blindly replay an export, installation or queue change.
+- Respect disabled access and private sessions. Do not start processes through a shell or edit preferences. Skip launch for offline guidance.
 
 ## Working with a session
 

@@ -37,7 +37,7 @@ Build your own tools with the [Rust SDK 3](docs/plugins/native-sdk.md), [plugin 
 
 ## Use an AI assistant
 
-AI access starts off. In **Settings → AI access**, enable it and select Codex, Claude Code, OpenCode or Pi. Pi needs a compatible MCP adapter. Connected assistants can control playback, read local media and history, extract subtitles and frames, install plugins and call enabled plugins. Clients may send content to cloud models.
+AI access starts off. In **Settings → AI access**, enable it and select Codex, Claude Code, OpenCode or Pi. Pi needs a compatible MCP adapter. Starting with 3.4.0, connected assistants can launch OpenPlayer, control playback, read local media and history, extract subtitles and frames, install plugins and call enabled plugins. Clients may send content to cloud models.
 
 Ask your assistant to turn a course into a playlist or find four IPTV channels and open them in Multi-Stream Wall. With the Media Library plugin, you can also save episode summaries based on subtitles. See [setup and examples](docs/architecture/control-3.md) and the [official 3.0.0 plugins](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0).
 

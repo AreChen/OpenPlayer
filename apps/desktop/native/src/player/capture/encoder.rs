@@ -10,15 +10,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::player::capture::WorkingFile;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use libmpv2::{Mpv, events::Event};
 use libmpv2_sys as sys;
 use openplayer_plugin_sdk::{
     RecordingAcceleration, RecordingCodec, RecordingEncoding, RecordingFormat,
 };
-use tempfile::TempPath;
 
+pub(in crate::player) mod export;
+mod pause;
 use super::{MediaInfo, file_path, playable, reserve_file};
+
+#[cfg(windows)]
+pub(in crate::player) mod realtime;
+#[cfg(windows)]
+mod rgba;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 const ENCODER_STALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -214,7 +221,7 @@ pub(super) fn encode(
     format: RecordingFormat,
     encoding: RecordingEncoding,
     cancelled: &AtomicBool,
-) -> Result<(TempPath, &'static str)> {
+) -> Result<(WorkingFile, &'static str)> {
     ensure!(
         !cancelled.load(Ordering::Relaxed),
         "Recording encoding was cancelled"

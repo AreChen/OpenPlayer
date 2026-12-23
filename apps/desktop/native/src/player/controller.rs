@@ -30,6 +30,47 @@ use crate::{
 };
 
 use self::preferences::{Preferences, storage_directory};
+
+/// Keep the profile occupied from startup through shutdown. The bridge
+/// serializes default launches and may explicitly request a second player.
+pub(super) fn desktop_presence(requested: Option<&Path>) -> Option<std::fs::File> {
+    let profile = storage_directory();
+    if requested.is_some_and(|path| path != profile)
+        || !openplayer_control::launch_enabled(&profile)
+    {
+        return None;
+    }
+    let lease = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.join("ai-desktop.lock"))
+        .ok()?;
+    lease.try_lock_shared().ok()?;
+    Some(lease)
+}
+
+#[cfg(windows)]
+pub(super) fn offline_permissions() -> Result<(PathBuf, BTreeMap<String, bool>)> {
+    let root = storage_directory();
+    let key = preferences::PLUGIN_ENABLEMENT;
+    let path = root.join("openplayer-settings.redb");
+    // redb permits a single process at a time. Other writes are short lived.
+    for attempt in 0..=20 {
+        match openplayer_storage::settings(&path, [key]) {
+            Ok(values) => {
+                if let Some(value) = values.get(key) {
+                    return Ok((root, serde_json::from_str(value)?));
+                }
+            }
+            Err(e) if attempt == 20 => return Err(e),
+            Err(_) => {}
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    anyhow::bail!("No enabled video providers")
+}
 #[cfg(windows)]
 use super::video::{
     ComputeGpuId, ComputeGpuPreferences, FrameGenerationResolution, NeuralRenderingParameters,
@@ -66,6 +107,8 @@ pub(super) struct Controller {
     stream_history: Arc<Vec<NetworkStreamHistoryEntry>>,
     store_path: PathBuf,
     preferences: Preferences,
+    stream_cache: super::capture::cache::Pool,
+    pending_exports: Option<String>,
     plugin_data: BTreeMap<String, String>,
     plugin_enablement: BTreeMap<String, bool>,
     plugin_playback_controls: BTreeMap<String, bool>,
@@ -119,6 +162,8 @@ impl Controller {
             stream_history: Arc::default(),
             store_path,
             preferences,
+            stream_cache: Default::default(),
+            pending_exports: None,
             plugin_data: BTreeMap::new(),
             plugin_enablement: BTreeMap::new(),
             plugin_playback_controls: BTreeMap::new(),
@@ -332,6 +377,7 @@ impl Controller {
                 }
             }
             PlaybackCommand::Stop => {
+                self.stream_cache.reset();
                 self.stop_capture_recording();
                 self.persist_history();
                 if let Some(mpv) = &self.mpv {
@@ -462,6 +508,23 @@ impl Controller {
 
     pub(super) fn plugin_history(&self) -> Arc<Vec<PlaybackHistoryEntry>> {
         self.history.clone()
+    }
+
+    pub(super) fn acquire_stream_cache(&mut self) -> Result<super::capture::cache::Lease> {
+        let (mpv, _) = self
+            .plugin_media()
+            .ok_or_else(|| anyhow::anyhow!("No active stream"))?;
+        anyhow::ensure!(!self.recording(), "Stop recording first");
+        self.stream_cache.acquire(mpv)
+    }
+
+    pub(super) fn take_export_queue(&mut self) -> Option<String> {
+        self.pending_exports.take()
+    }
+
+    pub(super) fn save_export_queue(&mut self, value: Option<String>) {
+        self.preferences.set(preferences::EXPORT_QUEUE, value);
+        self.schedule_settings();
     }
 
     pub(super) fn plugin_directory(&self) -> PathBuf {
@@ -955,6 +1018,7 @@ impl Controller {
     }
 
     fn load_at(&mut self, media: Media, resume: f64) -> Result<()> {
+        self.stream_cache.reset();
         self.stop_capture_recording();
         if let Some(mpv) = &self.mpv {
             self.load_file(mpv, &media, resume)?;
@@ -986,6 +1050,7 @@ impl Controller {
     }
 
     fn clear_media(&mut self) {
+        self.stream_cache.reset();
         self.media_generation = self.media_generation.wrapping_add(1);
         self.stop_capture_recording();
         self.current = None;

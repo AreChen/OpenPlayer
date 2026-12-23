@@ -5,13 +5,20 @@
 ## 接入与撤回
 
 1. 首次运行时 AI 关闭。要使用外部助手，在 **设置 → AI 接入** 单独选择 Codex、Claude Code、OpenCode 或 Pi。安装操作会配置所选客户端的 MCP 和两个 Skill。Pi 需要能读取其 `mcp.json` 的兼容适配器。播放器不会安装助手或适配器。
-2. 打开总开关即可使用播放控制、设置、历史、本地媒体、字幕、抽帧、录制、导出和已启用插件，无需逐个授权或添加目录。客户端可能将内容发送到云端。无痕媒体和队列保持隐藏。保持播放器运行，首次注册后如客户端尚未发现 OpenPlayer，可重新连接 MCP。
+2. 打开总开关即可使用播放控制、设置、历史、本地媒体、字幕、抽帧、录制、导出和已启用插件，无需逐个授权或添加目录。客户端可能将内容发送到云端。无痕媒体和队列保持隐藏。从 3.4.0 起，播放器关闭时也可以让助手直接打开它。旧版桥接程序升级后，如客户端没有自动重连，请重新连接 OpenPlayer MCP。
 3. 让助手安装插件时，使用 `plugin_catalog` 查看官方目录、插件中心已添加的源或本地 `.opplugin` 包。确认来源、版本和权限后，助手可通过 `plugin_install` 安装。3.1默认启用新安装的插件。只想安装时可告诉助手“安装后保持停用”，让它传入 `"enable": false` 并核对返回的 `enabled` 值。已安装的插件不会被覆盖。启用后配套指南会同步到已接入的助手。编写插件可使用 `openplayer-plugin-dev` 的离线 SDK 资料。
 4. 关闭总开关会停止播放器的本地控制服务。客户端可保持连接，此时工具清单为空。移除客户端注册及受管 Skill 请使用相应的移除操作。已保存的本地任务独立运行，可在播放计划页取消。
 
 ## 3.2 起的连接与升级
 
-客户端通过标准输入输出连接 `openplayer-mcp`。每次发现和调用工具都由当前播放器核心鉴权和处理。播放器重启、插件启停或无痕访问状态变化时，桥接程序会发送 `notifications/tools/list_changed`。支持该通知的客户端可以重新请求 `tools/list`。若客户端缓存了旧清单，可手动刷新。中断的操作不会自动重放。
+在同一配置目录升级时，OpenPlayer 会更新已安装的 MCP 和 Skill。从 3.4.0 起，正式版开启 AI 接入后，还会检查客户端是否仍指向同一用户数据目录下的 OpenPlayer 测试版。仅当测试版安装记录、命令、配置位置和 Skill 文件校验一致时，才将注册迁移到正式版，并按当前启用的插件更新指南。客户端的停用状态和其他设置会保留。已删除的注册不会自动恢复，手动修改过的命令和 Skill 不会被覆盖。
+
+开启 AI 接入后，即使播放器已关闭，MCP 也会列出核心工具。查询工具和窗口列表不会启动播放器。客户端会收到 `notifications/tools/list_changed` 通知。若客户端缓存了工具列表，可使用 `plugin_list` 和 `plugin_call` 查询和调用当前实例的插件。
+
+1. 用 `player_instances` 查看可控制的窗口及其标题、播放状态和进度。无痕窗口不显示。
+2. 调用 `player_launch` 并传入 `{}`，启动播放器或复用唯一的实例。需要单独打开另一个播放器时传入 `{"newInstance":true}`。最多等待 20 秒。返回 `ready: true` 后保留 `instanceId`。
+3. 将 `instanceId` 放在工具参数的最外层。多个实例同时运行时必须明确指定目标。过期 ID 会返回错误。播放前用 `player_state` 读取当前实例的 `mediaGeneration`，再用 `playback` 的 `pause`、`play` 或 `stop` 暂停、恢复或停止媒体。
+4. `player_close` 关闭指定播放器，可附带 `mediaGeneration` 避免误关已切换的视频。录制、录制收尾或导出未完成时拒绝关闭。返回 `closed: true` 表示该实例的控制会话已退出。共享的设置、历史和插件安装仍属于同一个用户配置目录。
 
 Windows 常规升级保留已校验且版本兼容的桥接程序和连接。首次从旧版迁移、桥接程序本身更新或文件损坏时，安装器可能需要断开本安装目录下的连接。届时若客户端没有自动恢复，重新连接 OpenPlayer MCP 即可。
 
@@ -25,7 +32,7 @@ Windows 常规升级保留已校验且版本兼容的桥接程序和连接。首
 
 ## 开发验证
 
-在 Windows 恢复固定版本 libmpv，准备 FFmpeg、ffprobe 和独立插件仓库的十个本地包。两个脚本使用临时资料目录和测试媒体。
+在 Windows 恢复固定版本 libmpv，准备 FFmpeg、ffprobe 和独立插件仓库的十个本地包。两个脚本使用临时资料目录和测试媒体。控制测试默认从 `../openplayer-plugins/native/target/packages-v3` 读取当前插件包，可用 `--packages` 指定目录。测试会让两个 MCP 客户端同时启动播放器，核对只打开一个窗口，并在其中一个客户端退出后继续控制播放器。
 
 ~~~powershell
 cargo build --locked --release -p openplayer-desktop --bin openplayer-desktop --example prepare_plugin_fixture -p openplayer-control --bin openplayer-mcp

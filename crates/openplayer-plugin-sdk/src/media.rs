@@ -43,6 +43,44 @@ impl RecordingFormat {
     }
 }
 
+/// Automatic follows active video effects. Enhanced never falls back to source.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureSource {
+    #[default]
+    Automatic,
+    Original,
+    Enhanced,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureSettings {
+    pub source: CaptureSource,
+    pub subtitles: bool,
+    /// None follows the real output cadence. Limits only discard frames.
+    pub max_fps: Option<u32>,
+}
+
+impl CaptureSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_fps.is_some_and(|fps| !(1..=240).contains(&fps)) {
+            return Err("Expected an output frame limit between 1 and 240".into());
+        }
+        Ok(())
+    }
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            source: CaptureSource::Automatic,
+            subtitles: true,
+            max_fps: None,
+        }
+    }
+}
+
 /// Video encoding for a saved recording. Original copies the source streams.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

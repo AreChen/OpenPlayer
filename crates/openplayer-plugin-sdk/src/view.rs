@@ -26,6 +26,8 @@ pub enum Placement {
     Window,
     /// Main player content area, switchable to a playback sidebar.
     Workspace,
+    /// SDK 3.4 host-managed export profile with a guest-provided range.
+    VideoExport,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -44,6 +46,13 @@ impl View {
             semver::Version::parse(&self.minimum_host_version).map_err(|e| e.to_string())?;
         if version < semver::Version::new(2, 1, 0) || version.major > 3 {
             return Err("native views require a 2.x or 3.x host from 2.1.0".into());
+        }
+        if self.placement == Placement::VideoExport
+            && (version < semver::Version::new(3, 4, 0)
+                || !permissions.contains(&Permission::Export)
+                || !permissions.contains(&Permission::PlaybackRead))
+        {
+            return Err("videoExport requires host 3.4, playbackRead and export".into());
         }
         if self.placement == Placement::Workspace && version < semver::Version::new(3, 1, 0) {
             return Err("workspace views require host 3.1".into());
@@ -180,12 +189,38 @@ pub enum Component {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ClipboardContent {
+    Text {
+        text: String,
+    },
+    Png {
+        base64: String,
+    },
+    /// IDs of this plugin's completed exports in this session.
+    Files {
+        export_ids: Vec<u64>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(
     tag = "type",
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
 pub enum ViewCommand {
+    StreamCache {
+        request: crate::StreamCacheRequest,
+    },
+    WriteClipboard {
+        content: ClipboardContent,
+    },
     /// API 3, host 3.2+. A click can invoke a declared, local Wasm capability.
     /// Success delivers the validated JSON output in `ViewEvent::Completed.text`.
     CallCapability {
@@ -216,6 +251,9 @@ pub enum ViewCommand {
         milliseconds: u64,
     },
     Transcript,
+    ExportVideo {
+        options: crate::VideoExport,
+    },
     Export {
         start_ms: u64,
         end_ms: u64,
@@ -542,7 +580,54 @@ impl ViewResponse {
                     return Err("invalid seek position".into());
                 }
             }
+            Some(ViewCommand::StreamCache { request: operation }) => {
+                require(Permission::NativeView)?;
+                require(Permission::PlaybackRead)?;
+                require(Permission::Export)?;
+                if !matches!(request.event, ViewEvent::Click { .. })
+                    || !request.playback.is_some_and(|p| p.loaded)
+                {
+                    return Err("stream cache requires a click and active media".into());
+                }
+                if let crate::StreamCacheRequest::Save { start_ms, end_ms } = *operation
+                    && !(100..=30000).contains(&end_ms.saturating_sub(start_ms))
+                {
+                    return Err("invalid stream interval".into());
+                }
+            }
+            Some(ViewCommand::WriteClipboard { content }) => {
+                require(Permission::NativeView)?;
+                require(Permission::ClipboardWrite)?;
+                let valid = match content {
+                    ClipboardContent::Text { text } => {
+                        !text.is_empty() && text.len() <= 65536 && !text.contains('\0')
+                    }
+                    ClipboardContent::Png { base64 } => {
+                        !base64.is_empty() && base64.len() <= 262144 && base64.is_ascii()
+                    }
+                    ClipboardContent::Files { export_ids } => {
+                        require(Permission::Export)?;
+                        (1..=16).contains(&export_ids.len())
+                            && export_ids
+                                .iter()
+                                .enumerate()
+                                .all(|(i, id)| *id > 0 && !export_ids[..i].contains(id))
+                    }
+                };
+                if !matches!(request.event, ViewEvent::Click { .. }) || !valid {
+                    return Err("invalid clipboard write".into());
+                }
+            }
             Some(ViewCommand::Transcript) => require(Permission::SubtitleRead)?,
+            Some(ViewCommand::ExportVideo { options }) => {
+                require(Permission::Export)?;
+                require(Permission::PlaybackRead)?;
+                let playback = request
+                    .playback
+                    .filter(|p| p.loaded)
+                    .ok_or("missing video")?;
+                options.bounds(playback.duration_ms)?;
+            }
             Some(ViewCommand::Export {
                 start_ms, end_ms, ..
             }) => {
@@ -599,6 +684,70 @@ pub fn dispatch_view(bytes: &[u8], handle: fn(ViewRequest) -> ViewResponse) -> V
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stream_save_is_click_scoped_and_bounded_even_without_duration() {
+        let input = ViewRequest {
+            event: ViewEvent::Click { id: "save".into() },
+            playback: Some(PlaybackContext {
+                loaded: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let permissions = [
+            Permission::NativeView,
+            Permission::PlaybackRead,
+            Permission::Export,
+        ];
+        let save = |end_ms| ViewResponse {
+            command: Some(ViewCommand::StreamCache {
+                request: crate::StreamCacheRequest::Save {
+                    start_ms: 500,
+                    end_ms,
+                },
+            }),
+            ..Default::default()
+        };
+        assert!(save(4000).validate(&input, &permissions).is_ok());
+        assert!(save(4000).validate(&input, &permissions[..2]).is_err());
+        assert!(
+            save(4000)
+                .validate(&ViewRequest::default(), &permissions)
+                .is_err()
+        );
+        assert!(save(499).validate(&input, &permissions).is_err());
+        assert!(save(30501).validate(&input, &permissions).is_err());
+    }
+
+    #[test]
+    fn clipboard_requires_a_click_and_owned_export_handles() {
+        let click = ViewRequest {
+            event: ViewEvent::Click { id: "copy".into() },
+            ..Default::default()
+        };
+        let grants = [
+            Permission::NativeView,
+            Permission::ClipboardWrite,
+            Permission::Export,
+        ];
+        let files = |export_ids| ViewResponse {
+            command: Some(ViewCommand::WriteClipboard {
+                content: ClipboardContent::Files { export_ids },
+            }),
+            ..Default::default()
+        };
+        let valid = files(vec![1, 2]);
+        assert!(valid.validate(&click, &grants).is_ok());
+        assert!(valid.validate(&click, &grants[..2]).is_err());
+        assert!(valid.validate(&ViewRequest::default(), &grants).is_err());
+        assert!(files(vec![1, 1]).validate(&click, &grants).is_err());
+        assert!(files(vec![0]).validate(&click, &grants).is_err());
+        assert!(
+            serde_json::from_str::<ClipboardContent>(r#"{"kind":"files","paths":["a.txt"]}"#)
+                .is_err()
+        );
+    }
 
     #[test]
     fn bounded_local_calls_require_an_explicit_click() {

@@ -19,12 +19,14 @@ use super::{
     Controller,
     preferences::{
         ACCENT, DEFAULT_CHORDS, DEFAULT_TITLEBAR_OPACITY, DEFAULT_TRANSPORT_OPACITY,
-        FAVORITE_DIRECTORIES, FAVORITE_MEDIA, INCOGNITO, LANGUAGE, LAST_MEDIA_DIRECTORY,
-        MEDIA_BROWSER_OPTIONS, NATIVE_PLAYBACK_CONTROLS, PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD,
-        SHORTCUTS, TIMELINE_PREVIEW, TITLEBAR_OPACITY, TRANSPORT_OPACITY, default_chords,
+        FAVORITE_DIRECTORIES, FAVORITE_MEDIA, HIDE_DELAY, INCOGNITO, LANGUAGE,
+        LAST_MEDIA_DIRECTORY, MEDIA_BROWSER_OPTIONS, MOUSE, NATIVE_PLAYBACK_CONTROLS,
+        PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD, SHORTCUTS, TIMELINE_PREVIEW, TITLEBAR_OPACITY,
+        TRANSPORT_OPACITY, default_chords,
     },
 };
 use crate::player::{
+    interaction::{MouseBindings, hide_delay},
     locale,
     toolbar::{NativePlaybackControl, PlaybackToolbarLayout},
     ui_state::{
@@ -70,6 +72,9 @@ impl Controller {
             .cloned()
             .unwrap_or_else(|| "system".into());
         self.ui.incognito = stored.get(INCOGNITO).is_some_and(|value| value == "true");
+        self.ui.mouse = MouseBindings::load(stored.get(MOUSE));
+        self.ui.hide_delay =
+            hide_delay(stored.get(HIDE_DELAY).and_then(|s| s.parse().ok())).unwrap_or(3);
         self.ui.quiet_keyboard = stored
             .get(QUIET_KEYBOARD)
             .is_some_and(|value| value == "true");
@@ -97,6 +102,7 @@ impl Controller {
             .get(MEDIA_BROWSER_OPTIONS)
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
+        self.pending_exports = stored.get(super::preferences::EXPORT_QUEUE).cloned();
         self.plugin_data = stored
             .get(super::preferences::PLUGIN_DATA)
             .and_then(|v| serde_json::from_str(v).ok())
@@ -703,6 +709,23 @@ impl Controller {
                     self.schedule_settings();
                 }
             }
+            "controlsIdle" => {
+                if let Some(delay) = hide_delay(value.as_u64()) {
+                    self.ui.hide_delay = delay;
+                    self.preferences.set(HIDE_DELAY, Some(delay.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            "assignMouse" => {
+                if let Ok((gesture, action)) = serde_json::from_value(value)
+                    && self.ui.mouse.set(gesture, action)
+                {
+                    self.preferences
+                        .set(MOUSE, Some(serde_json::to_string(&self.ui.mouse)?));
+                    self.ui.recording_shortcut = None;
+                    self.schedule_settings();
+                }
+            }
             "recordShortcut" => self.ui.recording_shortcut = value.as_str().map(str::to_owned),
             "assignShortcut" => {
                 if let Some(binding) = value.as_array()
@@ -722,6 +745,9 @@ impl Controller {
             }
             "resetShortcuts" => {
                 self.ui.recording_shortcut = None;
+                self.ui.mouse = MouseBindings::default();
+                self.preferences.set(MOUSE, None);
+                self.schedule_settings();
                 self.ui.shortcut_bindings = Arc::new(default_chords());
                 self.save_shortcuts()?;
             }

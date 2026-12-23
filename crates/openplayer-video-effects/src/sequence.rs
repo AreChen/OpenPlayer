@@ -30,6 +30,7 @@ struct Input {
     settings: Settings,
     size: [u32; 2],
     submitted: Instant,
+    outputs: Vec<crate::xefg::output::Tap>,
 }
 
 pub(crate) struct Sequence {
@@ -102,6 +103,7 @@ impl Sequence {
         ms: f32,
         reset: bool,
         size: [u32; 2],
+        outputs: Vec<crate::xefg::output::Tap>,
     ) -> Result<PresentStatus> {
         ensure!(
             ms.is_finite() && ms > 0. && self.pending.is_none(),
@@ -115,6 +117,7 @@ impl Sequence {
                 reset,
                 size,
                 submitted,
+                outputs,
                 factor: self.factor,
                 settings: self.settings,
             })
@@ -163,6 +166,9 @@ fn present(
         copy.input = target.as_raw();
         copy.value = i;
         provider.run(copy)?;
+        for tap in &input.outputs {
+            tap.submit(&target, deadline, i, count);
+        }
         drop(target);
         if let Some(delay) = deadline.checked_duration_since(Instant::now()) {
             thread::sleep(delay)

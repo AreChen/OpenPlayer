@@ -37,7 +37,7 @@ Windows x64 用户可以在 **AI 实时字幕**中填写自己的 Responses 兼�
 
 ## 使用 AI 助手
 
-在 **设置 → AI 接入** 中开启 AI，选择要接入的 Codex、Claude Code、OpenCode 或 Pi。AI 默认关闭，Pi 需要兼容的 MCP 适配器。开启后，已接入的助手可以控制播放器、读取本地媒体和历史、提取字幕与画面、安装插件并调用已启用的插件。客户端可能将内容发送给云端模型。
+在 **设置 → AI 接入** 中开启 AI，选择要接入的 Codex、Claude Code、OpenCode 或 Pi。AI 默认关闭，Pi 需要兼容的 MCP 适配器。从 3.4.0 起，开启后已接入的助手可以直接启动播放器、控制播放、读取本地媒体和历史、提取字幕与画面、安装插件并调用已启用的插件。客户端可能将内容发送给云端模型。
 
 可以让助手把一季课程整理成播放列表，或从 IPTV 中找到四个频道并用多路播放墙打开。安装媒体库插件后，还可以让助手根据字幕生成分集简介。查看[接入和使用示例](docs/architecture/control-3.zh-CN.md)及[官方 3.0.0 插件](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0)。
 

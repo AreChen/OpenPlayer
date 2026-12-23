@@ -102,11 +102,6 @@ impl Plans {
         }
     }
 }
-pub(super) fn tools(list: &mut Vec<Value>) {
-    use super::tools::tool;
-    list.push(tool("automation","Manage local playlists and workflows. list, playlist.save/get/play/delete, preview, save (requires in-app review), run, cancel, resume, delete, waiting, provide. Plans: {name, schedule:{kind:manual|once|sleep|interval|episodes,atMs?|seconds?|count?}, steps:[{tool,arguments,when?:{step,path,equals},timeoutSeconds?}]}. Use {\"$step\":0,\"path\":\"/streams\"} for prior output. Tool assistant waits for provide. No credentials.",json!({"action":{"enum":["list","playlist.save","playlist.get","playlist.play","playlist.delete","preview","save","run","cancel","resume","delete","waiting","provide"]},"args":{"type":"object"}}),&["action","args"]));
-}
-
 impl PlayerView {
     pub(in crate::player::player_view) fn schedule_plan(&mut self, cx: &mut Context<Self>) {
         self.plans.timer = None;

@@ -71,7 +71,9 @@ impl PlayerView {
         match target {
             Target::Guest => Some(&mut self.plugins.view.as_mut()?.controls),
             #[cfg(windows)]
-            Target::Video(effect) => Some(&mut self.plugins.effect_mut(effect).as_mut()?.form),
+            Target::Video(effect) => {
+                Some(&mut self.plugins.providers_mut(effect).viewed_mut()?.form)
+            }
         }
     }
     fn change_control(

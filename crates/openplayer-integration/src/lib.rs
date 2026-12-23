@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 mod change;
 mod config;
 mod skill;
+mod transfer;
 
 use change::Change;
+use config::Owner;
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -194,7 +196,7 @@ impl Harness {
         let receipt = parse(change::read(&self.receipt_path(target))?.as_deref())?;
         let config = self.configuration(
             target,
-            receipt.as_ref().map(|r| r.executable.as_path()),
+            Owner::Current(receipt.as_ref().map(|r| r.executable.as_path())),
             false,
         )?;
         let root = self.skills(target);
@@ -236,14 +238,7 @@ impl Harness {
             return Ok(());
         }
         let dir = path.parent().ok_or_else(invalid)?;
-        fs::create_dir_all(dir)?;
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join("integration.lock"))?;
-        lock.lock()?;
+        let _lock = lock_directory(dir)?;
         let before = change::read(&path)?;
         let receipt = parse(before.as_deref())?;
         if op != Operation::Install && receipt.is_none() {
@@ -274,7 +269,7 @@ impl Harness {
                 ));
             }
             let owned = before.as_ref().map(|_| record.executable.as_path());
-            let config = self.configuration(target, owned, remove)?;
+            let config = self.configuration(target, Owner::Current(owned), remove)?;
             if owned.is_some() && config.change.path != record.config {
                 return Err(conflict(&record.config));
             }
@@ -318,6 +313,18 @@ impl Harness {
     }
 }
 
+fn lock_directory(dir: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(dir)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("integration.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 fn parse(text: Option<&str>) -> io::Result<Option<Receipt>> {
     text.map(serde_json::from_str)
         .transpose()
@@ -326,18 +333,42 @@ fn parse(text: Option<&str>) -> io::Result<Option<Receipt>> {
 
 /// Reconcile managed registrations and both Skills after a player upgrade.
 pub fn sync(target: &Target, guides: &[PluginGuide]) -> io::Result<()> {
-    refresh(target, guides, Operation::Upgrade)
+    refresh(target, guides, Operation::Upgrade, false)
+}
+
+/// Only the opted-in desktop may take over a verified test registration.
+pub fn sync_enabled(target: &Target, guides: &[PluginGuide]) -> io::Result<()> {
+    refresh(target, guides, Operation::Upgrade, true)
 }
 
 /// Refresh the installed Skills after plugin, permission or AI changes.
 pub fn sync_skills(target: &Target, guides: &[PluginGuide]) -> io::Result<()> {
-    refresh(target, guides, Operation::Skills)
+    refresh(target, guides, Operation::Skills, false)
 }
 
-fn refresh(target: &Target, guides: &[PluginGuide], op: Operation) -> io::Result<()> {
+fn refresh(
+    target: &Target,
+    guides: &[PluginGuide],
+    op: Operation,
+    transfer: bool,
+) -> io::Result<()> {
+    target.validate()?;
     let mut result = Ok(());
     for client in Harness::ALL {
         // Failure in one client must not prevent a revocation in another.
+        if transfer && !client.receipt_path(target).exists() {
+            // Unmanaged clients are common. Leave conflicts visible in status
+            // without raising a sync failure for unrelated client settings.
+            if let Err(e) = client.transfer(target, guides)
+                && !matches!(
+                    e.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::InvalidData
+                )
+            {
+                result = result.and(Err(e));
+            }
+            continue;
+        }
         let attempt = client.apply(target, guides, op);
         if attempt.is_err() {
             // Even with a broken registration or an edited developer Skill,

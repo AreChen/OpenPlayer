@@ -55,6 +55,8 @@ pub(super) struct MediaTrackInfo {
     pub(super) language: Option<String>,
     pub(super) codec: Option<String>,
     pub(super) selected: bool,
+    #[serde(skip)]
+    pub(super) external: bool,
 }
 
 pub(super) fn snapshot(mpv: &Mpv) -> MediaInfo {
@@ -121,6 +123,7 @@ fn read_tracks(mpv: &Mpv) -> (Option<VideoInfo>, Option<AudioInfo>, Vec<MediaTra
             language: props.string("lang"),
             codec,
             selected,
+            external: props.get("external").unwrap_or_default(),
         });
     }
 
@@ -226,6 +229,26 @@ pub(super) fn probe_local(path: &Path) -> Result<MediaInfo> {
     ensure!(metadata.is_file(), "The selected path is not a file");
     let path = CString::new(path.to_str().context("Media path is not valid UTF-8")?)?;
 
+    let mut info = inspect_input(&path, "protocol_whitelist=file")?;
+    info.size_bytes = Some(metadata.len());
+    info.bitrate_bps = average_bitrate(info.size_bytes, info.duration_seconds).or(info.bitrate_bps);
+    Ok(info)
+}
+
+pub(super) fn probe_relay(url: &str) -> Result<MediaInfo> {
+    ensure!(
+        url.starts_with("http://127.0.0.1:"),
+        "Expected a local media relay"
+    );
+    // mpv parses lavf-o as a comma-separated list of key-value pairs.
+    // Quote the full whitelist as a length-prefixed value.
+    inspect_input(
+        &CString::new(url)?,
+        "protocol_whitelist=%15%http,tcp,crypto",
+    )
+}
+
+fn inspect_input(path: &CStr, protocols: &str) -> Result<MediaInfo> {
     let mpv = Mpv::with_initializer(|initializer| {
         for (name, value) in [
             ("config", "no"),
@@ -233,8 +256,9 @@ pub(super) fn probe_local(path: &Path) -> Result<MediaInfo> {
             ("ytdl", "no"),
             ("autoload-files", "no"),
             ("access-references", "no"),
-            ("stream-lavf-o", "protocol_whitelist=file"),
-            ("demuxer-lavf-o", "protocol_whitelist=file"),
+            ("stream-lavf-o", protocols),
+            ("demuxer-lavf-o", protocols),
+            ("network-timeout", "4"),
             ("cache", "no"),
             ("demuxer-max-bytes", "4MiB"),
             ("pause", "yes"),
@@ -250,15 +274,13 @@ pub(super) fn probe_local(path: &Path) -> Result<MediaInfo> {
     })
     .context("Could not initialize media inspection")?;
 
-    let mut info = inspect_headers(&mpv, &path)?;
+    let info = inspect_headers(&mpv, path)?;
     ensure!(
         info.tracks
             .iter()
             .any(|track| matches!(track.kind.as_str(), "audio" | "video")),
         "No audio or video streams were found"
     );
-    info.size_bytes = Some(metadata.len());
-    info.bitrate_bps = average_bitrate(info.size_bytes, info.duration_seconds).or(info.bitrate_bps);
     Ok(info)
 }
 

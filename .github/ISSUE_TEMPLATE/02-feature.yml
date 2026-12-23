@@ -1,0 +1,12 @@
+name: 功能建议 / Feature request
+description: 分享你的使用场景 / Suggest an improvement
+body:
+  - type: textarea
+    id: request
+    attributes:
+      label: 你想做什么，哪里不方便？ / What would you like to do, and what gets in the way?
+      placeholder: |
+        我常用触控板看视频，希望可以单击画面暂停。
+        I watch videos with a trackpad and would like to pause with one click.
+    validations:
+      required: true

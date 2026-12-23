@@ -18,6 +18,29 @@ pub const INTERPOLATOR: u32 = 2;
 /// DESCRIBE.result for a provider that supplies a sequence of textures.
 /// Zero preserves the original swap-chain contract.
 pub const TEXTURE_SEQUENCE: i32 = 1;
+/// Optional DESCRIBE.enabled mask. The high bit distinguishes an explicit
+/// playback-only declaration from an older provider that left this field zero.
+pub mod output {
+    pub const DECLARED: u32 = 1 << 31;
+    pub const SCREENSHOT: u32 = 1;
+    pub const RECORDING: u32 = 2;
+    pub const OFFLINE: u32 = 4;
+    pub const ALL: u32 = SCREENSHOT | RECORDING | OFFLINE;
+
+    pub fn available(stage: u32, delivery: i32, mask: u32) -> u32 {
+        if stage != super::FILTER
+            && !(stage == super::INTERPOLATOR && delivery == super::TEXTURE_SEQUENCE)
+        {
+            return 0;
+        }
+        if mask & DECLARED == 0 {
+            ALL
+        } else {
+            mask & ALL
+        }
+    }
+}
+
 pub const RGBA8: u32 = 28;
 pub const OK: i32 = 0;
 pub const ERROR: i32 = -1;
@@ -136,6 +159,12 @@ pub unsafe trait Provider: Sized + Send {
     const DELIVERY: i32 = 0;
     /// Bit n advertises n×. Zero selects the API 2 defaults.
     const FACTORS: u32 = 0;
+    /// Supported uses of the provider's output textures. Set to zero for playback only.
+    const OUTPUTS: u32 = if Self::STAGE == FILTER || Self::DELIVERY == TEXTURE_SEQUENCE {
+        output::ALL
+    } else {
+        0
+    };
     fn adapter(source: u64) -> Result<u64, Self::Error> {
         Ok(source)
     }
@@ -167,6 +196,7 @@ pub unsafe fn dispatch<P: Provider>(raw: *mut Call) -> i32 {
             c.stage = P::STAGE;
             c.result = P::DELIVERY;
             c.value = P::FACTORS;
+            c.enabled = output::DECLARED | P::OUTPUTS;
             return OK;
         }
         if c.stage != P::STAGE {
@@ -239,6 +269,7 @@ mod tests {
             (c.stage, c.result, c.value),
             (INTERPOLATOR, TEXTURE_SEQUENCE, 28)
         );
+        assert_eq!(c.enabled, output::DECLARED | output::ALL);
         c.op = op::ADAPTER;
         let luid = 0xabcd01234567u64;
         c.parameters = luid.to_le_bytes();
@@ -247,6 +278,18 @@ mod tests {
         assert!(c.session.is_null());
         c.op = op::INTERPOLATE;
         assert_eq!(unsafe { dispatch::<Texture>(&mut c) }, ERROR);
+    }
+    #[test]
+    fn export_permissions_cannot_grant_a_proxy_readable_frames() {
+        use output::*;
+        assert_eq!(available(INTERPOLATOR, 0, DECLARED | ALL), 0);
+        assert_eq!(available(INTERPOLATOR, TEXTURE_SEQUENCE, 0), ALL);
+        assert_eq!(available(FILTER, 0, DECLARED), 0);
+        assert_eq!(
+            available(FILTER, 0, DECLARED | SCREENSHOT | 0x100),
+            SCREENSHOT
+        );
+        assert_eq!(available(FILTER, 0, 0), ALL);
     }
     struct Pass;
     unsafe impl Provider for Pass {

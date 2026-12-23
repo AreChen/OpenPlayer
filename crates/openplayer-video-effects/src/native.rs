@@ -36,6 +36,7 @@ pub struct Provider {
     stage: u32,
     directory: Vec<u16>,
     pub sequence: bool,
+    pub(crate) outputs: u32,
     factors: u32,
 }
 
@@ -147,6 +148,7 @@ impl Provider {
             entry,
             stage,
             sequence: info.result == native::TEXTURE_SEQUENCE,
+            outputs: native::output::available(stage, info.result, info.enabled),
             factors: if info.value == 0 {
                 0b1010100
             } else {

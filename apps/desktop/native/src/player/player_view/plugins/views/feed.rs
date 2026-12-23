@@ -169,6 +169,12 @@ impl Feed {
             s.volume = Some((i16::from(s.volume.unwrap_or(100)) + delta).clamp(0, 100) as u8);
         });
     }
+    pub fn playing(&self) -> bool {
+        if self.tx.borrow().paused {
+            return false;
+        }
+        self.latest.lock().unwrap().session.state == VideoState::Playing
+    }
     pub fn snapshot(&self) -> VideoSession {
         let mut s = self.latest.lock().unwrap().session.clone();
         s.audible = self.tx.borrow().audible;

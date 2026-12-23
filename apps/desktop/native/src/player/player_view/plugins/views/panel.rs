@@ -11,6 +11,7 @@ use gpui::{
 use openplayer_plugin_sdk::{PageLayout, Placement, PosterDensity};
 
 mod cards;
+mod export;
 use cards::{Cards, PendingClick};
 
 const NAV_WIDTH: f32 = 172.;
@@ -175,7 +176,10 @@ impl PlayerView {
         let side = view.spec.placement != Placement::Panel;
         let bottom = view.spec.placement == Placement::QuickPanel;
         let detached = view.spec.placement == Placement::Window;
-        let workspace = view.spec.placement == Placement::Workspace;
+        let workspace = matches!(
+            view.spec.placement,
+            Placement::Workspace | Placement::VideoExport
+        );
         let expanded = view.expanded;
         let sidebar = view.spec.placement == Placement::Sidebar || (workspace && !expanded);
         let vertical = expanded
@@ -191,8 +195,7 @@ impl PlayerView {
         }
         if sidebar && view.collapsed {
             if (workspace && !self.chrome_visible)
-                || (!view.wall.feeds.is_empty()
-                    && self.last_activity.elapsed() >= crate::player::player_view::CHROME_IDLE)
+                || (!view.wall.feeds.is_empty() && self.controls_idle())
             {
                 return None;
             }
@@ -239,21 +242,76 @@ impl PlayerView {
         let content_width = f32::from(if detached { viewport.width } else { width })
             - if vertical { NAV_WIDTH + 12. } else { 0. };
         let mut tabs = None;
+        let mut submit = None;
+        let short_export = view.export_options.is_some() && !expanded && height < px(480.);
+        let page = view.export_page;
+        let editing = page == ExportPage::Edit;
         let mut body = div()
-            .id("guest-content")
+            .id(match page {
+                ExportPage::Edit => "guest-content",
+                ExportPage::Options => "export-settings",
+                ExportPage::Queue => "export-jobs",
+            })
             .min_w_0()
-            .when(expanded, |el| el.flex_1())
+            .when(expanded || short_export, |el| el.flex_1())
             .flex()
             .flex_col()
             .gap_2()
             .min_h_0()
             .overflow_y_scroll();
         let busy = view.working || view.job.is_some();
+        if editing && view.live.visible && view.export_options.is_some() {
+            body = body.child(view.live.panel(
+                &self.ui,
+                palette,
+                self.controller.recording_plugin() == Some(view.plugin.as_str()),
+                busy,
+                cx,
+            ));
+        }
+        if let Some(options) = &view.export_options
+            && page != ExportPage::Queue
+            && (!short_export || page == ExportPage::Options)
+            && (!view.live.visible || view.editor.is_some())
+        {
+            #[cfg(windows)]
+            let nvenc: Vec<_> = self
+                .plugins
+                .compute_adapters
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .into_iter()
+                .flatten()
+                .filter_map(|gpu| {
+                    u8::try_from(gpu.cuda_ordinal)
+                        .ok()
+                        .map(|id| (id, format!("{id} · {} {}", gpu.name, gpu.pci)))
+                })
+                .collect();
+            #[cfg(not(windows))]
+            let nvenc = Vec::new();
+            body = body.child(export::controls(
+                options,
+                view,
+                &nvenc,
+                &self.ui,
+                palette,
+                content_width,
+                cx,
+            ));
+        }
+        if editing && let Some(editor) = &view.editor {
+            let (content, actions) =
+                editor.render(&self.ui, palette, content_width, f32::from(height), cx);
+            body = body.child(content);
+            submit = actions;
+        }
         let pending = view.page_scroll.get_or_insert_default().pending.clone();
         let mut buttons = Vec::new();
         for component in view
             .controls
             .visible(&view.components)
+            .filter(|_| editing && view.editor.is_none() && !view.live.visible)
             .map(Some)
             .chain(std::iter::once(None))
         {
@@ -533,13 +591,17 @@ impl PlayerView {
                 }
                 Some(Component::Button { id, label, primary }) => {
                     let id = id.clone();
-                    buttons.push(
-                        text_button(
-                            item_id("view-button", &id),
-                            label.clone(),
-                            palette,
-                            *primary,
+                    let pinned = *primary && view.export_options.is_some() && submit.is_none();
+                    let label = if pinned && short_export {
+                        format!(
+                            "{} · {}",
+                            label,
+                            export::output_summary(view.export_options.as_ref()?)
                         )
+                    } else {
+                        label.clone()
+                    };
+                    let button = text_button(item_id("view-button", &id), label, palette, *primary)
                         .when(sidebar, |e| e.flex_1().min_w(px(76.)).min_h(px(36.)))
                         .max_w_full()
                         .overflow_hidden()
@@ -549,8 +611,12 @@ impl PlayerView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.guest_event(ViewEvent::Click { id: id.clone() }, cx)
                                 }))
-                        }),
-                    );
+                        });
+                    if pinned {
+                        submit = Some(div().flex().flex_none().w_full().child(button));
+                    } else {
+                        buttons.push(button);
+                    }
                 }
                 Some(Component::SessionRow {
                     id,
@@ -701,6 +767,16 @@ impl PlayerView {
                 None => {}
             }
         }
+        if page == ExportPage::Queue {
+            body = body.child(export::queue(
+                &self.plugins.exports,
+                &view.plugin,
+                self.controller.private_session(),
+                &self.ui,
+                palette,
+                cx,
+            ));
+        }
         let panel = div()
             .id("guest-panel")
             .absolute()
@@ -782,8 +858,10 @@ impl PlayerView {
                                     this.focus.focus(window, cx);
                                     if let Some(s) = &mut this.plugins.view {
                                         s.expanded = !s.expanded;
+                                        s.export_page = ExportPage::Edit;
                                         s.resizing = false;
                                     }
+                                    this.sync_export_editor(cx);
                                     cx.notify();
                                 })),
                             self.ui.label(if expanded {
@@ -855,17 +933,35 @@ impl PlayerView {
                     palette,
                 ))
             })
-            .when(view.components.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_color(palette.muted)
-                        .child(self.ui.label(if busy {
-                            "common.loading"
-                        } else {
-                            "plugins.emptyView"
-                        })),
-                )
+            .when(view.export_options.is_some(), |el| {
+                let count = self
+                    .plugins
+                    .exports
+                    .list(&view.plugin, self.controller.private_session())
+                    .count();
+                el.child(export::navigation(
+                    page,
+                    count,
+                    view.live.visible && !expanded,
+                    &self.ui,
+                    palette,
+                    cx,
+                ))
             })
+            .when(
+                view.components.is_empty() && view.export_options.is_none(),
+                |el| {
+                    el.child(
+                        div()
+                            .text_color(palette.muted)
+                            .child(self.ui.label(if busy {
+                                "common.loading"
+                            } else {
+                                "plugins.emptyView"
+                            })),
+                    )
+                },
+            )
             .child(if expanded {
                 div()
                     .flex()
@@ -880,11 +976,13 @@ impl PlayerView {
                 div()
                     .flex()
                     .flex_col()
+                    .when(short_export, |el| el.flex_1())
                     .min_h_0()
                     .gap_3()
                     .children(tabs)
                     .child(body)
             })
+            .children(submit)
             .when_some(view.notice.as_ref(), |el, message| {
                 el.child(
                     div()

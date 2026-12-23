@@ -1,6 +1,7 @@
 mod automation;
 mod capture;
 mod center;
+mod exports;
 mod install;
 mod job;
 mod models;
@@ -51,6 +52,7 @@ pub(super) enum ActionOrigin {
 
 #[derive(Default)]
 pub(super) struct PluginPanel {
+    exports: exports::Queue,
     catalog_playback: Option<views::library::Playing>,
     center: center::Center,
     pending_tab: Option<u8>,
@@ -74,9 +76,9 @@ pub(super) struct PluginPanel {
     capture_notice: Option<(String, bool)>,
     screenshot_pending: bool,
     #[cfg(windows)]
-    frame_generation: Option<frame_generation::Panel>,
+    frame_generation: frame_generation::Providers,
     #[cfg(windows)]
-    neural_rendering: Option<frame_generation::Panel>,
+    neural_rendering: frame_generation::Providers,
     #[cfg(windows)]
     enhancement_start: Option<frame_generation::Startup>,
     #[cfg(windows)]
@@ -97,9 +99,7 @@ impl PluginPanel {
     #[cfg(windows)]
     fn retain_video_effects(&mut self, keep: impl Fn(&frame_generation::Panel) -> bool) {
         for panel in [&mut self.frame_generation, &mut self.neural_rendering] {
-            if panel.as_ref().is_some_and(|panel| !keep(panel)) {
-                *panel = None;
-            }
+            panel.retain(&keep);
         }
     }
 }
@@ -203,6 +203,15 @@ impl PlayerView {
             }
         }
         self.plugins.registry = Some(Arc::new(registry));
+        if first_load && let Ok(directory) = self.controller.capture_options().output_directory() {
+            cx.background_executor()
+                .spawn(async move {
+                    crate::player::capture::cleanup(&directory);
+                    crate::player::capture::cleanup(&std::env::temp_dir());
+                })
+                .detach();
+        }
+        self.sync_export_queue(first_load);
         self.sync_source_plugins();
         if first_load {
             self.start_catalog(cx);
@@ -232,6 +241,7 @@ impl PlayerView {
         let enabled = self.is_plugin_enabled(registry, id);
         self.controller.set_plugin_enabled(key, !enabled);
         if enabled {
+            self.sync_export_queue(false);
             views::library::cancel_jobs(&self.controller.plugin_directory(), id);
         }
         self.sync_source_plugins();
@@ -451,18 +461,42 @@ impl PlayerView {
                 self.refresh_plugin_subtitle_editor(cx);
                 self.schedule_samples(cx);
             }
-            HostAction::CaptureScreenshot => {
-                self.capture_screenshot(source, ImageFormat::Png, cx)?
+            HostAction::CaptureFrame { format, output } => {
+                self.capture_screenshot(source, format, output, cx)?
             }
-            HostAction::CaptureScreenshotAs { format } => {
-                self.capture_screenshot(source, format, cx)?
-            }
-            HostAction::StartRecording { format } => {
-                self.start_recording(plugin, source, format, RecordingEncoding::default(), cx)?
-            }
-            HostAction::StartRecordingEncoded { format, encoding } => {
-                self.start_recording(plugin, source, format, encoding, cx)?
-            }
+            HostAction::RecordVideo {
+                format,
+                encoding,
+                output,
+            } => self.start_recording(plugin, source, format, encoding, output, cx)?,
+            HostAction::CaptureScreenshot => self.capture_screenshot(
+                source,
+                ImageFormat::Png,
+                self.controller.capture_options().output,
+                cx,
+            )?,
+            HostAction::CaptureScreenshotAs { format } => self.capture_screenshot(
+                source,
+                format,
+                self.controller.capture_options().output,
+                cx,
+            )?,
+            HostAction::StartRecording { format } => self.start_recording(
+                plugin,
+                source,
+                format,
+                RecordingEncoding::default(),
+                self.controller.capture_options().output,
+                cx,
+            )?,
+            HostAction::StartRecordingEncoded { format, encoding } => self.start_recording(
+                plugin,
+                source,
+                format,
+                encoding,
+                self.controller.capture_options().output,
+                cx,
+            )?,
             HostAction::StopRecording {} => {
                 self.controller.stop_capture_recording();
                 self.schedule_samples(cx);
