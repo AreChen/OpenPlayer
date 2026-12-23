@@ -179,7 +179,7 @@ impl Controller {
                 description: locale::label(language, &format!("loop.{mode}.description")).into(),
             })
             .into();
-        self.ui.languages = ["system", "en-US", "zh-CN"]
+        self.ui.languages = ["system", "es-ES", "en-US", "zh-CN"]
             .map(|id| LabeledId {
                 id: id.into(),
                 label: locale::label(language, &format!("settings.appearance.languages.{id}"))
@@ -676,7 +676,7 @@ impl Controller {
                 }
             }
             "language" => {
-                if let Some(language @ ("system" | "en-US" | "zh-CN")) = value.as_str() {
+                if let Some(language @ ("system" | "es-ES" | "en-US" | "zh-CN")) = value.as_str() {
                     self.ui.language = language.into();
                     self.preferences.set(LANGUAGE, Some(language.into()));
                     self.load_local_labels();
