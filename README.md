@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer beside a violet ringed planet"></p>
 
 <p align="center"><strong>An open-source desktop player for video and audio, built with Rust and libmpv.</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.4.0">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">MIT license</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.4.1">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">MIT license</a></p>
 
 ## Watch
 
@@ -39,21 +39,21 @@ Build your own tools with the [Rust SDK 3](docs/plugins/native-sdk.md), [plugin 
 
 ## Use an AI assistant
 
-AI access starts off. In **Settings → AI access**, enable it and select Codex, Claude Code, OpenCode or Pi. Pi needs a compatible MCP adapter. Starting with 3.4.0, connected assistants can launch OpenPlayer, control playback, read local media and history, extract subtitles and frames, install plugins and call enabled plugins. Clients may send content to cloud models.
+AI access starts off. In **Settings → AI access**, enable it and select Codex, Claude Code, OpenCode or Pi. Pi needs a compatible MCP adapter. Starting with 3.4.0, connected assistants can launch OpenPlayer, control playback, read local media and history, extract subtitles and frames, install plugins and call enabled plugins. Clients may send content to cloud models. On Windows, playback continues when the assistant exits. After reconnecting, the assistant can find each open window by its original instance ID.
 
 Ask your assistant to turn a course into a playlist or find four IPTV channels and open them in Multi-Stream Wall. With the Media Library plugin, you can also save episode summaries based on subtitles. See [setup and examples](docs/architecture/control-3.md) and the [official 3.0.0 plugins](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0).
 
-## Get OpenPlayer 3.4.0
+## Get OpenPlayer 3.4.1
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.0/OpenPlayer_3.4.0_amd64.AppImage) |
+| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.1/OpenPlayer_3.4.1_x64-setup.exe) |
+| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.1/OpenPlayer_3.4.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.1/OpenPlayer_3.4.1_x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.1/OpenPlayer_3.4.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.4.1/OpenPlayer_3.4.1_amd64.AppImage) |
 
-Both 3.4.0 and 2.5.1 use ad hoc signatures on macOS and have not been notarized by Apple.
+Both 3.4.1 and 2.5.1 use ad hoc signatures on macOS and have not been notarized by Apple.
 
-In **Settings → About**, regular updates stay within the current major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x using the full installer. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v3.4.0)
+In **Settings → About**, regular updates stay within the current major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x using the full installer. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v3.4.1)
 
 ## Get OpenPlayer 2.5.1
 
