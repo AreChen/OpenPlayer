@@ -10,6 +10,9 @@ use std::{
 };
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
+#[cfg(windows)]
+#[path = "desktop_shell.rs"]
+mod desktop_shell;
 
 pub const NAME: &str = "player_launch";
 const DISABLED: &str =
@@ -90,7 +93,7 @@ pub async fn route(profile: &Path, name: &str, mut arguments: Value) -> Reply {
                 arguments: json!({}),
             };
             if let Ok(Ok(state)) = session.exchange(request).await {
-                items.push(json!({"instanceId":session.id,"playing":state["playing"],"loaded":state["loaded"],
+                items.push(json!({"instanceId":session.id,"playing":state["playing"],"loaded":state["loaded"],"loading":state["loading"],
                     "position":state["position"],"duration":state["duration"],"mediaGeneration":state["mediaGeneration"],
                     "recording":state["recording"],"queueSize":state["queueSize"],"title":state["title"]}));
             }
@@ -221,23 +224,24 @@ async fn start(profile: &Path, new_instance: bool) -> Reply {
             return Err(PRIVATE.into());
         }
     }
-    let mut child = spawn_player(profile)
-        .map_err(|_| "Cannot launch the bundled OpenPlayer desktop. Check the installation.")?;
+    let mut launch = spawn_player(profile).await?;
     loop {
-        if child
-            .try_wait()
-            .map_err(|_| "Cannot check OpenPlayer startup")?
-            .is_some()
-        {
-            return Err(
-                "OpenPlayer exited before control was ready. Check the profile and installation."
-                    .into(),
-            );
-        }
-        if let Some(session) = sessions(profile)?
-            .iter()
-            .find(|s| Some(s.pid()) == child.id())
-        {
+        let active = sessions(profile)?;
+        let matched = match &mut launch {
+            Launch::Child(child) => {
+                if child
+                    .try_wait()
+                    .map_err(|_| "Cannot check OpenPlayer startup")?
+                    .is_some()
+                {
+                    return Err("OpenPlayer exited before control was ready. Check the profile and installation.".into());
+                }
+                active.iter().find(|s| Some(s.pid()) == child.id())
+            }
+            #[cfg(windows)]
+            Launch::Shell(request) => active.iter().find(|s| s.launched_by(request)),
+        };
+        if let Some(session) = matched {
             return ready(session, true).await;
         }
         sleep(RETRY).await;
@@ -269,7 +273,30 @@ fn isolate_stdio() -> io::Result<()> {
     Ok(())
 }
 
-fn spawn_player(profile: &Path) -> io::Result<Child> {
+enum Launch {
+    Child(Box<Child>),
+    #[cfg(windows)]
+    Shell(String),
+}
+
+async fn spawn_player(profile: &Path) -> Result<Launch, String> {
+    #[cfg(windows)]
+    if env::var_os("OPENPLAYER_WINDOWS_SMOKE_PROFILE").is_none() {
+        let path = profile.to_owned();
+        let result = tokio::task::spawn_blocking(move || desktop_shell::launch(&path))
+            .await
+            .map_err(|_| "Cannot contact the Windows desktop")??;
+        if let Some(request) = result {
+            return Ok(Launch::Shell(request));
+        }
+    }
+    spawn_child(profile)
+        .map(Box::new)
+        .map(Launch::Child)
+        .map_err(|_| "Cannot launch the bundled OpenPlayer desktop. Check the installation.".into())
+}
+
+fn spawn_child(profile: &Path) -> io::Result<Child> {
     let desktop = env::current_exe()?
         .with_file_name(format!("openplayer-desktop{}", env::consts::EXE_SUFFIX));
     let mut command = Command::new(&desktop);
@@ -299,6 +326,8 @@ fn spawn_player(profile: &Path) -> io::Result<Child> {
         isolate_stdio()?;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW for console builds
     }
+    #[cfg(unix)]
+    command.process_group(0);
     // Dropping the request or the stdio connection must leave the GUI running.
     command.kill_on_drop(false).spawn()
 }

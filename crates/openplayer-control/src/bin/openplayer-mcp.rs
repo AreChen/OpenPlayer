@@ -198,6 +198,27 @@ async fn main() -> io::Result<()> {
 mod tests {
     use super::*;
     use openplayer_control::Request;
+
+    #[test]
+    fn launch_receipts_do_not_confuse_windows_or_replace_their_ids() {
+        use openplayer_control::{Server, Session};
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path();
+        let ticket = "0123456789abcdef0123456789abcdef";
+        let (_manual, _calls) = Server::start(profile).unwrap();
+        let (launched, _requests) = Server::start_for_launch(profile, Some(ticket)).unwrap();
+        let active = Session::list(profile).unwrap();
+        assert_eq!(active.len(), 2);
+        let matching: Vec<_> = active.iter().filter(|s| s.launched_by(ticket)).collect();
+        assert_eq!(matching.len(), 1);
+        let id = &matching[0].id;
+        assert_ne!(id, ticket);
+        assert!(Session::list(profile).unwrap().iter().any(|s| s.id == *id));
+        drop(launched);
+        let remaining = Session::list(profile).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].id != *id && !remaining[0].launched_by(ticket));
+    }
     #[test]
     fn image_payload_not_duplicated() {
         let out = content(Ok(

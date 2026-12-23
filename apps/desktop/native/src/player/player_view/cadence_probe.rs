@@ -128,6 +128,7 @@ fn probe_xemfg_cadence() -> Result<()> {
                             Controller::new(if startup { vec![] } else { vec![video] }),
                             platform,
                             None,
+                            None,
                             window,
                             cx,
                         );

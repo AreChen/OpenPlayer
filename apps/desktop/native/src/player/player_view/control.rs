@@ -48,6 +48,7 @@ impl Policy {
 }
 pub(in crate::player) struct Control {
     profile: PathBuf,
+    launch_request: Option<String>,
     pub policy: Policy,
     pub status: [Status; 4],
     pub syncing: bool,
@@ -65,13 +66,14 @@ impl Control {
         self.policy.enabled && self.server.is_some()
     }
 
-    pub(super) fn load(profile: PathBuf) -> Self {
+    pub(super) fn load(profile: PathBuf, launch_request: Option<String>) -> Self {
         let policy = fs::read(profile.join("control.json"))
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
         Self {
             profile,
+            launch_request,
             policy,
             status: Default::default(),
             syncing: false,
@@ -129,7 +131,7 @@ impl Drop for Control {
 #[test]
 fn recurring_jobs_release_finished_cancellation_tokens() {
     let root = tempfile::tempdir().unwrap();
-    let mut control = Control::load(root.path().to_owned());
+    let mut control = Control::load(root.path().to_owned(), None);
     let live = Arc::new(AtomicBool::new(false));
     assert!(control.track_job(&live, 2));
     for _ in 0..10_000 {
@@ -150,7 +152,10 @@ impl PlayerView {
         if self.control.server.is_some() {
             return;
         }
-        let Ok((server, mut calls)) = Server::start(&self.control.profile) else {
+        let Ok((server, mut calls)) = Server::start_for_launch(
+            &self.control.profile,
+            self.control.launch_request.as_deref(),
+        ) else {
             self.control.message = Some("settings.ai.unavailable");
             return;
         };

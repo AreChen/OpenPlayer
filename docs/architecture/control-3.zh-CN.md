@@ -15,7 +15,9 @@
 
 开启 AI 接入后，即使播放器已关闭，MCP 也会列出核心工具。查询工具和窗口列表不会启动播放器。客户端会收到 `notifications/tools/list_changed` 通知。若客户端缓存了工具列表，可使用 `plugin_list` 和 `plugin_call` 查询和调用当前实例的插件。
 
-1. 用 `player_instances` 查看可控制的窗口及其标题、播放状态和进度。无痕窗口不显示。
+从 3.4.1 起，Windows 正式安装版通过资源管理器启动独立窗口。助手退出后，播放器可继续运行。助手重新连接时先查询窗口列表，同一控制会话的 `instanceId` 保持不变。窗口关闭或关闭 AI 接入后，旧 ID 失效。启动请求标识只用于确认哪个新窗口响应了请求，不用它控制播放。
+
+1. 用 `player_instances` 查看可控制的窗口及其标题、加载状态、播放状态和进度。无痕窗口不显示。
 2. 调用 `player_launch` 并传入 `{}`，启动播放器或复用唯一的实例。需要单独打开另一个播放器时传入 `{"newInstance":true}`。最多等待 20 秒。返回 `ready: true` 后保留 `instanceId`。
 3. 将 `instanceId` 放在工具参数的最外层。多个实例同时运行时必须明确指定目标。过期 ID 会返回错误。播放前用 `player_state` 读取当前实例的 `mediaGeneration`，再用 `playback` 的 `pause`、`play` 或 `stop` 暂停、恢复或停止媒体。
 4. `player_close` 关闭指定播放器，可附带 `mediaGeneration` 避免误关已切换的视频。录制、录制收尾或导出未完成时拒绝关闭。返回 `closed: true` 表示该实例的控制会话已退出。共享的设置、历史和插件安装仍属于同一个用户配置目录。

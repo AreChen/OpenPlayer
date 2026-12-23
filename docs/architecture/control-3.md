@@ -13,7 +13,9 @@
 
 When AI access is enabled, the MCP bridge advertises core tools even while the player is closed. Discovery never opens a window. The bridge sends `notifications/tools/list_changed` for live changes. Clients that cache discovery can use `plugin_list` and `plugin_call` for the target instance.
 
-1. Use `player_instances` to list controllable windows with their titles, playback state and position. Private windows are omitted.
+Starting with 3.4.1, regular Windows installations use Explorer to open an independent player. Playback can continue after the assistant exits. On reconnect, list windows first. Each live control session keeps its `instanceId` until the window closes or AI access is disabled. A separate launch request ID matches the window to the request that opened it.
+
+1. Use `player_instances` to list controllable windows with their titles, loading and playback state, and position. Private windows are omitted.
 2. Call `player_launch` with `{}` to start the player or reuse a single instance. Use `{"newInstance":true}` to open another independent player. Wait up to 20 seconds for `ready: true` and retain the returned `instanceId`.
 3. Pass `instanceId` as a top-level tool argument. Multiple instances require an explicit choice. Expired IDs are rejected. Read `mediaGeneration` using `player_state` on that instance before calling `playback` with `pause`, `play` or `stop`.
 4. Use `player_close` to exit the target instance. Optionally include `mediaGeneration` to guard against a changed video. Active recordings, recording finalization and pending exports block closure. A `closed: true` reply confirms the control session has exited. Preferences, history and installed plugins remain shared within the profile.

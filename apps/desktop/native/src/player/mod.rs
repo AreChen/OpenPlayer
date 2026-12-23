@@ -48,6 +48,7 @@ struct Options {
     media: Vec<PathBuf>,
     adapter: Option<u32>,
     mcp_profile: Option<PathBuf>,
+    mcp_request: Option<String>,
     update_smoke: Option<updates::UpdateSmoke>,
 }
 
@@ -80,6 +81,14 @@ impl Options {
                 }
                 Some("--mcp-launch") => {
                     options.mcp_profile = Some(args.next().context("missing MCP profile")?.into());
+                }
+                Some("--mcp-request") if options.mcp_profile.is_some() => {
+                    let request = args
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .context("invalid MCP launch request")?;
+                    options.mcp_request = Some(request);
                 }
                 Some("--smoke-update") => {
                     let action = args.next().context("missing smoke update action")?;
@@ -221,6 +230,7 @@ fn run_player() -> Result<()> {
                         controller,
                         platform,
                         options.update_smoke,
+                        options.mcp_request,
                         window,
                         cx,
                     );

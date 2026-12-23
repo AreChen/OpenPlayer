@@ -14,10 +14,12 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -209,6 +211,99 @@ def launched_desktop(mcp, other):
             for hwnd in windows(pid):
                 ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)
         wait_for("Launched player did not close", lambda: not children(), timeout=12)
+
+
+@contextmanager
+def host_job(child):
+    """Model a Windows client that releases its whole process tree on shutdown."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    job = wintypes.HANDLE(kernel.CreateJobObjectW(None, None))
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION on Windows x64. LimitFlags
+        # follows the two LARGE_INTEGER time limits in BasicLimitInformation.
+        check(ctypes.sizeof(ctypes.c_void_p) == 8, "Expected a 64-bit Python")
+        limits = (wintypes.DWORD * 36)()
+        limits[4] = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not kernel.AssignProcessToJobObject(job, wintypes.HANDLE(int(child._handle))):
+            raise ctypes.WinError(ctypes.get_last_error())
+        yield
+    finally:
+        kernel.CloseHandle(job)
+
+
+@contextmanager
+def shell_profile():
+    # Inherit the user's AppData ACL like a normal installation. A 0700
+    # TemporaryDirectory created by an elevated runner can exclude Explorer.
+    base = Path(os.environ["APPDATA"]) / f"dev.openplayer.gpui-smoke-{uuid.uuid4().hex}"
+    base.mkdir()
+    try:
+        check(base.resolve().parent == base.parent.resolve(),
+              "Roaming data was virtualized. Run this check from an unpackaged desktop terminal.")
+        yield base
+    finally:
+        shutil.rmtree(base)
+
+
+def exercise_host_exit(binaries):
+    """Requires the interactive Windows shell and uses a disposable sibling profile."""
+    server = binaries / "openplayer-mcp.exe"
+    env = os.environ.copy()
+    env.pop("OPENPLAYER_WINDOWS_SMOKE_PROFILE", None)
+    with shell_profile() as base:
+        profile = base / "storage"
+        profile.mkdir()
+        (profile / "control.json").write_text('{"enabled":true}', encoding="utf-8")
+        media = base / "samples"
+        fixture(media)
+        keys = []
+        try:
+            with client(server, env, profile) as starter:
+                with host_job(starter.child):
+                    for name in ("sample.mkv", "second.mp4"):
+                        result = starter.call("player_launch", newInstance=bool(keys))
+                        key = result["instanceId"]
+                        check(result["started"] and result["ready"] and key not in keys, "Bad launch")
+                        keys.append(key)
+                        starter.call("queue_open", instanceId=key, paths=[str(media / name)])
+                        wait_for("Playback not started", lambda: starter.call("player_state", instanceId=key)["playing"])
+                    before = {k: starter.call("player_state", instanceId=k) for k in keys}
+                starter.child.wait(timeout=5)
+            time.sleep(1)
+            with client(server, env, profile) as current:
+                listed = current.call("player_instances")["instances"]
+                check({s["instanceId"] for s in listed} == set(keys), "Lost instances after host exit")
+                current.call("player_close", denied=True)
+                for key in keys:
+                    state = current.call("player_state", instanceId=key)
+                    check(state["playing"] and state["position"] > before[key]["position"]
+                          and state["mediaGeneration"] == before[key]["mediaGeneration"],
+                          "Playback did not survive reconnect")
+                a, b = keys
+                current.call("playback", instanceId=a, mediaGeneration=before[a]["mediaGeneration"], action="pause")
+                wait_for("Target did not pause", lambda: not current.call("player_state", instanceId=a)["playing"])
+                check(current.call("player_state", instanceId=b)["playing"], "Paused the other player")
+                for key in keys:
+                    check(current.call("player_close", instanceId=key,
+                                       mediaGeneration=before[key]["mediaGeneration"])["closed"], "Close failed")
+                    current.call("player_state", instanceId=key, denied=True)
+                    if key == a:
+                        reused = current.call("player_launch")
+                        check(not reused["started"] and reused["instanceId"] == b
+                              and current.call("player_state", instanceId=b)["playing"],
+                              "Remaining player was stopped or replaced")
+                check(current.call("player_instances")["instances"] == [], "Player left open")
+                print("PASS Windows job exit, two continuing videos, reconnect, targeted pause and close", flush=True)
+        finally:
+            with client(server, env, profile) as cleanup:
+                for item in cleanup.call("player_instances")["instances"]:
+                    cleanup.call("player_close", instanceId=item["instanceId"])
+            wait_for("Session files still open", lambda: not list((profile / "ai-sessions").glob("*.json")))
 
 
 def exercise_instances(mcp, root):
@@ -599,6 +694,8 @@ def run(binaries, base, plugins, packages, helper):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--host-exit", action="store_true",
+                        help="Only test Windows client exit and reconnect. Requires a desktop with Explorer.")
     parser.add_argument("--plugins", action="store_true",
                         help="Use the local SDK 3 bundle and prepare_plugin_fixture.exe")
     parser.add_argument("--packages", type=Path, default=ROOT.parent / "openplayer-plugins/native/target/packages-v3",
@@ -606,6 +703,9 @@ if __name__ == "__main__":
     parser.add_argument("--helper", type=Path, help="Path to prepare_plugin_fixture.exe")
     options = parser.parse_args()
     check(os.name == "nt", "This smoke test requires Windows")
+    if options.host_exit:
+        exercise_host_exit(options.bin_dir.resolve())
+        raise SystemExit
     with TemporaryDirectory(prefix="openplayer-control-", dir=ROOT / "target") as directory:
         binaries = options.bin_dir.resolve()
         helper = options.helper or binaries / "examples/prepare_plugin_fixture.exe"

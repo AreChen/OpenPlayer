@@ -3993,7 +3993,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-automation"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4003,7 +4003,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-backend-mpv"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
@@ -4012,11 +4012,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-catalog"
-version = "3.4.0"
+version = "3.4.1"
 
 [[package]]
 name = "openplayer-control"
-version = "3.4.1"
+version = "3.4.2"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -4024,19 +4024,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "openplayer-core"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "openplayer-media",
 ]
 
 [[package]]
 name = "openplayer-desktop"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "ashpd 0.14.3",
@@ -4101,7 +4102,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-integration"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "jsonc-parser",
  "serde",
@@ -4113,11 +4114,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-media"
-version = "3.4.0"
+version = "3.4.1"
 
 [[package]]
 name = "openplayer-media-tools"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "libc",
  "serde",
@@ -4126,7 +4127,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-metadata"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -4143,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -4156,7 +4157,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-runtime"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4186,7 +4187,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-renderer"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "libmpv2",
@@ -4197,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-sources"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "base64",
  "openplayer-plugin-sdk",
@@ -4211,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-storage"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "redb",
@@ -4221,11 +4222,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-tasks"
-version = "3.4.0"
+version = "3.4.1"
 
 [[package]]
 name = "openplayer-updater"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -4238,7 +4239,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-video-effects"
-version = "3.4.0"
+version = "3.4.1"
 dependencies = [
  "anyhow",
  "hex",

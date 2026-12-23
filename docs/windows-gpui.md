@@ -34,6 +34,8 @@ The Windows packaging script passes [windows-release.toml](../apps/desktop/scrip
 
 The [MCP bridge version](../crates/openplayer-control/Cargo.toml) is independent of the desktop version. Bump it for required bridge fixes, dependency security fixes affecting the bridge or incompatible transport changes. Desktop tools and schemas can change independently. Full and OTA installers reuse the exact payload or a same-version bridge matching its recorded SHA-256. Setup verifies a staged replacement before swapping it into place. A locked file triggers bounded retries and checks each process image against the exact installation path. The Windows upgrade fixture keeps two stdio clients open and verifies that the file and both connections survive a desktop patch.
 
+For the Windows host-exit regression, run `python apps/desktop/scripts/test-control.py --host-exit --bin-dir <directory>` from an unpackaged desktop terminal with 64-bit Python, Explorer and FFmpeg. Place the desktop, MCP executable and pinned libmpv DLL together. This check uses a temporary profile under the current user's roaming data directory. Packaged terminals can redirect that directory to a private cache invisible to Explorer. The test closes a job containing the bridge, reconnects from another client and verifies two independent players. The regular smoke test uses a relocated data directory and checks direct launches and stdio disconnection separately.
+
 ## Compare package sizes
 
 After building, adjust the tags to match your local packages. Omit the previous tag to show only current sizes. To compare two builds of the same version, repeat the tag and give the directory containing the earlier packages.

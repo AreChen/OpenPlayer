@@ -186,6 +186,7 @@ impl PlayerView {
         controller: Controller,
         platform: Rc<dyn Platform>,
         update_smoke: Option<UpdateSmoke>,
+        mcp_request: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -286,7 +287,7 @@ impl PlayerView {
             pending_files: None,
             video_adapter,
             plans: control::plans::Plans::new(&controller.control_profile(), cx),
-            control: control::Control::load(controller.control_profile()),
+            control: control::Control::load(controller.control_profile(), mcp_request),
             controller,
             plugins: plugins::PluginPanel::default(),
             mini: Default::default(),

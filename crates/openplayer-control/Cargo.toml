@@ -1,7 +1,7 @@
 [package]
 name = "openplayer-control"
 # Stable stdio bridge. Bump for required bridge fixes or IPC changes, not desktop tools.
-version = "3.4.1"
+version = "3.4.2"
 edition.workspace = true
 license.workspace = true
 
@@ -14,4 +14,5 @@ tempfile = "3"
 tokio = { version = "1", features = ["time", "sync", "rt", "net", "io-util", "macros", "process"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
