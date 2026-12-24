@@ -682,6 +682,11 @@
       "chrome": "視窗控制元件",
       "titlebarOpacity": "標題欄背景不透明度",
       "transportOpacity": "播放控制元件與外掛面板背景不透明度",
+      "windowLaunch": "啟動時的視窗大小",
+      "windowLaunchDescription": "依上次關閉時的樣子重新開啟主視窗。開啟影片時保留記住的大小，Ctrl+H 仍可讓視窗配合影片。Wayland 下只還原大小",
+      "windowDefault": "預設（1280×720）",
+      "windowSize": "記住大小",
+      "windowPosition": "記住大小和位置",
       "languages": {
         "system": "自動",
         "en-US": "English",

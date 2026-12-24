@@ -682,6 +682,11 @@
       "chrome": "Commandes de fenêtre",
       "titlebarOpacity": "Opacité du fond de la barre de titre",
       "transportOpacity": "Opacité du fond des commandes de lecture et des panneaux d’extensions",
+      "windowLaunch": "Taille de la fenêtre au démarrage",
+      "windowLaunchDescription": "Rouvre la fenêtre principale telle que vous l’avez laissée. La taille mémorisée est conservée à l’ouverture d’une vidéo ; Ctrl+H ajuste toujours la fenêtre à la vidéo. Sous Wayland, seule la taille est restaurée",
+      "windowDefault": "Par défaut (1280×720)",
+      "windowSize": "Mémoriser la taille",
+      "windowPosition": "Mémoriser la taille et la position",
       "languages": {
         "system": "Automatique",
         "en-US": "English",

@@ -682,6 +682,11 @@
       "chrome": "Window Controls",
       "titlebarOpacity": "Title bar background opacity",
       "transportOpacity": "Background opacity for playback controls and plugin panels",
+      "windowLaunch": "Window Size at Launch",
+      "windowLaunchDescription": "Reopen the main window as you left it. A remembered size is kept when a video opens; Ctrl+H still fits the window to the video. Wayland restores the size only",
+      "windowDefault": "Default (1280×720)",
+      "windowSize": "Remember size",
+      "windowPosition": "Remember size and position",
       "languages": {
         "system": "Auto",
         "en-US": "English",

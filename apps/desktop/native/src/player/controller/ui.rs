@@ -22,7 +22,7 @@ use super::{
         FAVORITE_DIRECTORIES, FAVORITE_MEDIA, HIDE_DELAY, INCOGNITO, LANGUAGE,
         LAST_MEDIA_DIRECTORY, MEDIA_BROWSER_OPTIONS, MOUSE, NATIVE_PLAYBACK_CONTROLS,
         PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD, SHORTCUTS, TIMELINE_PREVIEW, TITLEBAR_OPACITY,
-        TRANSPORT_OPACITY, default_chords,
+        TRANSPORT_OPACITY, WINDOW_BOUNDS, WINDOW_LAUNCH, default_chords,
     },
 };
 use crate::player::{
@@ -33,6 +33,7 @@ use crate::player::{
         ContextMenu, LabeledId, LoopMode, MediaPanel, MenuItem, MenuPosition, NamedItem, Shortcut,
         Speed, StreamDialog, Theme, Version,
     },
+    window_memory::{SavedWindow, WindowLaunch},
 };
 
 const REPOSITORY: &str = "https://github.com/AreChen/OpenPlayer";
@@ -82,6 +83,13 @@ impl Controller {
         self.ui.quiet_keyboard = stored
             .get(QUIET_KEYBOARD)
             .is_some_and(|value| value == "true");
+        self.ui.window_launch = stored
+            .get(WINDOW_LAUNCH)
+            .and_then(|value| WindowLaunch::parse(value))
+            .unwrap_or_default();
+        self.saved_window = stored
+            .get(WINDOW_BOUNDS)
+            .and_then(|value| SavedWindow::parse(value));
         self.ui.timeline_preview = stored
             .get(TIMELINE_PREVIEW)
             .is_none_or(|value| value != "false");
@@ -238,6 +246,17 @@ impl Controller {
         self.refresh_appearance();
         self.schedule_settings();
         Ok(())
+    }
+
+    /// Records the main window's bounds; true when a save was scheduled.
+    pub(in crate::player) fn remember_window(&mut self, saved: SavedWindow) -> bool {
+        if self.ui.window_launch == WindowLaunch::Default || self.saved_window == Some(saved) {
+            return false;
+        }
+        self.saved_window = Some(saved);
+        self.preferences.set(WINDOW_BOUNDS, Some(saved.to_json()));
+        self.schedule_settings();
+        true
     }
 
     fn set_opacity(&mut self, key: &'static str, opacity: f64) {
@@ -713,6 +732,18 @@ impl Controller {
                         QUIET_KEYBOARD
                     };
                     self.preferences.set(key, Some(enabled.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            "windowLaunch" => {
+                if let Some(mode) = value.as_str().and_then(WindowLaunch::parse) {
+                    self.ui.window_launch = mode;
+                    let stored = (mode != WindowLaunch::Default).then(|| mode.id().to_owned());
+                    self.preferences.set(WINDOW_LAUNCH, stored);
+                    if mode == WindowLaunch::Default {
+                        self.saved_window = None;
+                        self.preferences.set(WINDOW_BOUNDS, None);
+                    }
                     self.schedule_settings();
                 }
             }

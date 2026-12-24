@@ -682,6 +682,11 @@
       "chrome": "Controles de ventana",
       "titlebarOpacity": "Opacidad del fondo de la barra de título",
       "transportOpacity": "Opacidad del fondo de los controles de reproducción y los paneles de plugins",
+      "windowLaunch": "Tamaño de la ventana al iniciar",
+      "windowLaunchDescription": "Vuelve a abrir la ventana principal tal como la dejaste. El tamaño guardado se mantiene al abrir un vídeo; Ctrl+H sigue ajustando la ventana al vídeo. En Wayland solo se restaura el tamaño",
+      "windowDefault": "Predeterminado (1280×720)",
+      "windowSize": "Recordar tamaño",
+      "windowPosition": "Recordar tamaño y posición",
       "languages": {
         "system": "Automático",
         "en-US": "English",

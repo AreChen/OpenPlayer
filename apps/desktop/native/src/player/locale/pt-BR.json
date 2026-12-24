@@ -682,6 +682,11 @@
       "chrome": "Controles da janela",
       "titlebarOpacity": "Opacidade do fundo da barra de título",
       "transportOpacity": "Opacidade do fundo dos controles de reprodução e painéis de plugins",
+      "windowLaunch": "Tamanho da janela ao iniciar",
+      "windowLaunchDescription": "Reabre a janela principal como você a deixou. O tamanho lembrado é mantido ao abrir um vídeo; Ctrl+H continua ajustando a janela ao vídeo. No Wayland, apenas o tamanho é restaurado",
+      "windowDefault": "Padrão (1280×720)",
+      "windowSize": "Lembrar tamanho",
+      "windowPosition": "Lembrar tamanho e posição",
       "languages": {
         "system": "Automático",
         "en-US": "English",

@@ -718,3 +718,38 @@ fn control_denies_stopped_private_queue_until_replacement() -> Result<()> {
     assert_ne!(private, controller.media_generation());
     Ok(())
 }
+
+#[test]
+fn window_memory_saves_bounds_only_while_enabled() -> Result<()> {
+    use crate::player::window_memory::{SavedWindow, WindowLaunch};
+    let profile = tempfile::tempdir()?;
+    let mut controller = test_controller(profile.path())?;
+    let window = SavedWindow {
+        x: 120.,
+        y: 80.,
+        width: 960.,
+        height: 540.,
+        maximized: false,
+    };
+    assert!(
+        !controller.remember_window(window),
+        "default mode keeps nothing"
+    );
+    controller.action("windowLaunch", json!("position"))?;
+    assert!(controller.remember_window(window));
+    assert!(
+        !controller.remember_window(window),
+        "unchanged bounds are not rewritten"
+    );
+    drop(controller);
+    let mut controller = test_controller(profile.path())?;
+    assert_eq!(controller.ui.window_launch, WindowLaunch::Position);
+    assert_eq!(controller.saved_window, Some(window));
+    controller.action("windowLaunch", json!("default"))?;
+    controller.action("windowLaunch", json!("unknown"))?;
+    drop(controller);
+    let controller = test_controller(profile.path())?;
+    assert_eq!(controller.ui.window_launch, WindowLaunch::Default);
+    assert_eq!(controller.saved_window, None);
+    Ok(())
+}

@@ -26,6 +26,7 @@ use super::{
         tooltip,
     },
     window_layout::COMPACT_WIDTH,
+    window_memory::WindowLaunch,
 };
 
 pub(super) struct SearchJump {
@@ -110,6 +111,7 @@ impl PlayerView {
                     "freePick",
                     "titlebarOpacity",
                     "transportOpacity",
+                    "windowLaunch",
                     "language",
                 ][..],
             ),
@@ -764,6 +766,40 @@ impl PlayerView {
                     ))
                     .child(self.opacity_setting("titlebarOpacity", ui.titlebar_opacity, cx))
                     .child(self.opacity_setting("transportOpacity", ui.transport_opacity, cx)),
+            )
+            .child(
+                card(palette)
+                    .id("find-window-launch")
+                    .anchor_scroll(self.search_anchor("settings.appearance.windowLaunch"))
+                    .child(heading(
+                        ui.label("settings.appearance.windowLaunch"),
+                        palette,
+                    ))
+                    .child(
+                        div()
+                            .text_color(palette.muted)
+                            .child(ui.label("settings.appearance.windowLaunchDescription")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(WindowLaunch::ALL.map(|mode| {
+                                command(
+                                    text_button(
+                                        item_id("window-launch", mode.id()),
+                                        ui.label(mode.label()),
+                                        palette,
+                                        ui.window_launch == mode,
+                                    ),
+                                    "windowLaunch",
+                                    json!(mode.id()),
+                                    true,
+                                    cx,
+                                )
+                            })),
+                    ),
             )
             .child(
                 card(palette)

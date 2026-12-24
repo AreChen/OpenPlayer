@@ -682,6 +682,11 @@
       "chrome": "Fenstersteuerung",
       "titlebarOpacity": "Hintergrunddeckkraft der Titelleiste",
       "transportOpacity": "Hintergrunddeckkraft der Wiedergabesteuerung und Plugin-Fenster",
+      "windowLaunch": "Fenstergröße beim Start",
+      "windowLaunchDescription": "Öffnet das Hauptfenster so, wie Sie es verlassen haben. Eine gespeicherte Größe bleibt beim Öffnen eines Videos erhalten; Strg+H passt das Fenster weiterhin an das Video an. Unter Wayland wird nur die Größe wiederhergestellt",
+      "windowDefault": "Standard (1280×720)",
+      "windowSize": "Größe merken",
+      "windowPosition": "Größe und Position merken",
       "languages": {
         "system": "Automatisch",
         "en-US": "English",

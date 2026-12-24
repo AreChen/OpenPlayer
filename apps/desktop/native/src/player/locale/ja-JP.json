@@ -682,6 +682,11 @@
       "chrome": "ウィンドウ操作",
       "titlebarOpacity": "タイトルバーの背景の不透明度",
       "transportOpacity": "再生コントロールとプラグインパネルの背景の不透明度",
+      "windowLaunch": "起動時のウィンドウサイズ",
+      "windowLaunchDescription": "メインウィンドウを前回閉じたときの状態で開きます。動画を開いても記憶したサイズを保ち、Ctrl+H で引き続き動画に合わせられます。Wayland ではサイズのみ復元します",
+      "windowDefault": "既定（1280×720）",
+      "windowSize": "サイズを記憶",
+      "windowPosition": "サイズと位置を記憶",
       "languages": {
         "system": "自動",
         "en-US": "English",

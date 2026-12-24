@@ -3,7 +3,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use anyhow::{Context, Result, bail};
 #[cfg(windows)]
 use gpui::Window;
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, TitlebarOptions, WindowOptions};
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -39,6 +39,7 @@ mod video;
 mod video;
 mod widgets;
 mod window_layout;
+mod window_memory;
 
 use self::{controller::Controller, player_view::PlayerView, video::VideoRenderer};
 
@@ -218,12 +219,15 @@ fn run_player() -> Result<()> {
         rx
     };
     app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
+        let (launch, saved) = controller::window_memory();
+        let (window_bounds, restored) = window_memory::launch_bounds(launch, saved, cx);
+        #[cfg(windows)]
+        let maximize = matches!(window_bounds, gpui::WindowBounds::Maximized(_));
         let window = cx.open_window(
             WindowOptions {
                 // A visible video must retain its presentation cadence after focus changes.
                 inactive_frame_interval: None,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(gpui::WindowDecorations::Client),
                 #[cfg(target_os = "macos")]
@@ -239,6 +243,12 @@ fn run_player() -> Result<()> {
             move |window, cx| {
                 #[cfg(target_os = "macos")]
                 window.set_native_titlebar_visibility(false);
+                // The first ShowWindow may follow the launcher's show command
+                // instead of WS_MAXIMIZE; zoom maximizes on first show.
+                #[cfg(windows)]
+                if maximize {
+                    window.zoom_window();
+                }
                 let main_id = gpui::Window::window_handle(window).window_id();
                 cx.on_window_closed(move |cx, id| {
                     if id == main_id {
@@ -260,6 +270,9 @@ fn run_player() -> Result<()> {
                     #[cfg(windows)]
                     {
                         player.video_preparation = preparation;
+                    }
+                    if restored {
+                        player.keep_restored_window_size();
                     }
                     if let Some(address) = stream {
                         player.send("submitStream", serde_json::Value::String(address), cx);

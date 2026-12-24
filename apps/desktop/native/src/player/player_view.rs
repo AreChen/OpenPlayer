@@ -193,7 +193,10 @@ impl PlayerView {
         let owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             owner
-                .update(cx, |v, cx| v.may_close_after_exports(window, cx))
+                .update(cx, |v, cx| {
+                    v.remember_window(window, cx);
+                    v.may_close_after_exports(window, cx)
+                })
                 .unwrap_or(true)
         });
         // GPUI Fast coalesces requests made while a native HWND is still
@@ -261,6 +264,7 @@ impl PlayerView {
             if let Some(renderer) = &mut view.renderer {
                 renderer.display_changed(window);
             }
+            view.remember_window(window, cx);
             view.schedule_window_fit(cx)
         })
         .detach();
@@ -716,6 +720,20 @@ impl PlayerView {
         }
     }
 
+    /// A remembered window size wins over fitting the first video.
+    pub(super) fn keep_restored_window_size(&self) {
+        self.manually_resized.set(true);
+    }
+
+    fn remember_window(&mut self, window: &Window, cx: &Context<Self>) {
+        if let Some(saved) = super::window_memory::SavedWindow::capture(window.window_bounds())
+            && self.controller.remember_window(saved)
+        {
+            // The sampling loop flushes the debounced settings write.
+            self.schedule_samples(cx);
+        }
+    }
+
     fn request_window_fit(&mut self, cx: &Context<Self>) {
         self.manually_resized.set(false);
         self.fit_pending = self.ui.video_aspect_ratio.is_some();
@@ -1164,6 +1182,10 @@ impl PlayerView {
     ) {
         if kind != "contextItem" {
             self.send(kind, value, cx);
+            if kind == "windowLaunch" {
+                // Save the current window right away instead of waiting for a move.
+                self.remember_window(window, cx);
+            }
             return;
         }
         match value.as_str() {

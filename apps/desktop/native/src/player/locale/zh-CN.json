@@ -682,6 +682,11 @@
       "chrome": "窗口控件",
       "titlebarOpacity": "标题栏背景不透明度",
       "transportOpacity": "播放控件与插件面板背景不透明度",
+      "windowLaunch": "启动时的窗口大小",
+      "windowLaunchDescription": "按上次关闭时的样子重新打开主窗口。打开视频时保留记住的大小，Ctrl+H 仍可让窗口适配视频。Wayland 下只恢复大小",
+      "windowDefault": "默认（1280×720）",
+      "windowSize": "记住大小",
+      "windowPosition": "记住大小和位置",
       "languages": {
         "system": "自动",
         "en-US": "English",

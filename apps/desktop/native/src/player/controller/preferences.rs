@@ -28,6 +28,8 @@ pub(super) const SUBTITLE_STYLE: &str = "nativeSubtitleStyle";
 pub(super) const FRAME_GENERATION_RESOLUTION: &str = "nativeFrameGenerationResolution";
 pub(super) const NEURAL_RENDERING: &str = "nativeNeuralRendering";
 pub(super) const COMPUTE_GPUS: &str = "nativeComputeGpus";
+pub(super) const WINDOW_LAUNCH: &str = "windowLaunchMode";
+pub(super) const WINDOW_BOUNDS: &str = "nativeWindowBounds";
 pub(super) const DEFAULT_TITLEBAR_OPACITY: f64 = 0.42;
 pub(super) const DEFAULT_TRANSPORT_OPACITY: f64 = 0.70;
 
@@ -179,6 +181,8 @@ impl Preferences {
                 FRAME_GENERATION_RESOLUTION,
                 NEURAL_RENDERING,
                 COMPUTE_GPUS,
+                WINDOW_LAUNCH,
+                WINDOW_BOUNDS,
             ],
         )
     }
