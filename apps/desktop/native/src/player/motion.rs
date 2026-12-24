@@ -1,7 +1,55 @@
 use std::time::Duration;
 
-use gpui::Window;
-use gpui_ce_motion::{Easing, Frame, Motion, MotionState, Target, Transition};
+use gpui::{SharedString, Window};
+use gpui_ce_motion::{Easing, Frame, Motion, MotionState, MotionValue, Target, Transition};
+
+// Just the displayed settings copy changes. Keep the actual labels intact for
+// search, accessibility, input values, commands and plugin requests.
+#[derive(Default)]
+pub(super) struct LanguageReveal(Option<MotionValue>);
+
+impl LanguageReveal {
+    pub(super) fn start(&mut self, now: Duration) {
+        let mut progress = MotionValue::new(0.);
+        progress.animate(
+            1.,
+            Transition::Tween(Duration::from_millis(320), Easing::EaseOut),
+            now,
+        );
+        self.0 = Some(progress);
+    }
+
+    pub(super) fn advance(&mut self, now: Duration, reduced: bool) -> bool {
+        let Some(state) = &mut self.0 else {
+            return false;
+        };
+        if reduced || !state.sample(now, false).is_animating() {
+            self.0 = None;
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn display(&self, label: SharedString) -> SharedString {
+        let Some(state) = &self.0 else { return label };
+        let progress = state.get().clamp(0., 1.);
+        let prefix = (label.chars().count() as f64 * progress) as usize;
+        let phase = (10. * progress) as usize;
+        const SYMBOLS: [char; 6] = ['#', '+', '×', '/', '·', '≡'];
+        label
+            .chars()
+            .enumerate()
+            .map(|(index, ch)| {
+                if index < prefix || ch.is_whitespace() {
+                    ch
+                } else {
+                    SYMBOLS[(index + phase) % SYMBOLS.len()]
+                }
+            })
+            .collect::<String>()
+            .into()
+    }
+}
 
 const MENU_TRANSITION: Transition = Transition::Tween(Duration::from_millis(150), Easing::EaseOut);
 
@@ -109,6 +157,26 @@ pub(super) fn request_frame(frame: Frame, window: &mut Window) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_reveal_is_shared_retargetable_and_respects_reduced_motion() {
+        let mut reveal = LanguageReveal::default();
+        let display = |r: &LanguageReveal| r.display("字幕 語言".into());
+        assert_eq!(display(&reveal), "字幕 語言");
+        reveal.start(time(20));
+        assert!(reveal.advance(time(20), false));
+        assert_eq!(display(&reveal), "#+ /·");
+        assert!(reveal.advance(time(180), false));
+        assert!(display(&reveal).starts_with("字幕 "));
+        reveal.start(time(190));
+        assert_eq!(display(&reveal), "#+ /·");
+        assert!(!reveal.advance(time(511), false));
+        assert_eq!(display(&reveal), "字幕 語言");
+        reveal.start(time(520));
+        assert!(!reveal.advance(time(521), true));
+        assert_eq!(display(&reveal), "字幕 語言");
+        assert!(!reveal.advance(time(530), false));
+    }
 
     fn time(ms: u64) -> Duration {
         Duration::from_millis(ms)

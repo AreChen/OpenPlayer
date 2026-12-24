@@ -1,69 +1,122 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use serde_json::Value;
-#[cfg(windows)]
-use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 
-static ENGLISH: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("locale/en-US.json")).expect("valid native English labels")
-});
-static SPANISH: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("locale/es-ES.json")).expect("valid native Spanish labels")
-});
-static CHINESE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("locale/zh-CN.json")).expect("valid native Chinese labels")
-});
+// One registry for the settings picker, MCP input validation, search and embedded resources.
+macro_rules! languages {
+    ($($tag:literal),+ $(,)?) => {
+        pub(super) const LANGUAGES: &[&str] = &[$($tag),+];
 
-pub(super) fn resolve_language(language: &str) -> &'static str {
-    match language {
-        "zh-CN" => "zh-CN",
-        "es-ES" => "es-ES",
-        "en-US" => "en-US",
-        #[cfg(unix)]
-        _ => {
-            let name = ["LC_ALL", "LC_MESSAGES", "LANG"]
-                .iter()
-                .filter_map(std::env::var_os)
-                .find(|value| !value.is_empty());
-            if let Some(value) = name {
-                let value = value.to_string_lossy().to_ascii_lowercase();
-                if value.starts_with("zh") {
-                    "zh-CN"
-                } else if value.starts_with("es") {
-                    "es-ES"
-                } else {
-                    "en-US"
-                }
-            } else {
-                "en-US"
+        fn resource(id: &str) -> &'static Arc<Value> {
+            match id {
+                $($tag => {
+                    static DATA: LazyLock<Arc<Value>> = LazyLock::new(|| {
+                        Arc::new(serde_json::from_str(include_str!(concat!("locale/", $tag, ".json")))
+                            .expect(concat!("valid labels for ", $tag)))
+                    });
+                    &DATA
+                })+
+                _ => unreachable!("unresolved language"),
             }
         }
-        #[cfg(windows)]
-        _ => {
-            const PRIMARY_LANGUAGE_MASK: u16 = 0x03ff;
-            const LANG_CHINESE: u16 = 0x04;
-            const LANG_SPANISH: u16 = 0x0a;
-            let ui_language = unsafe { GetUserDefaultUILanguage() };
-            match ui_language & PRIMARY_LANGUAGE_MASK {
-                LANG_CHINESE => "zh-CN",
-                LANG_SPANISH => "es-ES",
-                _ => "en-US",
-            }
-        }
-    }
+    };
 }
 
-pub(super) fn labels(language: &str) -> &'static Value {
-    match resolve_language(language) {
-        "zh-CN" => &CHINESE,
-        "es-ES" => &SPANISH,
-        _ => &ENGLISH,
+languages!(
+    "en-US", "zh-CN", "zh-Hant", "ja-JP", "ko-KR", "es-ES", "pt-BR", "fr-FR", "de-DE"
+);
+
+pub(super) fn supported(id: &str) -> bool {
+    id == "system" || LANGUAGES.contains(&id)
+}
+
+fn match_locale(tag: &str) -> Option<&'static str> {
+    let mut parts = tag.split(['.', '@']).next()?.split(['-', '_']);
+    let language = parts.next()?;
+    if language.eq_ignore_ascii_case("zh") {
+        for part in parts {
+            if ["Hant", "TW", "HK", "MO"]
+                .iter()
+                .any(|s| part.eq_ignore_ascii_case(s))
+            {
+                return Some("zh-Hant");
+            }
+            if part.eq_ignore_ascii_case("Hans") {
+                break;
+            }
+        }
+        return Some("zh-CN");
     }
+    LANGUAGES.iter().copied().find(|id| {
+        id.split_once('-')
+            .is_some_and(|(primary, _)| language.eq_ignore_ascii_case(primary))
+    })
+}
+
+pub(super) fn resolve_language(language: &str) -> &'static str {
+    static SYSTEM: LazyLock<&str> = LazyLock::new(|| {
+        sys_locale::get_locales()
+            .find_map(|tag| match_locale(&tag))
+            .unwrap_or("en-US")
+    });
+    if language == "system" || language.is_empty() {
+        return *SYSTEM;
+    }
+    LANGUAGES
+        .iter()
+        .copied()
+        .find(|id| *id == language)
+        .or_else(|| match_locale(language))
+        .unwrap_or("en-US")
+}
+
+pub(super) fn labels(language: &str) -> Arc<Value> {
+    Arc::clone(resource(resolve_language(language)))
 }
 
 pub(super) fn label(language: &str, key: &str) -> &'static str {
     key.split('.')
-        .try_fold(labels(language), |labels, part| labels.get(part))
+        .try_fold(
+            resource(resolve_language(language)).as_ref(),
+            |labels, part| labels.get(part),
+        )
         .and_then(Value::as_str)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_selection_uses_script_before_region() {
+        for (tag, expected) in [
+            ("zh_TW.UTF-8", "zh-Hant"),
+            ("zh-hk", "zh-Hant"),
+            ("zh-MO", "zh-Hant"),
+            ("zh-Hant-CN", "zh-Hant"),
+            ("zh-Hans-HK", "zh-CN"),
+            ("zh-SG", "zh-CN"),
+            ("es-MX", "es-ES"),
+            ("pt_PT.UTF-8", "pt-BR"),
+            ("de-AT", "de-DE"),
+            ("ja-JP", "ja-JP"),
+            ("ko", "ko-KR"),
+            ("fr-CA", "fr-FR"),
+            ("esoteric", "en-US"),
+            ("C", "en-US"),
+        ] {
+            assert_eq!(resolve_language(tag), expected);
+        }
+        let picker = &resource("en-US")["settings"]["appearance"]["languages"];
+        assert_eq!(picker.as_object().unwrap().len(), LANGUAGES.len() + 1);
+        assert!(!supported("es-MX"));
+        assert!(supported("system"));
+        for &tag in LANGUAGES {
+            assert!(supported(tag));
+            assert_eq!(resolve_language(tag), tag);
+            assert!(Arc::ptr_eq(&labels(tag), &labels(tag)));
+            assert!(!label(tag, &format!("settings.appearance.languages.{tag}")).is_empty());
+        }
+    }
 }

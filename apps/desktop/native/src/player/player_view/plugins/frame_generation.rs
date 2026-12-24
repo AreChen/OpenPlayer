@@ -312,12 +312,13 @@ impl PlayerView {
                 }
             }
             let mut options = Settings::default();
+            let language = crate::player::locale::resolve_language(&self.ui.language);
             let components: Vec<_> = manifest
                 .video_settings
                 .iter()
                 .enumerate()
                 .map(|(index, setting)| {
-                    let mut control = setting.control(false);
+                    let mut control = setting.control_for_locale(language);
                     if let Some(value) = saved.get(&control.id) {
                         control.set_value(value);
                     }
@@ -372,7 +373,8 @@ impl PlayerView {
         else {
             return;
         };
-        let mut control = setting.control(false);
+        let mut control =
+            setting.control_for_locale(crate::player::locale::resolve_language(&self.ui.language));
         if control.set_value(&value).is_none() {
             return;
         }
@@ -399,23 +401,19 @@ impl PlayerView {
         if plugin.video_settings.is_empty() {
             return div();
         }
-        let chinese = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = crate::player::locale::resolve_language(&self.ui.language);
         let items: Vec<_> = plugin
             .video_settings
             .iter()
             .map(|option| {
-                let mut c = option.control(chinese);
+                let mut c = option.control_for_locale(language);
                 if let Some(value) = panel.form.values.get(&c.id) {
                     c.set_value(value);
                 }
                 Component::Control(c)
             })
             .collect();
-        let mut devices = vec![if chinese {
-            "自动".to_string()
-        } else {
-            "Auto".to_string()
-        }];
+        let mut devices = vec![self.ui.label("settings.picture.auto").to_string()];
         if let Some(Ok(adapters)) = &self.plugins.compute_adapters {
             devices.extend(
                 adapters

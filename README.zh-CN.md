@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer 与紫色环形行星"></p>
 
 <p align="center"><strong>用 Rust 和 libmpv 构建的开源桌面影音播放器。</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.5.0">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="docs/architecture/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">MIT 许可证</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.5.0">下载 OpenPlayer</a> · <a href="https://player.playones.com/">官网</a> · <a href="README.md">English</a> · <a href="docs/architecture/README.md">项目架构</a> · <a href="docs/architecture/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">GPLv3</a></p>
 
 ## 播放
 
@@ -78,3 +78,11 @@ cargo run --locked -p openplayer-desktop -- "/path/to/your/video.mp4"
 ```
 
 [Rust 插件 SDK](docs/plugins/native-sdk.md) · [官方插件](https://github.com/AreChen/openplayer-plugins/tree/main/native) · [播放与窗口验证](docs/architecture/regression-checks.md) · [原生依赖与许可](docs/native-deps/README.md) · [反馈问题](https://github.com/AreChen/OpenPlayer/issues)
+
+## 贡献者与许可证
+
+特别感谢 [TuXEKRO](https://github.com/TuXEKRO) 提交 OpenPlayer 首个外部 PR，为播放器带来[西班牙语支持（#9）](https://github.com/AreChen/OpenPlayer/pull/9)。欢迎查看[全部贡献者](https://github.com/AreChen/OpenPlayer/graphs/contributors)，也欢迎[参与翻译](CONTRIBUTING.md)。
+
+从 3.6.0 起，OpenPlayer 采用 [GNU 通用公共许可证第 3 版](LICENSE)（`GPL-3.0-only`）。允许商业使用和销售。分发受 GPL 约束的版本（包括修改后的版本）时，须保留适用的声明，并按照 GPL 向接收者提供对应源码。
+
+[发布页](https://github.com/AreChen/OpenPlayer/releases)提供各版本对应的源码。此前按 MIT 发布的版本仍适用原条款，原版权与许可声明见 [NOTICE](NOTICE)。[原生依赖](docs/native-deps/README.md)和独立分发的插件另有各自的许可说明。

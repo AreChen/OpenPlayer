@@ -3,7 +3,7 @@ name = "openplayer-plugin-preview"
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "MIT"
+license = "GPL-3.0-only"
 
 # Prevhost loads only this small, read-only extension. Keep the playback
 # engine, plugin runtimes, networking and player state out of the process.

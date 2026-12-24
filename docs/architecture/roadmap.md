@@ -8,6 +8,14 @@ Opening a file should start playback with minimal overhead. OpenPlayer starts li
 
 ## Releases and current work
 
+### 3.6.0 · In development
+
+- Match the website’s nine UI languages across the desktop, official plugins and installer. Keep playback and drafts during language changes. Credit the [Spanish contribution](https://github.com/AreChen/OpenPlayer/pull/9) in [release notes](../releases/v3.6.0.md).
+- Add platform and architecture requirements to plugins. Show compatible results by default. An opt-in view should explain unavailable items and prevent installation. Use the same checks for local packages, updates, activation and AI tools. Unknown hardware and missing optional models should remain discoverable.
+- Port AI subtitles to macOS and Linux and test on real devices. LSFG4, XeFG and DLSS NR remain Windows-only until separate platform validation. Linux GPU presentation is outside this release.
+
+### Earlier milestones
+
 The [3.0.0 development and local acceptance plan](roadmap-3.0.md) covers the features originally proposed for 2.6.0. The maintainer tests local builds before publication.
 
 | Version | Scope |

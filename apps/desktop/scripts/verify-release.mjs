@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
@@ -34,6 +35,21 @@ function cargoLockPackageVersion(source, packageName) {
 }
 
 const workspaceToml = await readText("Cargo.toml");
+// Keep package metadata, About and the bundled GNU text consistent.
+const license = "GPL-3.0-only";
+for (const path of ["Cargo.toml", "tools/windows-mpv-pack/Cargo.toml", "tools/windows-plugin-preview/Cargo.toml", "tools/windows-thumbnail-provider/Cargo.toml"]) {
+  if (matchVersion(await readText(path), /^license = "([^"]+)"$/m, path) !== license) {
+    fail(`unexpected license in ${path}`);
+  }
+}
+const gpl = (await readText("LICENSE")).replaceAll("\r\n", "\n");
+if (createHash("sha256").update(gpl).digest("hex") !== "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986") {
+  fail("LICENSE must match the GNU GPLv3 text");
+}
+const notice = await readText("NOTICE");
+if (!notice.includes(license) || !notice.includes("MIT License") || !notice.includes("OpenPlayer contributors")) {
+  fail("NOTICE must retain the OpenPlayer attribution and original MIT notice");
+}
 const cargoLock = await readText("Cargo.lock");
 const macosDmgScript = await readText("apps/desktop/scripts/build-macos-dmg.sh");
 const semverPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -43,6 +59,9 @@ if (!members) fail("missing Cargo workspace members");
 const inherited = [];
 for (const [, directory] of members.matchAll(/"([^"]+)"/g)) {
   const manifest = await readText(`${directory}/Cargo.toml`);
+  if (!/^license\.workspace\s*=\s*true\s*$/m.test(manifest)) {
+    fail("missing workspace license in " + directory);
+  }
   if (/^version\.workspace\s*=\s*true\s*$/m.test(manifest)) {
     inherited.push(matchVersion(manifest, /^name\s*=\s*"([^"]+)"/m, directory));
   }

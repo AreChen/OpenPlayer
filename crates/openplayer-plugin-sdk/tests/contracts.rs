@@ -46,6 +46,141 @@ fn round_trip_preserves_identity_labels_and_commands() {
     let parsed = PluginManifest::from_json(json.as_bytes()).unwrap();
     assert_eq!(parsed, original);
     assert_eq!(parsed.name.get(true), "字幕大小");
+    assert_eq!(
+        serde_json::to_value(parsed.name).unwrap(),
+        json!({"en":"Subtitle size","zhCn":"字幕大小"})
+    );
+}
+
+#[test]
+fn optional_platforms_narrow_portable_packages_on_both_apis() {
+    for mut manifest in [
+        subtitles(),
+        PluginManifest::from_json(include_bytes!("../examples/smart-capture-v3.opplugin.json"))
+            .unwrap(),
+    ] {
+        assert!(manifest.platforms.is_empty());
+        assert!(!manifest.to_json().unwrap().contains("\"platforms\""));
+        assert!(manifest.supports_platform("linux-arm64"));
+        manifest.runtime = Some(Runtime::Wasm);
+        manifest.platforms = vec!["macos-arm64".into(), "windows-arm64".into()];
+        let parsed = PluginManifest::from_json(manifest.to_json().unwrap().as_bytes()).unwrap();
+        assert_eq!(parsed, manifest);
+        assert!(parsed.supports_platform("macos-arm64"));
+        assert!(parsed.supports_platform("windows-arm64"));
+        assert!(!parsed.supports_platform("macos-x64"));
+        assert!(!parsed.supports_platform("linux-arm64"));
+    }
+}
+
+#[test]
+fn platforms_require_exact_distinct_targets() {
+    let mut manifest = serde_json::to_value(subtitles()).unwrap();
+    let targets = json!([
+        "windows-x64",
+        "windows-arm64",
+        "macos-x64",
+        "macos-arm64",
+        "linux-x64",
+        "linux-arm64"
+    ]);
+    manifest["platforms"] = targets;
+    assert!(PluginManifest::from_json(manifest.to_string().as_bytes()).is_ok());
+    manifest["platforms"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("windows-x64"));
+    assert!(PluginManifest::from_json(manifest.to_string().as_bytes()).is_err());
+    for invalid in [
+        json!(null),
+        json!("linux-x64"),
+        json!(["Windows-x64"]),
+        json!(["linux-x86"]),
+        json!(["macos-arm64", "windows-x64", "macos-arm64"]),
+    ] {
+        manifest["platforms"] = invalid;
+        assert!(PluginManifest::from_json(manifest.to_string().as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn platform_declarations_cannot_expand_native_or_service_support() {
+    for runtime in [Runtime::Native, Runtime::Service] {
+        let mut manifest = PluginManifest {
+            runtime: Some(runtime),
+            ..Default::default()
+        };
+        assert!(manifest.supports_platform("windows-x64"));
+        assert!(!manifest.supports_platform("windows-arm64"));
+        manifest.platforms = vec!["linux-x64".into()];
+        assert!(!manifest.supports_platform("linux-x64"));
+        assert!(!manifest.supports_platform("windows-x64"));
+    }
+}
+
+#[test]
+fn manifest_translations_support_sparse_and_legacy_packages() {
+    let mut manifest = subtitles();
+    manifest.name = serde_json::from_value(json!({"ko":"자막"})).unwrap();
+    let parsed = PluginManifest::from_json(manifest.to_json().unwrap().as_bytes()).unwrap();
+    assert_eq!(parsed.name.get(false), "자막");
+    assert_eq!(parsed.name.get(true), "자막");
+    assert_eq!(parsed.actions[0].label.for_locale("zh-Hant"), "重置");
+    assert_eq!(parsed.actions[0].label.for_locale("ja-JP"), "Reset");
+
+    let mut v3 =
+        PluginManifest::from_json(include_bytes!("../examples/smart-capture-v3.opplugin.json"))
+            .unwrap();
+    v3.tools[0].description = serde_json::from_value(json!({"fr":"Enregistrer"})).unwrap();
+    let parsed = PluginManifest::from_json(v3.to_json().unwrap().as_bytes()).unwrap();
+    assert_eq!(
+        parsed.tools[0].description.for_locale("de-DE"),
+        "Enregistrer"
+    );
+}
+
+#[test]
+fn all_locales_have_stable_lookup_and_search_order() {
+    let json = json!({
+        "de":"de", "ptBr":"pt", "zhHant":"繁", "en":"en", "ja":"ja",
+        "ko":"ko", "es":"es", "fr":"fr","zhCn":"简"
+    });
+    let mut text: LocalizedText = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&text).unwrap(), json);
+    let locales = [
+        "en-US", "zh-CN", "zh-Hant", "ja-JP", "ko-KR", "es-ES", "pt-BR", "fr-FR", "de-DE",
+    ];
+    let expected = ["en", "简", "繁", "ja", "ko", "es", "pt", "fr", "de"];
+    assert_eq!(locales.map(|locale| text.for_locale(locale)), expected);
+    assert!(text.translations().eq(expected));
+    text.zh_cn.clear();
+    assert_eq!(text.for_locale("zh-CN"), "繁");
+    assert_eq!(text.for_locale("unknown"), "en");
+    text.en.clear();
+    text.zh_hant.clear();
+    assert_eq!(text.for_locale("zh-CN"), "ja");
+}
+
+#[test]
+fn every_supplied_translation_must_be_valid() {
+    let mut manifest = serde_json::to_value(subtitles()).unwrap();
+    for invalid in [
+        json!({}),
+        json!({"unsupported":"x"}),
+        json!({"en":"ok","ja":null}),
+        json!({"en":"ok","zhCn":""}),
+        json!({"ko":" "}),
+        json!({"en":"ok","ptBr":"a\nb"}),
+        json!({"en":"ok","de":"x".repeat(257)}),
+    ] {
+        manifest["name"] = invalid;
+        assert!(PluginManifest::from_json(manifest.to_string().as_bytes()).is_err());
+    }
+    manifest["name"] = json!({"fr":"Sous-titres"});
+    manifest["description"] = json!({"en":"ok","ja":"字".repeat(256)});
+    assert!(PluginManifest::from_json(manifest.to_string().as_bytes()).is_ok());
+    manifest["description"]["ja"] = json!("字".repeat(257));
+    assert!(PluginManifest::from_json(manifest.to_string().as_bytes()).is_err());
 }
 
 #[test]
@@ -505,6 +640,7 @@ fn subscriptions_require_a_wasm_runtime_and_playback_read() {
         view: View {
             minimum_host_version: "2.1.0".into(),
             placement: Placement::Sidebar,
+            localized: false,
             events: vec![PlaybackEvent::Loaded],
         },
     };

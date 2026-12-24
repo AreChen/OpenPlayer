@@ -50,6 +50,7 @@ Var ReuseMpv
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
+!include /CHARSET=UTF8 "openplayer-locales.nsh"
 
 LangString OpenPlayerFinishLaunch ${LANG_ENGLISH} "Launch OpenPlayer now"
 LangString OpenPlayerFinishLaunch ${LANG_SIMPCHINESE} "立即打开 OpenPlayer"
@@ -231,6 +232,9 @@ Section "OpenPlayer" SEC_PLAYER
 !ifndef LITE_UPDATE
   File /oname=zstd-LICENSE.txt "${ZSTD_LICENSE}"
 !endif
+  File /oname=OpenPlayer-LICENSE.txt "${PLAYER_LICENSE}"
+  File /oname=OpenPlayer-NOTICE.txt "${PLAYER_NOTICE}"
+  File /oname=libmpv-LGPL-3.0.txt "${MPV_LGPL3}"
   File /oname=libmpv-LICENSE.LGPL "${MPV_LICENSE}"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -305,6 +309,9 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\${MEDIA_CLASS}"
   !insertmacro UnregisterMediaExtensions
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  Delete "$INSTDIR\licenses\OpenPlayer-LICENSE.txt"
+  Delete "$INSTDIR\licenses\OpenPlayer-NOTICE.txt"
+  Delete "$INSTDIR\licenses\libmpv-LGPL-3.0.txt"
   Delete "$INSTDIR\licenses\libmpv-LICENSE.LGPL"
   Delete "$INSTDIR\licenses\zstd-LICENSE.txt"
   RMDir "$INSTDIR\licenses"

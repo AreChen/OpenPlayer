@@ -108,7 +108,7 @@ impl PlayerView {
     pub(in crate::player) fn track_plugin_controls(&self, cx: &Context<Self>) -> Option<Div> {
         let registry = self.plugins.registry.as_ref()?;
         let palette = self.palette;
-        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = locale::resolve_language(&self.ui.language);
         let active = self.plugins.active_track_plugin.as_deref();
         let buttons: Vec<_> = registry
             .plugins()
@@ -128,7 +128,7 @@ impl PlayerView {
                     })
             })
             .map(|(plugin, glyph, action)| {
-                let label = action.label.get(chinese).to_owned();
+                let label = action.label.for_locale(language).to_owned();
                 let expanded = active == Some(plugin.id.as_str())
                     && action.command.panel() == Some(NativePanel::SubtitleStyle);
                 command(

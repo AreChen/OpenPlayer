@@ -61,6 +61,23 @@ impl PluginRegistry {
 }
 
 pub(super) fn check_host(manifest: &PluginManifest) -> Result<bool, String> {
+    check_version(manifest)?;
+    if !manifest.supports_platform(crate::catalog::current_platform()) {
+        return Err(
+            if matches!(manifest.runtime, Some(Runtime::Native | Runtime::Service)) {
+                "This runtime requires Windows x64".into()
+            } else {
+                format!("Supported platforms: {}", manifest.platforms.join(", "))
+            },
+        );
+    }
+    Ok(manifest
+        .actions
+        .iter()
+        .any(|a| matches!(a.command, HostAction::OpenView { .. })))
+}
+
+pub(super) fn check_version(manifest: &PluginManifest) -> Result<(), String> {
     let minimum = PluginRegistry::minimum_host_version(manifest)?;
     if minimum
         .cmp_precedence(&semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap())
@@ -68,10 +85,7 @@ pub(super) fn check_host(manifest: &PluginManifest) -> Result<bool, String> {
     {
         return Err(format!("requires OpenPlayer {minimum} or newer"));
     }
-    Ok(manifest
-        .actions
-        .iter()
-        .any(|a| matches!(a.command, HostAction::OpenView { .. })))
+    Ok(())
 }
 
 pub(super) fn check_exports(module: &Module) -> Result<(), String> {
@@ -295,6 +309,13 @@ impl PluginRegistry {
                 _ => None,
             })
             .context("unknown view")?;
+        if !view.localized {
+            ensure!(
+                !matches!(request.event, ViewEvent::LanguageChanged),
+                "language refresh not subscribed"
+            );
+            request.locale = None;
+        }
         if let ViewEvent::BrowserOpen { path, folder } = &request.event {
             use openplayer_plugin_sdk::PanelSlot;
             let slot = if *folder {

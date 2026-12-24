@@ -30,7 +30,7 @@ fn default_enable() -> bool {
 
 fn describe(m: &PluginManifest, registry: &PluginRegistry) -> Value {
     json!({"id":m.id,"version":m.version,"name":m.name,"repository":m.repository,"permissions":m.permissions,
-        "ai":m.ai.as_ref().is_some_and(|a|a.supported),
+        "platforms":m.platforms,"ai":m.ai.as_ref().is_some_and(|a|a.supported),
         "installed":registry.plugin(&m.id).map(|p|&p.version)})
 }
 

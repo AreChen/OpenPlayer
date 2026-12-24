@@ -30,7 +30,7 @@ impl PlayerView {
         let Some(registry) = &self.plugins.registry else {
             return vec![];
         };
-        let zh = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = locale::resolve_language(&self.ui.language);
         let mut result = Vec::new();
         for plugin in registry
             .plugins()
@@ -46,8 +46,8 @@ impl PlayerView {
                 result.push(Entry {
                     plugin: plugin.id.clone(),
                     action: action.id.clone(),
-                    name: plugin.name.get(zh).to_owned(),
-                    label: action.label.get(zh).to_owned(),
+                    name: plugin.name.for_locale(language).to_owned(),
+                    label: action.label.for_locale(language).to_owned(),
                     glyph: plugin_icon(plugin, panel.icon),
                 });
             }

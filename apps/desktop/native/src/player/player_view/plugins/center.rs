@@ -33,7 +33,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Arc<catalog::InstallProgress> {
         let tracker = Arc::new(catalog::InstallProgress::default());
-        let zh = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = crate::player::locale::resolve_language(&self.ui.language);
         let center = &mut self.plugins.center;
         let name = center
             .entries
@@ -41,7 +41,7 @@ impl PlayerView {
             .map(|e| &e.manifest)
             .find(|m| m.id == id)
             .or_else(|| self.plugins.registry.as_ref()?.plugin(id))
-            .map(|m| m.name.get(zh))
+            .map(|m| m.name.for_locale(language))
             .unwrap_or(id)
             .to_owned();
         center.installation = Some(Installation {
@@ -174,36 +174,47 @@ fn matches_listing(item: &Listing, tags: &[&str], query: &crate::player::search:
         return true;
     }
     let m = &item.manifest;
-    let mut terms = vec![
-        m.id.as_str(),
-        m.name.get(false),
-        m.name.get(true),
-        m.author.as_deref().unwrap_or(""),
-        &m.version,
-    ];
+    let mut terms = vec![m.id.as_str(), m.author.as_deref().unwrap_or(""), &m.version];
+    terms.extend(m.name.translations());
     if let Some(description) = &m.description {
-        terms.extend([description.get(false), description.get(true)]);
+        terms.extend(description.translations());
     }
     for action in &m.actions {
-        terms.extend([action.label.get(false), action.label.get(true)]);
+        terms.extend(action.label.translations());
     }
     for tool in &m.tools {
-        terms.extend([
-            tool.id.as_str(),
-            tool.description.get(false),
-            tool.description.get(true),
-        ]);
+        terms.push(&tool.id);
+        terms.extend(tool.description.translations());
     }
     terms.extend(m.provides.iter().map(|offer| offer.capability.as_str()));
     for tag in tags {
         let key = format!("search.{tag}");
         terms.extend(
-            ["zh-CN", "en-US", "es-ES"].map(|lang| crate::player::locale::label(lang, &key)),
+            crate::player::locale::LANGUAGES
+                .iter()
+                .map(|lang| crate::player::locale::label(lang, &key)),
         );
     }
     let source = item.source();
     terms.push(&source);
     query.matches(&terms.join(" "))
+}
+
+#[test]
+fn catalog_search_includes_translated_names_actions_and_tags() {
+    use crate::player::search::Query;
+    let mut listing = Listing::example(
+        include_bytes!("../../../../../../../tools/plugin-cli/examples/inspector/manifest.json"),
+        &[],
+    )
+    .unwrap();
+    listing.manifest.name.ja = "検査".into();
+    listing.manifest.actions[0].label.fr = "Examiner".into();
+    let tag = crate::player::locale::label("de-DE", "search.tools");
+    assert!(!tag.is_empty());
+    let query = Query::new(&format!("検査 examiner {tag}"));
+    assert!(matches_listing(&listing, &["tools"], &query));
+    assert!(!matches_listing(&listing, &[], &query));
 }
 
 enum CatalogEvent {
@@ -217,6 +228,7 @@ pub(super) struct Center {
     installation: Option<Installation>,
     category: usize,
     show_sources: bool,
+    show_all_platforms: bool,
     pub(super) sources: Vec<String>,
     entries: Vec<Listing>,
     confirm: Option<String>,
@@ -288,7 +300,7 @@ impl PlayerView {
                     if tx.send(CatalogEvent::Started(source.clone())).is_err() {
                         break;
                     }
-                    let result = catalog::discover(&source);
+                    let result = catalog::discover_all(&source);
                     if tx.send(CatalogEvent::Finished(result)).is_err() {
                         break;
                     }
@@ -376,6 +388,7 @@ impl PlayerView {
         }
         match op {
             "sources" => state.show_sources = !state.show_sources,
+            "platforms" => state.show_all_platforms = !state.show_all_platforms,
             "category" => {
                 state.category = CATEGORIES
                     .iter()
@@ -456,6 +469,7 @@ impl PlayerView {
                         .parse::<usize>()
                         .ok()
                         .and_then(|i| state.entries.get(i))
+                        .filter(|item| item.compatible())
                         .cloned()
                     else {
                         return;
@@ -695,15 +709,23 @@ impl PlayerView {
                     )),
             )
             .child(
-                row().children(CATEGORIES.iter().enumerate().map(|(n, tag)| {
-                    b(
-                        "category",
-                        tag,
-                        self.ui.label(&format!("search.{tag}")).to_string(),
-                        n == state.category,
+                row()
+                    .child(b(
+                        "platforms",
+                        "",
+                        tr("showAllPlatforms"),
+                        state.show_all_platforms,
                         true,
-                    )
-                })),
+                    ))
+                    .children(CATEGORIES.iter().enumerate().map(|(n, tag)| {
+                        b(
+                            "category",
+                            tag,
+                            self.ui.label(&format!("search.{tag}")).to_string(),
+                            n == state.category,
+                            true,
+                        )
+                    })),
             )
             .when(state.show_sources, |d| {
                 d.child(
@@ -822,8 +844,12 @@ impl PlayerView {
                     .child(tr("versions")),
             );
         }
-        let zh = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = crate::player::locale::resolve_language(&self.ui.language);
         for (index, item) in state.entries.iter().enumerate() {
+            let compatible = item.compatible();
+            if !compatible && !state.show_all_platforms {
+                continue;
+            }
             let plugin = &item.manifest;
             let tags = categories(plugin);
             if (state.category != 0 && !tags.contains(&CATEGORIES[state.category]))
@@ -839,7 +865,15 @@ impl PlayerView {
                 .and_then(|r| r.plugin(&plugin.id));
             let upgrade = matches!(self.plugins.updates.get(&plugin.id),Some(UpdateStatus::Available(u)) if u.version == plugin.version)
                 && installed.is_some_and(|m| m.repository == plugin.repository);
-            let action = if upgrade {
+            let action = if !compatible {
+                b(
+                    "install",
+                    &index.to_string(),
+                    tr("unsupportedPlatform"),
+                    false,
+                    false,
+                )
+            } else if upgrade {
                 b(
                     "upgrade",
                     &plugin.id,
@@ -890,7 +924,7 @@ impl PlayerView {
                                     .flex_1()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(plugin.name.get(zh).to_string()),
+                                    .child(plugin.name.for_locale(language).to_string()),
                             )
                             .child(action),
                     )
@@ -910,6 +944,16 @@ impl PlayerView {
                         item.source(),
                         compatibility(plugin)
                     )))
+                    .when(!compatible, |el| {
+                        let note =
+                            if matches!(plugin.runtime, Some(Runtime::Native | Runtime::Service)) {
+                                tr("requiresWindows")
+                            } else {
+                                tr("supportedPlatforms")
+                                    .replace("{platforms}", &plugin.platforms.join(", "))
+                            };
+                        el.child(div().text_color(p.accent).text_size(px(12.)).child(note))
+                    })
                     .child(row().children(self.ai_tool_badge(plugin)).children(
                         tags.iter().filter(|tag| **tag != "ai").map(|tag| {
                             div()
@@ -923,7 +967,11 @@ impl PlayerView {
                         }),
                     ))
                     .when_some(plugin.description.as_ref(), |d, desc| {
-                        d.child(div().text_size(px(13.)).child(desc.get(zh).to_string()))
+                        d.child(
+                            div()
+                                .text_size(px(13.))
+                                .child(desc.for_locale(language).to_string()),
+                        )
                     })
                     .child(
                         div()

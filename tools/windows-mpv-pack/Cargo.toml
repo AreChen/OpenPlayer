@@ -3,7 +3,7 @@ name = "openplayer-mpv-pack"
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "MIT"
+license = "GPL-3.0-only"
 
 # Packaging tools never enter the desktop dependency graph.
 [workspace]

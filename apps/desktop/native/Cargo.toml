@@ -33,6 +33,7 @@ anyhow = "1"
 gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false }
 gpui-platform = { package = "gpui-fast-platform", version = "=0.1.23", default-features = false }
 gpui-base = { version = "=1.0.0", default-features = false, features = ["gpui-fast"] }
+sys-locale = "0.3.2"
 gpui-ce-motion = { version = "=0.4.0", default-features = false }
 hex = "0.4"
 getrandom = "0.4"

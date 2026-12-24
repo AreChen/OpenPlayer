@@ -146,6 +146,8 @@ export class PackageSmokeHost {
   }
 
   async install(path, version) {
+    const [major, minor] = version.split(".").map(Number);
+    const checkNotices = major > 3 || (major === 3 && minor >= 6);
     switch (extname(path)) {
       case ".exe": {
         this.installDirectory = join(this.directory, "installed");
@@ -157,6 +159,11 @@ export class PackageSmokeHost {
         this.packageKind = "nsis";
         await stat(join(this.installDirectory, "libmpv-2.dll"));
         await stat(join(this.installDirectory, "licenses", "libmpv-LICENSE.LGPL"));
+        if (checkNotices) {
+          for (const name of ["OpenPlayer-LICENSE.txt", "OpenPlayer-NOTICE.txt", "libmpv-LGPL-3.0.txt"]) {
+            await stat(join(this.installDirectory, "licenses", name));
+          }
+        }
         const contents = await readdir(this.installDirectory);
         if (contents.some((name) => /webview|tauri|wry/i.test(name))) {
           throw new Error(`Unexpected web runtime in NSIS install: ${contents.join(", ")}`);
@@ -173,6 +180,10 @@ export class PackageSmokeHost {
         this.binary = (await capture("dpkg", ["-L", this.deb]))
           .split("\n").find((file) => /^\/usr\/bin\/openplayer(-desktop)?$/.test(file));
         if (!this.binary) throw new Error("The Debian package did not install the player executable.");
+        if (checkNotices) {
+          await stat("/usr/share/doc/open-player/copyright");
+          await stat("/usr/share/doc/open-player/NOTICE");
+        }
         break;
       case ".AppImage":
         this.packageKind = "appimage";
@@ -185,6 +196,10 @@ export class PackageSmokeHost {
         this.installDirectory = join(this.directory, "Applications", "OpenPlayer.app");
         this.binary = join(this.installDirectory, "Contents", "MacOS", "openplayer-desktop");
         await this.copyFromDmg(path);
+        if (checkNotices) {
+          await stat(join(this.installDirectory, "Contents", "Resources", "LICENSE"));
+          await stat(join(this.installDirectory, "Contents", "Resources", "NOTICE"));
+        }
         break;
       default:
         throw new Error(`Unsupported package: ${path}`);

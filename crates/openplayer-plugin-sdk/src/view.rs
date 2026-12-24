@@ -38,6 +38,9 @@ pub struct View {
     pub placement: Placement,
     #[serde(default)]
     pub events: Vec<PlaybackEvent>,
+    /// Opt in to locale tags and a read-only refresh when the UI language changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub localized: bool,
 }
 
 impl View {
@@ -46,6 +49,9 @@ impl View {
             semver::Version::parse(&self.minimum_host_version).map_err(|e| e.to_string())?;
         if version < semver::Version::new(2, 1, 0) || version.major > 3 {
             return Err("native views require a 2.x or 3.x host from 2.1.0".into());
+        }
+        if self.localized && version < semver::Version::new(3, 6, 0) {
+            return Err("localized views require host 3.6".into());
         }
         if self.placement == Placement::VideoExport
             && (version < semver::Version::new(3, 4, 0)
@@ -90,6 +96,7 @@ impl View {
 pub enum ViewEvent {
     #[default]
     Open,
+    LanguageChanged,
     Tool {
         request: crate::ToolRequest,
     },
@@ -118,6 +125,8 @@ pub enum ViewEvent {
 pub struct ViewRequest {
     pub action: String,
     pub chinese: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     pub event: ViewEvent,
     pub playback: Option<PlaybackContext>,
     pub fields: BTreeMap<String, String>,
@@ -125,6 +134,26 @@ pub struct ViewRequest {
     pub state: String,
     /// Most recent allowed save for this plugin.
     pub preference: Option<String>,
+}
+
+pub(crate) const LOCALES: [&str; 9] = [
+    "en-US", "zh-CN", "zh-Hant", "ja-JP", "ko-KR", "es-ES", "pt-BR", "fr-FR", "de-DE",
+];
+
+impl ViewRequest {
+    /// Column order for compact guest tables: en, zhCn, zhHant, ja, ko, es, ptBr, fr, de.
+    pub fn language_index(&self) -> usize {
+        LOCALES
+            .iter()
+            .position(|&id| self.language() == id)
+            .unwrap_or_default()
+    }
+
+    pub fn language(&self) -> &str {
+        self.locale
+            .as_deref()
+            .unwrap_or(if self.chinese { "zh-CN" } else { "en-US" })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -816,6 +845,42 @@ pub fn dispatch_view(bytes: &[u8], handle: fn(ViewRequest) -> ViewResponse) -> V
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn language_refresh_has_no_click_or_storage_authority() {
+        let mut request = ViewRequest {
+            chinese: true,
+            ..Default::default()
+        };
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("locale")
+                .is_none()
+        );
+        assert_eq!(request.language(), "zh-CN");
+        request.event = ViewEvent::LanguageChanged;
+        request.locale = Some("fr-FR".into());
+        assert_eq!(request.language_index(), 7);
+        assert_eq!(
+            serde_json::to_value(&request).unwrap()["event"]["type"],
+            "languageChanged"
+        );
+        let mut response = ViewResponse::default();
+        response.label("Préférences");
+        assert!(response.validate(&request, &[]).is_ok());
+        response.save = Some("changed".into());
+        assert!(response.validate(&request, &[Permission::Storage]).is_err());
+        response.save = None;
+        response.command = Some(ViewCommand::PlayStream {
+            url: "https://example.org/".into(),
+        });
+        assert!(
+            response
+                .validate(&request, &[Permission::OpenStream])
+                .is_err()
+        );
+    }
 
     fn card_validity(item: serde_json::Value) -> [bool; 3] {
         [

@@ -242,7 +242,10 @@ impl CatalogRequest {
             && !(matches!(&self.action, Read)
                 && matches!(
                     event,
-                    ViewEvent::Open | ViewEvent::BrowserOpen { .. } | ViewEvent::Playback { .. }
+                    ViewEvent::Open
+                        | ViewEvent::LanguageChanged
+                        | ViewEvent::BrowserOpen { .. }
+                        | ViewEvent::Playback { .. }
                 ))
         {
             return Err("Catalog mutation requires an explicit action".into());

@@ -4,11 +4,64 @@ use serde::{Deserialize, Serialize};
 
 use crate::{API_VERSION, ImageFormat, RecordingEncoding, RecordingFormat, SubtitleStyleSetting};
 
+/// Manifest text with at least one translation. Empty Rust fields are omitted on the wire.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalizedText {
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub en: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub zh_cn: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub zh_hant: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub ja: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub ko: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub es: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub pt_br: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub fr: String,
+    #[serde(
+        deserialize_with = "translation",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub de: String,
+}
+
+// Distinguish an omitted translation from an explicitly empty JSON string.
+fn translation<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    if text.is_empty() {
+        return Err(serde::de::Error::custom("empty translation"));
+    }
+    Ok(text)
 }
 
 impl LocalizedText {
@@ -16,21 +69,62 @@ impl LocalizedText {
         Self {
             en: en.into(),
             zh_cn: zh_cn.into(),
+            ..Self::default()
         }
     }
 
     pub fn get(&self, is_chinese: bool) -> &str {
-        if is_chinese { &self.zh_cn } else { &self.en }
+        self.for_locale(if is_chinese { "zh-CN" } else { "en-US" })
+    }
+
+    /// Prefer the requested locale, then the other Chinese script for Chinese,
+    /// then the first available translation in the order used by `translations`.
+    pub fn for_locale(&self, locale: &str) -> &str {
+        let preferred = match locale {
+            "zh-CN" if self.zh_cn.is_empty() => &self.zh_hant,
+            "zh-CN" => &self.zh_cn,
+            "zh-Hant" if self.zh_hant.is_empty() => &self.zh_cn,
+            "zh-Hant" => &self.zh_hant,
+            "ja-JP" => &self.ja,
+            "ko-KR" => &self.ko,
+            "es-ES" => &self.es,
+            "pt-BR" => &self.pt_br,
+            "fr-FR" => &self.fr,
+            "de-DE" => &self.de,
+            _ => &self.en,
+        };
+        if preferred.is_empty() {
+            self.translations().next().unwrap_or_default()
+        } else {
+            preferred
+        }
+    }
+
+    /// Iterate declared translations in stable fallback order, independent of JSON key order.
+    pub fn translations(&self) -> impl Iterator<Item = &str> {
+        [
+            &self.en,
+            &self.zh_cn,
+            &self.zh_hant,
+            &self.ja,
+            &self.ko,
+            &self.es,
+            &self.pt_br,
+            &self.fr,
+            &self.de,
+        ]
+        .into_iter()
+        .map(String::as_str)
+        .filter(|text| !text.is_empty())
     }
 
     pub(crate) fn valid(&self) -> bool {
         self.valid_with_limit(256)
     }
 
-    fn valid_with_limit(&self, limit: usize) -> bool {
-        [&self.en, &self.zh_cn]
-            .into_iter()
-            .all(|s| human_text(s, limit))
+    pub(crate) fn valid_with_limit(&self, limit: usize) -> bool {
+        let mut translations = self.translations().peekable();
+        translations.peek().is_some() && translations.all(|text| human_text(text, limit))
     }
 }
 
@@ -346,6 +440,15 @@ impl PluginRepository {
     }
 }
 
+const PLUGIN_PLATFORMS: [&str; 6] = [
+    "windows-x64",
+    "windows-arm64",
+    "macos-x64",
+    "macos-arm64",
+    "linux-x64",
+    "linux-arm64",
+];
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginManifest {
@@ -361,6 +464,9 @@ pub struct PluginManifest {
     pub repository: Option<PluginRepository>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
+    /// Optional target allowlist. Empty leaves only the runtime's platform restrictions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_settings: Vec<crate::VideoSetting>,
     /// Ordered output multipliers for native interpolation. Empty selects the API 2 defaults.
@@ -409,6 +515,16 @@ pub(crate) fn identifier(text: &str) -> bool {
 }
 
 impl PluginManifest {
+    /// Check a target such as `macos-arm64` against the runtime and package declarations.
+    pub fn supports_platform(&self, target: &str) -> bool {
+        if matches!(self.runtime, Some(Runtime::Native | Runtime::Service))
+            && target != "windows-x64"
+        {
+            return false;
+        }
+        self.platforms.is_empty() || self.platforms.iter().any(|platform| platform == target)
+    }
+
     pub fn interpolation_factors(&self) -> &[FrameGenerationFactor] {
         use FrameGenerationFactor::*;
         if self.frame_generation_factors.is_empty() {
@@ -431,6 +547,13 @@ impl PluginManifest {
             return Err("expected a dotted lowercase plugin ID".into());
         }
         semver::Version::parse(&self.version).map_err(|err| err.to_string())?;
+        if self.platforms.len() > PLUGIN_PLATFORMS.len()
+            || self.platforms.iter().enumerate().any(|(i, target)| {
+                !PLUGIN_PLATFORMS.contains(&target.as_str()) || self.platforms[..i].contains(target)
+            })
+        {
+            return Err("expected distinct, supported plugin platforms".into());
+        }
         if !self.name.valid() || !(1..=32).contains(&self.actions.len()) {
             return Err("expected a localized plugin name and 1–32 actions".into());
         }

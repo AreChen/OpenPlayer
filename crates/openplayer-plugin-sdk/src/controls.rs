@@ -160,30 +160,70 @@ pub struct VideoSetting {
     pub widget: Widget,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zh_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub localized_options: Vec<crate::LocalizedText>,
 }
 impl VideoSetting {
     pub fn control(&self, chinese: bool) -> Control {
+        self.control_for_locale(if chinese { "zh-CN" } else { "en-US" })
+    }
+
+    /// Option indices stay fixed when the displayed language changes.
+    pub fn control_for_locale(&self, locale: &str) -> Control {
         let mut widget = self.widget.clone();
-        if chinese
-            && !self.zh_options.is_empty()
-            && let Widget::Select { options, .. } | Widget::SegmentedControl { options, .. } =
-                &mut widget
+        if let Widget::Select { options, .. } | Widget::SegmentedControl { options, .. } =
+            &mut widget
         {
-            options.clone_from(&self.zh_options);
+            if !self.localized_options.is_empty() {
+                *options = self
+                    .localized_options
+                    .iter()
+                    .map(|o| o.for_locale(locale).to_owned())
+                    .collect();
+            } else if matches!(locale, "zh-CN" | "zh-Hant") && !self.zh_options.is_empty() {
+                options.clone_from(&self.zh_options);
+            }
         }
         Control {
             id: self.id.clone(),
-            label: self.label.get(chinese).into(),
+            label: self.label.for_locale(locale).into(),
             tooltip: self
                 .tooltip
                 .as_ref()
-                .map_or(String::new(), |t| t.get(chinese).into()),
+                .map_or(String::new(), |t| t.for_locale(locale).into()),
             widget,
         }
     }
     pub(crate) fn valid(&self) -> bool {
-        (self.zh_options.is_empty()
-            || matches!(&self.widget,Widget::Select{options,..}|Widget::SegmentedControl{options,..} if options.len()==self.zh_options.len()))
+        let option_count = match &self.widget {
+            Widget::Select { options, .. } | Widget::SegmentedControl { options, .. } => {
+                options.len()
+            }
+            _ => 0,
+        };
+        if !self.localized_options.is_empty() {
+            if self.localized_options.len() != option_count
+                || !self
+                    .localized_options
+                    .iter()
+                    .all(|o| o.valid_with_limit(512))
+                || !crate::view::LOCALES
+                    .iter()
+                    .all(|lang| self.control_for_locale(lang).valid())
+            {
+                return false;
+            }
+            // Validate the base widget and legacy zhOptions even if they are shadowed.
+            let mut base = self.clone();
+            base.localized_options.clear();
+            return base.valid();
+        }
+        (self.zh_options.is_empty() || self.zh_options.len() == option_count)
+            && self.label.valid_with_limit(512)
+            && self
+                .tooltip
+                .as_ref()
+                .is_none_or(|t| t.valid_with_limit(512))
             && self.control(false).valid()
             && self.control(true).valid()
     }
@@ -193,6 +233,52 @@ impl VideoSetting {
 mod tests {
     use super::*;
     use crate::{Component, ViewRequest, ViewResponse};
+
+    #[test]
+    fn localized_options_preserve_indices_and_reject_ambiguous_translations() {
+        let mut setting: VideoSetting = serde_json::from_value(serde_json::json!({
+            "id":"style", "label":{"en":"Style"},
+            "widget":{"kind":"select","index":1,"options":["Natural", "Cinema"]},
+            "localizedOptions":[{"en":"Natural","de":"Natürlich"},{"en":"Cinema","de":"Kino"}]
+        }))
+        .unwrap();
+        assert!(setting.valid());
+        let control = setting.control_for_locale("de-DE");
+        assert_eq!(control.value().as_deref(), Some("1"));
+        assert!(matches!(control.widget, Widget::Select { options, .. } if options[1] == "Kino"));
+        setting.localized_options[0].de = "Kino".into();
+        assert!(!setting.valid());
+        setting.localized_options.pop();
+        assert!(!setting.valid());
+    }
+
+    #[test]
+    fn video_labels_and_tooltips_resolve_and_validate_independently() {
+        let mut setting: VideoSetting = serde_json::from_value(serde_json::json!({
+            "id":"mode",
+            "label":{"en":"Mode","zhHant":"模式","es":"Modo"},
+            "tooltip":{"en":"Choose a mode","fr":"Choisir un mode"},
+            "widget":{"kind":"select","index":0,"options":["Auto"]},
+            "zhOptions":["自动"]
+        }))
+        .unwrap();
+        assert!(setting.valid());
+        let control = setting.control_for_locale("es-ES");
+        assert_eq!(control.label, "Modo");
+        assert_eq!(control.tooltip, "Choose a mode");
+        assert_eq!(control.widget, setting.control(false).widget);
+        let chinese = setting.control_for_locale("zh-Hant");
+        assert_eq!(chinese, setting.control(true));
+        assert_eq!(chinese.label, "模式");
+        assert_ne!(chinese.widget, control.widget);
+        setting.label.es = "x".repeat(513);
+        assert!(!setting.valid());
+        setting.label.es.pop();
+        assert!(setting.valid());
+        setting.tooltip.as_mut().unwrap().fr = "a\nb".into();
+        assert!(!setting.valid());
+    }
+
     #[test]
     fn fields_are_bounded_and_ids_share_a_namespace() {
         let mut c = Control {

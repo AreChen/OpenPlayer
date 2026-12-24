@@ -159,6 +159,8 @@ pub(super) struct Version {
     pub license: String,
     pub repository: String,
     pub releases_url: String,
+    pub contributors_url: String,
+    pub license_url: String,
 }
 
 #[derive(Clone, Debug)]

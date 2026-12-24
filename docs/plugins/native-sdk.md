@@ -1,6 +1,59 @@
 # Rust plugin SDK 3
 
-This guide describes the local SDK 3.4.0 development build. For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
+This guide describes the local SDK 3 development build. For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
+
+## Licensing
+
+The SDK crate in OpenPlayer 3.6.0 uses [GPL-3.0-only](../../LICENSE), as does the host. The [original MIT notice](../../NOTICE) remains with earlier contributions. When distributing a plugin that incorporates SDK code, check the terms for the combined work, including source availability and third-party licenses. An entry in the plugin catalog does not grant a license to redistribute external models, drivers or vendor libraries.
+
+## Platform compatibility
+
+OpenPlayer 3.6 accepts an optional `platforms` array in API 2 and API 3 manifests. For example, `"platforms": ["macos-x64", "macos-arm64"]` restricts a Wasm package to macOS. Use each target at most once, with the exact spelling shown below.
+
+| OS | x64 | ARM64 |
+| --- | --- | --- |
+| Windows | `windows-x64` | `windows-arm64` |
+| macOS | `macos-x64` | `macos-arm64` |
+| Linux | `linux-x64` | `linux-arm64` |
+
+Omit `platforms` to support every target allowed by the runtime. The SDK omits an empty list when serializing. `manifest.supports_platform("linux-x64")` checks both the declared targets and runtime limits. Native DLLs and service executables still require `windows-x64`, even if the list includes other targets. Hosts before 3.6 reject the new key. Set `minimumHostVersion` to at least `3.6.0` for API 3 packages that declare it.
+
+## Localized manifest text
+
+OpenPlayer 3.6 accepts one or more translations per [`LocalizedText`](../../crates/openplayer-plugin-sdk/src/manifest.rs) in API 2 and API 3 packages. Each name, description, action label, setting label, video tooltip and tool description can supply a different set of translations. For example, a plugin can declare `"name": {"ja":"字幕"}` and an action can declare `"label": {"en":"Open","zhCn":"打开","zhHant":"開啟","ja":"開く"}`.
+
+| JSON key | Player locale |
+| --- | --- |
+| `en` | `en-US` |
+| `zhCn` | `zh-CN` |
+| `zhHant` | `zh-Hant` |
+| `ja` | `ja-JP` |
+| `ko` | `ko-KR` |
+| `es` | `es-ES` |
+| `ptBr` | `pt-BR` |
+| `fr` | `fr-FR` |
+| `de` | `de-DE` |
+
+`text.for_locale("zh-Hant")` first looks for `zhHant`, then `zhCn`. Simplified Chinese uses the reverse order. Other locales look for their exact key. If a match is unavailable, the first translation in table order wins, regardless of JSON key order. `text.translations()` iterates only supplied values in that same order. `VideoSetting::control_for_locale` resolves labels and tooltips independently. For a select or segmented control, supply one `localizedOptions` entry per base option in the same order. Each entry is a `LocalizedText`. Option names must remain distinct in every language. Without this array, both Chinese scripts use `zhOptions` when supplied.
+
+Omit unavailable translations. The manifest validator rejects unknown keys, empty objects, blank strings and control characters. Each translation can use up to 256 UTF-8 bytes, or 768 for the plugin description and 512 for native video labels and tooltips.
+
+`LocalizedText::new(en, zh_cn)` keeps the original two-key JSON shape. `get(false)` and `get(true)` select English and Simplified Chinese respectively with the same fallback rules. When constructing a value in Rust, use `LocalizedText { fr: "Ouvrir".into(), ..Default::default() }` to omit the other keys. Hosts before 3.6 require both `en` and `zhCn` and reject extra keys. For an API 3 package that uses the extended format, set `minimumHostVersion` to at least `3.6.0`.
+
+### Responding to language changes in Wasm views
+
+To receive the current UI language in a [view request](../../crates/openplayer-plugin-sdk/src/view.rs), set `localized` on each participating `openView` action. Its view requires a minimum host of 3.6.0 and the existing `nativeView` permission.
+
+~~~json
+{
+  "type": "openView",
+  "view": { "minimumHostVersion": "3.6.0", "localized": true }
+}
+~~~
+
+Use `label.for_locale(request.language())` for manifest text. A guest with its own translation table can use `request.language_index()` as the zero-based index in the table above. When the UI language changes, handle `ViewEvent::LanguageChanged` by returning the current view with translated text. Keep field IDs and user input stable. Treat this as a read-only refresh and avoid starting commands or saving preferences. The host can combine several changes while the view is busy.
+
+Views that omit `localized` continue to receive the original `chinese` flag without a `locale` field or language change events. The flag is true for both Chinese scripts. Without a locale, `request.language()` returns `zh-CN` or `en-US` according to that flag.
 
 ## API 3 manifests and tools
 
@@ -17,7 +70,7 @@ Every API 3 manifest declares `"apiVersion": 3`, a stable 3.x `minimumHostVersio
 
 For `"supported": true`, supply a relative `ai.skill` such as `SKILL.md` or `skills/example/SKILL.md` and at least one tool. The guide must be a single nonempty UTF-8 Markdown file up to 64 KiB. Use forward slashes and portable directory names. Links through the filesystem, parent components, script attachments and undeclared ZIP entries are rejected. Installation, activation and permission to share content with an assistant are separate decisions. A guide never authorizes access. The host must withdraw tools and guides on disable, revocation or uninstall.
 
-The [tool contract](../../crates/openplayer-plugin-sdk/src/tools.rs) supports up to 32 entries each in `tools`, `provides` and `requires`. Use lowercase IDs with dot-separated segments starting with a letter. Digits and hyphens are allowed after the initial letter. A tool has a unique `id`, a declared `action` ID, bilingual `description`, `permissions`, `inputSchema`, `outputSchema` and 1–8 examples with `input` and `output`. Include the action permission and any other permissions needed by that tool. Every permission must appear in the package manifest.
+The [tool contract](../../crates/openplayer-plugin-sdk/src/tools.rs) supports up to 32 entries each in `tools`, `provides` and `requires`. Use lowercase IDs with dot-separated segments starting with a letter. Digits and hyphens are allowed after the initial letter. A tool has a unique `id`, a declared `action` ID, localized `description`, `permissions`, `inputSchema`, `outputSchema` and 1–8 examples with `input` and `output`. Include the action permission and any other permissions needed by that tool. Every permission must appear in the package manifest.
 
 Both schemas are closed JSON objects. Supply `type: "object"`, `properties` and `additionalProperties: false`. List mandatory fields in `required`. Field types include `boolean`, `number`, `integer`, `string` (optional `enum` and `maxLength`), `array` (required `items`, optional `maxItems`) and nested closed objects. The [validator](../../crates/openplayer-plugin-sdk/src/tool_schema.rs) limits depth to eight levels below the root, properties to 64 per object, strings to 65,536 characters, arrays to 512 items and each encoded input or output to 256 KiB. It rejects unknown keywords and references.
 
@@ -343,7 +396,7 @@ sha256sum target/wasm32-unknown-unknown/release/{iptv,segment_export}.wasm
 
 ## Repository metadata and updates
 
-A manifest can declare an `author` string, a bilingual `description` and a public GitHub `repository`. Expand its row in **Settings → Plugins** to see this metadata and check for an update.
+A manifest can declare an `author` string, a localized `description` and a public GitHub `repository`. Expand its row in **Settings → Plugins** to see this metadata and check for an update.
 
 ```json
 {

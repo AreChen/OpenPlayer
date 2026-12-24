@@ -32,6 +32,7 @@ impl PlayerView {
         let Some(registry) = self.plugins.registry.as_ref() else {
             return;
         };
+        let language = crate::player::locale::resolve_language(&self.ui.language);
         for m in registry
             .plugins()
             .filter(|m| self.tool_access(registry, &m.id, true).is_ok())
@@ -39,7 +40,11 @@ impl PlayerView {
             for t in &m.tools {
                 let name = label(&m.id, &t.id);
                 if name.len() <= 64 && !list.iter().any(|v| v["name"] == name) {
-                    list.push(json!({"name":name,"description":t.description.en,"inputSchema":t.input_schema}));
+                    list.push(json!({
+                        "name": name,
+                        "description": t.description.for_locale(language),
+                        "inputSchema": t.input_schema,
+                    }));
                 }
             }
         }

@@ -150,8 +150,8 @@ impl PlayerView {
         let panel = self.plugins.video_effect_panel(effect)?;
         let choice = panel.selected()?;
         let plugin = self.plugins.registry.as_ref()?.plugin(&panel.plugin)?;
-        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
-        let mut name = plugin.name.get(chinese).to_string();
+        let language = locale::resolve_language(&self.ui.language);
+        let mut name = plugin.name.for_locale(language).to_string();
         if let Some(factor) = choice.factor() {
             name.push_str(&format!(" · {}×", factor.multiplier()));
         }
@@ -168,7 +168,7 @@ impl PlayerView {
         plugin: &PluginManifest,
         effect: VideoEffect,
         opened: bool,
-        chinese: bool,
+        language: &str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         use gpui::{Animation, AnimationExt};
@@ -189,7 +189,7 @@ impl PlayerView {
         };
         let label = self
             .engine_summary(effect)
-            .unwrap_or_else(|| self.control_name(plugin, chinese));
+            .unwrap_or_else(|| self.control_name(plugin, language));
         let button = icon_button_box(item_id("playback-plugin", &plugin.id), palette, opened)
             .relative()
             .child(icon(playback_icon(plugin), color, 17.))
@@ -233,12 +233,12 @@ impl PlayerView {
         let mut content = div().flex().flex_col().gap_2();
         let engines: Vec<_> = self.engines(effect).collect();
         if engines.len() > 1 {
-            let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+            let language = locale::resolve_language(&self.ui.language);
             let current = self.plugins.video_effect_panel(effect);
             content = content.child(div().flex().flex_wrap().gap_2().children(
                 engines.into_iter().map(|plugin| {
                     let id = plugin.id.clone();
-                    let mut name = plugin.name.get(chinese).to_string();
+                    let mut name = plugin.name.for_locale(language).to_string();
                     if current.is_some_and(|p| p.plugin == id && p.running()) {
                         name.push_str(" ●");
                     } else if self
@@ -289,7 +289,7 @@ impl PlayerView {
                     content = content.child(crate::player::widgets::status_line(
                         self.palette,
                         self.ui.label("plugins.effectBrowsing"),
-                        viewed.name.get(chinese).to_string(),
+                        viewed.name.for_locale(language).to_string(),
                         false,
                     ));
                 }
@@ -352,11 +352,11 @@ impl PlayerView {
 }
 
 impl PlayerView {
-    fn control_name(&self, plugin: &PluginManifest, chinese: bool) -> String {
+    fn control_name(&self, plugin: &PluginManifest, language: &str) -> String {
         match group_panel(plugin) {
             Some(NativePanel::FrameGeneration) => self.ui.label("plugins.xefgTitle").to_string(),
             Some(NativePanel::NeuralRendering) => self.ui.label("plugins.neuralGroup").to_string(),
-            _ => plugin.name.get(chinese).to_owned(),
+            _ => plugin.name.for_locale(language).to_owned(),
         }
     }
 
@@ -402,7 +402,7 @@ impl PlayerView {
         let Some(registry) = self.plugins.registry.as_ref() else {
             return Vec::new();
         };
-        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = locale::resolve_language(&self.ui.language);
         let mut groups = ToolbarGroups::default();
         registry
             .plugins()
@@ -414,7 +414,7 @@ impl PlayerView {
                 }
                 let button = toolbar_choice_button(
                     item_id("plugin-toolbar-choice", &plugin.id),
-                    self.control_name(plugin, chinese),
+                    self.control_name(plugin, language),
                     playback_icon(plugin),
                     visible,
                     self.palette,
@@ -624,7 +624,7 @@ impl PlayerView {
         direct: usize,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = locale::resolve_language(&self.ui.language);
         let current = self.plugins.playback_control_popup.as_ref();
         let palette = self.palette;
         self.toolbar_plugins()
@@ -644,7 +644,7 @@ impl PlayerView {
                 let id = item_id("playback-plugin", &plugin.id);
                 #[cfg(windows)]
                 if let Some(effect)=panel.and_then(video_effect) {
-                    return self.engine_button(plugin, effect, opened, chinese, cx);
+                    return self.engine_button(plugin, effect, opened, language, cx);
                 }
                 let (button, label) = if recording {
                     (
@@ -655,7 +655,7 @@ impl PlayerView {
                 } else {
                     (
                         icon_button(id, playback_icon(plugin), palette, opened),
-                        self.control_name(plugin,chinese).into(),
+                        self.control_name(plugin,language).into(),
                     )
                 };
                 command(
@@ -672,7 +672,7 @@ impl PlayerView {
     fn playback_overflow_rows(&self, window: &Window, cx: &Context<Self>) -> Div {
         let layout = self.playback_toolbar_layout(window.viewport_size().width);
         let palette = self.palette;
-        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = locale::resolve_language(&self.ui.language);
         div()
             .flex()
             .flex_col()
@@ -708,7 +708,7 @@ impl PlayerView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(self.control_name(plugin, chinese)),
+                                        .child(self.control_name(plugin, language)),
                                 )
                                 .child(icon("chevronRight", palette.muted, 13.)),
                             "choosePlaybackPlugin",
@@ -774,7 +774,7 @@ impl PlayerView {
             // No handlers, children, text or occlusion after logical close.
             return Some(shell.bg(color).h(last_height.min(height)));
         };
-        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = locale::resolve_language(&self.ui.language);
         let close = command(
             tooltip(
                 icon_button("close-plugin-control", "close", palette, false).size(px(28.)),
@@ -794,7 +794,7 @@ impl PlayerView {
             PlaybackControlPopup::Plugin { id, panel } => {
                 let plugin = self.plugins.registry.as_ref()?.plugin(id)?;
                 let content = div().flex().flex_col().gap_2();
-                let title = self.control_name(plugin, chinese);
+                let title = self.control_name(plugin, language);
                 #[cfg(windows)]
                 let effect = panel.and_then(video_effect);
                 #[cfg(windows)]
@@ -821,7 +821,7 @@ impl PlayerView {
                                 command(
                                     text_button(
                                         item_id("playback-plugin-action", &action.id),
-                                        action.label.get(chinese).to_owned(),
+                                        action.label.for_locale(language).to_owned(),
                                         palette,
                                         false,
                                     ),
@@ -995,6 +995,7 @@ mod tests {
                         view: View {
                             minimum_host_version: "3.1.0".into(),
                             placement: Placement::Workspace,
+                            localized: false,
                             events: vec![],
                         },
                     },

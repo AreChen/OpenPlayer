@@ -3,7 +3,7 @@ name = "openplayer-thumbnail"
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "MIT"
+license = "GPL-3.0-only"
 
 # Isolate the Shell extension and its probe from the desktop dependency graph.
 [workspace]

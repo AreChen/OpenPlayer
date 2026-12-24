@@ -8,6 +8,7 @@ use openplayer_plugin_sdk::Placement;
 
 struct GuestWindow {
     owner: WeakEntity<PlayerView>,
+    title: String,
     identity: Arc<()>,
 }
 
@@ -63,6 +64,7 @@ impl PlayerView {
         let owner = cx.weak_entity();
         let identity = session.identity.clone();
         let ticket = identity.clone();
+        let title = session.title.clone();
         let bounds = Bounds::centered(None, size(px(432.), px(520.)), cx);
         let task = cx.open_window(
             WindowOptions {
@@ -87,11 +89,19 @@ impl PlayerView {
                         })
                         .detach();
                         cx.observe(&parent, |_, _, cx| cx.notify()).detach();
-                        GuestWindow { owner, identity }
+                        GuestWindow {
+                            owner,
+                            identity,
+                            title,
+                        }
                     });
                 }
                 window.remove_window();
-                cx.new(|_| GuestWindow { owner, identity })
+                cx.new(|_| GuestWindow {
+                    owner,
+                    identity,
+                    title,
+                })
             },
         );
         cx.spawn(async move |player, cx| {
@@ -116,6 +126,12 @@ impl Render for GuestWindow {
             .update(cx, |player, cx| {
                 if !player.matches_guest(&self.identity) {
                     return None;
+                }
+                if let Some(session) = &player.plugins.view
+                    && self.title != session.title
+                {
+                    window.set_window_title(&session.title);
+                    self.title.clone_from(&session.title);
                 }
                 player.guest_panel(
                     player.clock.elapsed(),

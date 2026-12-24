@@ -11,6 +11,7 @@ contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 install -m755 "$target/release/openplayer-mcp" "$contents/MacOS/openplayer-mcp"
 install -m755 "$target/release/openplayer-desktop" "$contents/MacOS/openplayer-desktop"
+install -m644 LICENSE NOTICE "$contents/Resources/"
 install -m644 apps/desktop/native/icons/icon.icns "$contents/Resources/OpenPlayer.icns"
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

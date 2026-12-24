@@ -14,6 +14,9 @@
   "center": {
     "requiresHost": "需要 OpenPlayer {version} 或更高版本，当前为 {current}。请更新播放器或选择兼容的插件版本。",
     "unknownFeature": "无法识别插件字段值 {feature}。请检查插件版本，或联系作者确认兼容性。",
+    "showAllPlatforms": "显示所有平台",
+    "unsupportedPlatform": "平台不兼容",
+    "supportedPlatforms": "支持的平台为 {platforms}",
     "requiresWindows": "此插件需要 Windows x64。",
     "purge": "卸载并清理官方运行库和模型",
     "keep": "仅卸载插件",
@@ -683,7 +686,13 @@
         "system": "自动",
         "en-US": "English",
         "zh-CN": "简体中文",
-        "es-ES": "Español"
+        "es-ES": "Español",
+        "zh-Hant": "繁體中文",
+        "ja-JP": "日本語",
+        "ko-KR": "한국어",
+        "pt-BR": "Português (Brasil)",
+        "fr-FR": "Français",
+        "de-DE": "Deutsch"
       }
     },
     "playback": {
@@ -797,7 +806,9 @@
       "restartUpdate": "重启 OpenPlayer",
       "openInstaller": "打开安装程序",
       "updateInstallerOpened": "请退出 OpenPlayer，将磁盘映像中的应用复制到「应用程序」并替换旧版，然后重新打开。",
-      "openReleasePage": "打开发布页"
+      "openReleasePage": "打开发布页",
+      "contributors": "贡献者",
+      "viewLicense": "查看许可证"
     }
   },
   "media": {

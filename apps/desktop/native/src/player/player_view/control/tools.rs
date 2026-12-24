@@ -178,12 +178,7 @@ impl PlayerView {
                             return Ok(self.state());
                         }
                     }
-                    "language"
-                        if matches!(
-                            value.as_str(),
-                            Some("en-US" | "es-ES" | "zh-CN" | "system")
-                        ) =>
-                    {
+                    "language" if value.as_str().is_some_and(crate::player::locale::supported) => {
                         key
                     }
                     "loop" if matches!(value.as_str(), Some("off" | "one" | "all")) => key,

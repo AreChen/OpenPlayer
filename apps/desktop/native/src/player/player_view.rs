@@ -130,6 +130,7 @@ pub(super) struct PlayerView {
     chrome_motion: MotionState,
     panel_motion: MotionState,
     settings_entrance: Entrance<String>,
+    pub(super) language_reveal: super::motion::LanguageReveal,
     media_panel_entrance: Entrance<MediaPanel>,
     context_entrance: Entrance<MenuPosition>,
     decode_motion: MotionState,
@@ -316,6 +317,7 @@ impl PlayerView {
             chrome_motion: MotionState::default(),
             panel_motion: MotionState::default(),
             settings_entrance: Entrance::default(),
+            language_reveal: Default::default(),
             media_panel_entrance: Entrance::default(),
             context_entrance: Entrance::default(),
             decode_motion: MotionState::default(),
@@ -620,7 +622,15 @@ impl PlayerView {
             self.slider_drag = None;
             self.seek_preview = None;
         }
-        let transition = self.ui.timeline_generation != state.timeline_generation
+        let language_changed = self.ui.language != state.language;
+        let locale_changed = language_changed
+            && super::locale::resolve_language(&self.ui.language)
+                != super::locale::resolve_language(&state.language);
+        if locale_changed && self.ui.settings.is_some() && state.settings.is_some() {
+            self.language_reveal.start(self.clock.elapsed());
+        }
+        let transition = language_changed
+            || self.ui.timeline_generation != state.timeline_generation
             || self.ui.loaded != state.loaded
             || self.ui.loading != state.loading
             || self.ui.playing != state.playing
@@ -685,6 +695,9 @@ impl PlayerView {
         self.sync_playback_power(cx);
         self.sync_catalog_playback(cx);
         self.sync_text_track();
+        if locale_changed {
+            self.guest_language_changed();
+        }
         self.deliver_guest_events(view_events, cx);
         self.reconcile_track_plugin(cx);
         self.report_finished_recording(cx);
@@ -1568,6 +1581,13 @@ impl Render for PlayerView {
         }
         let reduced = self.reduced_motion || cx.reduce_motion();
         let now = self.clock.elapsed();
+        if self
+            .language_reveal
+            .advance(now, reduced || self.ui.settings.is_none())
+            && window.visibility().is_visible()
+        {
+            window.request_animation_frame();
+        }
         let chrome = self
             .chrome_motion
             .sample(chrome_transition(show_chrome, reduced), now, false);

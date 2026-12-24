@@ -44,7 +44,7 @@ impl PlayerView {
         })
     }
 
-    fn ai_tool_details(&self, plugin: &PluginManifest, enabled: bool, chinese: bool) -> Div {
+    fn ai_tool_details(&self, plugin: &PluginManifest, enabled: bool, language: &str) -> Div {
         let p = self.palette;
         let line = div()
             .flex()
@@ -98,7 +98,7 @@ impl PlayerView {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .child(t.description.get(chinese).to_owned()),
+                            .child(t.description.for_locale(language).to_owned()),
                     )
             }))
     }
@@ -216,7 +216,7 @@ impl PlayerView {
             return self.studio_page(cx);
         }
         let ui = &self.ui;
-        let chinese = locale::resolve_language(&ui.language) == "zh-CN";
+        let language = locale::resolve_language(&ui.language);
         let panel = div()
             .flex()
             .flex_col()
@@ -311,11 +311,11 @@ impl PlayerView {
                             .border_1()
                             .border_color(palette.line)
                             .child(
-                                self.plugin_summary(plugin, chinese, enabled, wide, progress, cx),
+                                self.plugin_summary(plugin, language, enabled, wide, progress, cx),
                             )
                             .when_some(motion, |card, motion| {
                                 card.child(motion.body(
-                                    self.plugin_details(plugin, enabled, chinese, wide, cx),
+                                    self.plugin_details(plugin, enabled, language, wide, cx),
                                     open,
                                 ))
                             })
@@ -332,7 +332,7 @@ impl PlayerView {
     fn plugin_summary(
         &self,
         plugin: &PluginManifest,
-        chinese: bool,
+        language: &str,
         enabled: bool,
         wide: bool,
         progress: f32,
@@ -340,7 +340,7 @@ impl PlayerView {
     ) -> Stateful<Div> {
         let palette = self.palette;
         let glyph = playback_controls::playback_icon(plugin);
-        let name = plugin.name.get(chinese).to_owned();
+        let name = plugin.name.for_locale(language).to_owned();
         let status = self.ui.label(if enabled {
             "plugins.enabled"
         } else {
@@ -443,7 +443,7 @@ impl PlayerView {
         &self,
         plugin: &PluginManifest,
         enabled: bool,
-        chinese: bool,
+        language: &str,
         wide: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -473,7 +473,7 @@ impl PlayerView {
                         {
                             ui.label("studio.stop").to_string()
                         } else {
-                            action.label.get(chinese).to_owned()
+                            action.label.for_locale(language).to_owned()
                         },
                         palette,
                         action.command.panel().is_some(),
@@ -499,10 +499,10 @@ impl PlayerView {
                     div()
                         .text_size(px(13.))
                         .line_height(px(19.))
-                        .child(description.get(chinese).to_owned()),
+                        .child(description.for_locale(language).to_owned()),
                 )
             })
-            .child(self.ai_tool_details(plugin, enabled, chinese))
+            .child(self.ai_tool_details(plugin, enabled, language))
             .when(!wide, |el| {
                 el.when_some(plugin.author.as_ref(), |el, author| {
                     el.child(
@@ -690,8 +690,14 @@ pub(super) fn plugin_diagnostic(language: &str, message: &str) -> String {
             label("center.unknownFeature").replace("{feature}", key)
         );
     }
-    if message == "This runtime requires Windows x64" {
-        return label("center.requiresWindows").into();
+    if let Some((prefix, platforms)) = message.split_once("Supported platforms: ") {
+        return format!(
+            "{prefix}{}",
+            label("center.supportedPlatforms").replace("{platforms}", platforms)
+        );
+    }
+    if let Some(prefix) = message.strip_suffix("This runtime requires Windows x64") {
+        return format!("{prefix}{}", label("center.requiresWindows"));
     }
     message.into()
 }

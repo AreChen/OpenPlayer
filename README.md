@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer beside a violet ringed planet"></p>
 
 <p align="center"><strong>An open-source desktop player for video and audio, built with Rust and libmpv.</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.5.0">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">MIT license</a></p>
+<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.5.0">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">GPLv3</a></p>
 
 ## Watch
 
@@ -78,3 +78,11 @@ cargo run --locked -p openplayer-desktop -- "/path/to/your/video.mp4"
 ```
 
 [Rust plugin SDK](docs/plugins/native-sdk.md) · [Official plugins](https://github.com/AreChen/openplayer-plugins/tree/main/native) · [Playback and window checks](docs/architecture/regression-checks.md) · [Native dependencies](docs/native-deps/README.md) · [Report an issue](https://github.com/AreChen/OpenPlayer/issues)
+
+## Contributors and license
+
+Thank you to [TuXEKRO](https://github.com/TuXEKRO) for OpenPlayer’s first external pull request, [Spanish language support (#9)](https://github.com/AreChen/OpenPlayer/pull/9). See [all contributors](https://github.com/AreChen/OpenPlayer/graphs/contributors) or [help translate OpenPlayer](CONTRIBUTING.md).
+
+Starting with 3.6.0, OpenPlayer is distributed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Commercial use and sale are permitted. If you distribute a version covered by the GPL, including a modified build, you must preserve the applicable notices and provide recipients with the corresponding source under the GPL.
+
+[Release archives](https://github.com/AreChen/OpenPlayer/releases) include the source for each tag. Earlier MIT releases retain their terms. See [NOTICE](NOTICE) for the original copyright and permission notice. [Native dependencies](docs/native-deps/README.md) and separately distributed plugins have their own licensing information.

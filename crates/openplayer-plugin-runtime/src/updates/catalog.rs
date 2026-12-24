@@ -117,10 +117,6 @@ impl LocalPackage {
             .map_err(anyhow::Error::msg)?;
         crate::views::check_host(&m).map_err(anyhow::Error::msg)?;
         let module = if let Some(runtime) = m.runtime {
-            ensure!(
-                cfg!(all(windows, target_arch = "x86_64")) || runtime == Runtime::Wasm,
-                "This runtime requires Windows x64"
-            );
             let data = read(
                 &format!("plugin.{}", runtime.extension()),
                 crate::module_limit(m.runtime),
@@ -175,7 +171,23 @@ pub fn source_name(value: &str) -> Result<String> {
 pub(super) fn verified(asset: &ReleaseAsset) -> bool {
     asset.file.digest.is_some() || asset.checksum.is_some()
 }
+pub fn current_platform() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "windows-x64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("macos", "x86_64") => "macos-x64",
+        ("macos", "aarch64") => "macos-arm64",
+        ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-arm64",
+        _ => "unknown",
+    }
+}
+
 impl Listing {
+    pub fn compatible(&self) -> bool {
+        self.manifest.supports_platform(current_platform())
+    }
+
     pub fn example(bytes: &'static [u8], wasm: &'static [u8]) -> Result<Self> {
         let manifest = PluginManifest::from_json(bytes).map_err(anyhow::Error::msg)?;
         ensure!(
@@ -221,6 +233,15 @@ mod index;
 
 /// Use one snapshot where available. Older sources can still publish individual releases.
 pub fn discover(source: &str) -> Result<Vec<Listing>> {
+    Ok(discover_all(source)?
+        .into_iter()
+        .filter(Listing::compatible)
+        .collect())
+}
+
+/// Include platform-incompatible listings for the optional Discover filter.
+/// These entries are still blocked before downloads, installation and loading.
+pub fn discover_all(source: &str) -> Result<Vec<Listing>> {
     let source = source_name(source)?;
     let client = github_release_client()?;
     if let Some(items) = index::fetch(&client, &source)? {
@@ -245,6 +266,7 @@ pub fn discover(source: &str) -> Result<Vec<Listing>> {
         std::cmp::Reverse(Version::parse(r.tag_name.trim_start_matches('v')).ok())
     });
     let mut visited = BTreeSet::new();
+    let mut unavailable = std::collections::BTreeMap::new();
     let mut failed = None;
     let mut count = 0;
     for release in releases {
@@ -281,11 +303,7 @@ pub fn discover(source: &str) -> Result<Vec<Listing>> {
                 )?;
                 let manifest = PluginManifest::from_json(&bytes).map_err(anyhow::Error::msg)?;
                 // An older release may still be compatible with this host or platform.
-                if crate::views::check_host(&manifest).is_err()
-                    || manifest.runtime.is_some_and(|runtime| {
-                        runtime != Runtime::Wasm && !cfg!(all(windows, target_arch = "x86_64"))
-                    })
-                {
+                if crate::views::check_version(&manifest).is_err() {
                     return Ok(None);
                 }
                 ensure!(
@@ -321,7 +339,12 @@ pub fn discover(source: &str) -> Result<Vec<Listing>> {
             })();
             match result {
                 Ok(None) => continue,
+                Ok(Some(item)) if !item.compatible() => {
+                    unavailable.entry(file.name.clone()).or_insert(item);
+                    continue;
+                }
                 Ok(Some(item)) => {
+                    unavailable.remove(&file.name);
                     entries.push(item);
                 }
                 Err(error) => failed = Some(error.context(file.name.clone())),
@@ -333,6 +356,7 @@ pub fn discover(source: &str) -> Result<Vec<Listing>> {
     if let Some(error) = failed {
         return Err(error);
     }
+    entries.extend(unavailable.into_values());
     Ok(entries)
 }
 
@@ -390,11 +414,13 @@ impl PluginRegistry {
     ) -> Result<()> {
         let m = &item.manifest;
         m.validate().map_err(anyhow::Error::msg)?;
+        crate::views::check_host(m).map_err(anyhow::Error::msg)?;
         progress.begin(item.module.as_ref(), item.skill.as_ref());
         let skill = download_skill(m, &item.tag, item.skill.as_ref(), progress)?;
         self.install_files(directory, m, item.download(progress)?, skill)
     }
     pub fn check_local_update(&self, candidate: &PluginManifest) -> Result<()> {
+        crate::views::check_host(candidate).map_err(anyhow::Error::msg)?;
         if let Some(current) = self.plugin(&candidate.id) {
             verify_manifest(current, candidate)?;
         }
@@ -584,6 +610,15 @@ mod tests {
         };
         let path = root.path().join("plugins");
         fs::create_dir(&path)?;
+        m.platforms = vec![other_platform().into()];
+        assert!(
+            pack(&m, false)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(other_platform())
+        );
+        m.platforms.clear();
         assert!(pack(&m, true).is_err());
         let package = pack(&m, false)?;
         let reviewed = package.review()?;
@@ -600,6 +635,14 @@ mod tests {
         assert_ne!(next.approval_key(&m.id), current.approval_key(&m.id));
         Ok(())
     }
+    fn other_platform() -> &'static str {
+        if current_platform() == "macos-arm64" {
+            "windows-x64"
+        } else {
+            "macos-arm64"
+        }
+    }
+
     #[test]
     fn catalog_upgrades_are_bound_to_source_version_and_previous_approval() -> Result<()> {
         let bytes = include_bytes!("../../tests/fixtures/api2/capture-tools.opplugin.json");
@@ -618,6 +661,29 @@ mod tests {
         item.manifest.version = "2.9.0".into();
         assert!(registry.catalog_update(&item).is_none());
         item.tag = "v2.9.0".into();
+        item.manifest.platforms = vec![other_platform().into()];
+        assert!(!item.compatible());
+        assert!(registry.catalog_update(&item).is_none());
+        let empty = tempfile::tempdir()?;
+        let fresh = PluginRegistry::load(empty.path(), &[]);
+        assert!(
+            fresh
+                .install(empty.path(), &item)
+                .unwrap_err()
+                .to_string()
+                .contains(other_platform())
+        );
+        assert_eq!(empty.path().read_dir()?.count(), 0);
+        fs::write(
+            empty.path().join("unsupported.opplugin.json"),
+            item.manifest.to_json().unwrap(),
+        )?;
+        assert!(
+            PluginRegistry::load(empty.path(), &[])
+                .plugin(&item.manifest.id)
+                .is_none()
+        );
+        item.manifest.platforms.clear();
         let update = registry.catalog_update(&item).context("expected update")?;
         item.manifest.repository.as_mut().unwrap().owner = "Other".into();
         assert!(registry.catalog_update(&item).is_none());

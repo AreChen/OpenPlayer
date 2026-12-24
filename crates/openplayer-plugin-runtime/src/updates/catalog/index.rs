@@ -38,7 +38,7 @@ fn digest(value: &str) -> Result<[u8; 32]> {
 fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
     let index: Index = serde_json::from_slice(bytes)?;
     ensure!(
-        matches!(schema, 2 | 3)
+        matches!(schema, 2..=4)
             && index.schema == schema
             && source.eq_ignore_ascii_case(&index.source)
             && (1..=128).contains(&index.entries.len()),
@@ -60,7 +60,7 @@ fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
             .context("Missing catalog repository")?;
         let version = Version::parse(&manifest.version)?;
         ensure!(
-            manifest.api_version == schema
+            manifest.api_version == schema.min(3)
                 && version.pre.is_empty()
                 && entry.tag == format!("v{version}")
                 && format!("{}/{}", repo.owner, repo.name).eq_ignore_ascii_case(source)
@@ -110,11 +110,7 @@ fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
             }
             _ => anyhow::bail!("Catalog guide mismatch"),
         };
-        if crate::views::check_host(&manifest).is_err()
-            || manifest
-                .runtime
-                .is_some_and(|r| r != Runtime::Wasm && !cfg!(all(windows, target_arch = "x86_64")))
-        {
+        if crate::views::check_version(&manifest).is_err() {
             continue;
         }
         items.push(Listing {
@@ -150,7 +146,7 @@ fn fetch_snapshot(
     source: &str,
     mut get: impl FnMut(u32) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<Vec<Listing>>> {
-    for schema in [3, 2] {
+    for schema in [4, 3, 2] {
         if let Some(bytes) = get(schema)? {
             let entries = parse(source, schema, &bytes)?;
             if !entries.is_empty() || schema == 2 {
@@ -188,10 +184,20 @@ mod tests {
         assert!(parse(source, 3, &serde_json::to_vec(&doc)?).is_err());
         doc["entries"][0]["skill"] = json!({"name":"test.SKILL.md","size":10,"digest":format!("sha256:{}", "00".repeat(32))});
         assert_eq!(parse(source, 3, &serde_json::to_vec(&doc)?)?.len(), 1);
+        // Catalog v4 carries localized API 3 manifests, not a new guest ABI.
+        let v3 = doc.clone();
+        let fallback = fetch_snapshot(source, |schema| {
+            Ok((schema == 3).then(|| serde_json::to_vec(&v3).unwrap()))
+        })?
+        .unwrap();
+        assert_eq!(fallback[0].manifest.api_version, 3);
+        doc["schema"] = json!(4);
+        assert_eq!(parse(source, 4, &serde_json::to_vec(&doc)?)?.len(), 1);
+        assert!(parse(source, 3, &serde_json::to_vec(&doc)?).is_err());
         doc["entries"][0]["skill"]["name"] = json!("../test.SKILL.md");
         assert!(
             fetch_snapshot(source, |schema| {
-                assert_eq!(schema, 3);
+                assert_eq!(schema, 4);
                 Ok(Some(serde_json::to_vec(&doc)?))
             })
             .is_err()

@@ -11,6 +11,7 @@ pub(super) struct Drafts {
     // Only revision counters are retained for native credentials.
     revisions: BTreeMap<String, u64>,
     submitted: BTreeMap<String, String>,
+    refreshing_language: bool,
     pub(super) scroll: ScrollHandle,
     pub(super) anchors: BTreeMap<String, ScrollAnchor>,
     pub(super) errors: BTreeMap<String, (u64, String)>,
@@ -33,6 +34,11 @@ impl Session {
         event: &ViewEvent,
         cx: &Context<PlayerView>,
     ) -> Option<BTreeMap<String, String>> {
+        if matches!(event, ViewEvent::LanguageChanged) {
+            // Re-render labels without submitting a draft or interrupting an IME.
+            self.drafts.refreshing_language = true;
+            return Some(self.drafts.submitted.clone());
+        }
         // Never let an asynchronous reply submit a newer, unfinished draft.
         if matches!(
             event,
@@ -40,6 +46,7 @@ impl Session {
         ) {
             return Some(self.drafts.submitted.clone());
         }
+        self.drafts.refreshing_language = false;
         let mut values = BTreeMap::new();
         let mut revisions = BTreeMap::new();
         for (id, input) in &self.inputs {
@@ -73,6 +80,7 @@ impl Session {
         components: &[Component],
         cx: &mut Context<PlayerView>,
     ) -> bool {
+        let refreshing_language = std::mem::take(&mut self.drafts.refreshing_language);
         let errors_only = !components.is_empty()
             && components
                 .iter()
@@ -110,7 +118,7 @@ impl Session {
                     .is_some_and(|old| {
                         std::mem::discriminant(old) == std::mem::discriminant(component)
                     });
-                let changed = self.edited(id, cx);
+                let changed = refreshing_language || self.edited(id, cx);
                 let input = self
                     .inputs
                     .remove(id)

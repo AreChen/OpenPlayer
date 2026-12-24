@@ -18,17 +18,48 @@ fn package(entry: &str, manifest: &[u8]) -> Vec<u8> {
 fn shows_localized_untrusted_fields_and_never_reads_the_module() {
     let archive = package("plugin.opplugin.json", DATA.as_bytes());
     let mut bytes = archive.as_slice();
-    let summary = manifest::describe(&mut bytes, false).unwrap();
+    let summary = manifest::describe(&mut bytes, 0x0409).unwrap();
     assert!(summary.contains("Demo  Spoof"));
     assert!(!summary.contains('\u{202e}'));
     assert!(summary.contains("OpenPlayer 3.5.0"));
     assert!(summary.contains("capture"));
-    assert!(bytes.starts_with(b"PK\x03\x04"));
     assert!(
-        manifest::describe(archive.as_slice(), true)
+        manifest::describe(archive.as_slice(), 0x0404)
             .unwrap()
             .contains("示例")
     );
+    assert!(bytes.starts_with(b"PK\x03\x04"));
+    assert!(
+        manifest::describe(archive.as_slice(), 0x0804)
+            .unwrap()
+            .contains("示例")
+    );
+}
+#[test]
+fn preview_uses_windows_ui_language_and_regional_variants() {
+    let mut data: serde_json::Value = serde_json::from_str(DATA).unwrap();
+    let locales = [
+        (0x0409, "en"),
+        (0x0804, "zhCn"),
+        (0x0c04, "zhHant"),
+        (0x0411, "ja"),
+        (0x0412, "ko"),
+        (0x080a, "es"),
+        (0x0416, "ptBr"),
+        (0x040c, "fr"),
+        (0x0407, "de"),
+    ];
+    for (_, key) in locales {
+        data["name"][key] = key.into();
+    }
+    let archive = package("plugin.opplugin.json", &serde_json::to_vec(&data).unwrap());
+    for (id, key) in locales {
+        assert!(
+            manifest::describe(archive.as_slice(), id)
+                .unwrap()
+                .starts_with(&format!("{key}    v"))
+        );
+    }
 }
 #[test]
 fn malformed_and_oversized_input_is_not_previewed() {
@@ -39,7 +70,7 @@ fn malformed_and_oversized_input_is_not_previewed() {
         package("plugin.opplugin.json", b"{}"),
         package("plugin.opplugin.json", &[b' '; 65_537]),
     ] {
-        assert!(manifest::describe(invalid.as_slice(), true).is_none());
+        assert!(manifest::describe(invalid.as_slice(), 0x0804).is_none());
     }
 }
 #[test]
@@ -48,11 +79,8 @@ fn read_only_com_preview_can_resize_unload_and_release_the_stream() -> Result<()
         Some(path) => std::fs::read(path).unwrap(),
         None => package("plugin.opplugin.json", DATA.as_bytes()),
     };
-    let expected = manifest::describe(
-        archive.as_slice(),
-        unsafe { GetUserDefaultUILanguage() } & 0x03ff == 4,
-    )
-    .unwrap();
+    let expected =
+        manifest::describe(archive.as_slice(), unsafe { GetUserDefaultUILanguage() }).unwrap();
     // Directly instantiate the class with an invisible parent. No COM registration.
     unsafe {
         assert_eq!(DllCanUnloadNow(), S_OK);

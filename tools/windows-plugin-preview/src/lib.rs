@@ -266,8 +266,8 @@ impl IPreviewHandler_Impl for Preview_Impl {
             return Err(E_UNEXPECTED.into());
         }
         let stream = self.stream.take().ok_or(E_UNEXPECTED)?;
-        let zh = unsafe { GetUserDefaultUILanguage() } & 0x03ff == 4;
-        let summary = manifest::describe(Stream(stream), zh).ok_or(E_FAIL)?;
+        let language = unsafe { GetUserDefaultUILanguage() };
+        let summary = manifest::describe(Stream(stream), language).ok_or(E_FAIL)?;
         let r = self.rect.get();
         let (width, height) = dimensions(r);
         // A system read-only text control provides keyboard navigation, wrapping

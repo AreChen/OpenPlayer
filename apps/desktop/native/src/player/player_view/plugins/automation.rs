@@ -312,7 +312,11 @@ impl PlayerView {
                         approval,
                         openplayer_plugin_sdk::ViewRequest {
                             action: decl.action.clone(),
-                            chinese: self.ui.language == "zh-CN",
+                            chinese: crate::player::locale::resolve_language(&self.ui.language)
+                                == "zh-CN",
+                            locale: Some(
+                                crate::player::locale::resolve_language(&self.ui.language).into(),
+                            ),
                             event: ViewEvent::Tool {
                                 request: request.clone(),
                             },

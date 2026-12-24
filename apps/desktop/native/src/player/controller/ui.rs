@@ -37,6 +37,8 @@ use crate::player::{
 
 const REPOSITORY: &str = "https://github.com/AreChen/OpenPlayer";
 const RELEASES: &str = "https://github.com/AreChen/OpenPlayer/releases";
+const CONTRIBUTORS: &str = "https://github.com/AreChen/OpenPlayer/graphs/contributors";
+const LICENSE: &str = "https://github.com/AreChen/OpenPlayer/blob/main/LICENSE";
 const DEFAULT_THEME: &str = "studio-dark";
 
 impl Controller {
@@ -44,7 +46,9 @@ impl Controller {
         self.ui.version = Some(Version {
             name: "OpenPlayer".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            license: "MIT".into(),
+            license: env!("CARGO_PKG_LICENSE").into(),
+            license_url: LICENSE.into(),
+            contributors_url: CONTRIBUTORS.into(),
             repository: REPOSITORY.into(),
             releases_url: RELEASES.into(),
         });
@@ -171,7 +175,7 @@ impl Controller {
 
     pub(super) fn load_local_labels(&mut self) {
         let language = self.ui.language.as_str();
-        self.ui.labels = Arc::new(locale::labels(language).clone());
+        self.ui.labels = locale::labels(language);
         self.ui.loops = ["off", "one", "all"]
             .map(|mode| LoopMode {
                 mode: mode.into(),
@@ -179,13 +183,14 @@ impl Controller {
                 description: locale::label(language, &format!("loop.{mode}.description")).into(),
             })
             .into();
-        self.ui.languages = ["system", "es-ES", "en-US", "zh-CN"]
+        self.ui.languages = std::iter::once("system")
+            .chain(locale::LANGUAGES.iter().copied())
             .map(|id| LabeledId {
                 id: id.into(),
                 label: locale::label(language, &format!("settings.appearance.languages.{id}"))
                     .into(),
             })
-            .into();
+            .collect();
         self.ui.speeds = [0.5, 0.75, 1., 1.25, 1.5, 2.]
             .map(|value| Speed {
                 value,
@@ -676,7 +681,9 @@ impl Controller {
                 }
             }
             "language" => {
-                if let Some(language @ ("system" | "es-ES" | "en-US" | "zh-CN")) = value.as_str() {
+                if let Some(language) = value.as_str().filter(|id| locale::supported(id))
+                    && self.ui.language != language
+                {
                     self.ui.language = language.into();
                     self.preferences.set(LANGUAGE, Some(language.into()));
                     self.load_local_labels();
@@ -786,7 +793,8 @@ impl Controller {
                 }
             }
             "externalUrl" => {
-                if let Some(url @ (REPOSITORY | RELEASES)) = value.as_str() {
+                if let Some(url @ (REPOSITORY | RELEASES | CONTRIBUTORS | LICENSE)) = value.as_str()
+                {
                     shell_open(url)?;
                 }
             }

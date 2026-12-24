@@ -344,7 +344,7 @@ impl PlayerView {
         }
         let q = &self.plugins.center.local;
         let reg = self.plugins.registry.as_deref();
-        let zh = resolve_language(&self.ui.language) == "zh-CN";
+        let language = resolve_language(&self.ui.language);
         let selected = reg.map(|r| q.selection(r)).unwrap_or_default();
         let count = selected.len();
         let done = q
@@ -387,7 +387,7 @@ impl PlayerView {
                 .rounded(px(9.));
             if let Some(m) = e.candidate() {
                 let old = reg.and_then(|r| r.plugin(&m.id));
-                let name = format!("{}  ·  v{}", label(m.name.get(zh)), m.version);
+                let name = format!("{}  ·  v{}", label(m.name.for_locale(language)), m.version);
                 let line = div()
                     .flex()
                     .gap_2()

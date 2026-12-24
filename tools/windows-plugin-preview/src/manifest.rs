@@ -6,7 +6,7 @@ use std::io::Read;
 
 const LIMIT: u64 = 64 * 1024;
 
-pub fn describe(reader: impl Read, zh: bool) -> Option<String> {
+pub fn describe(reader: impl Read, language: u16) -> Option<String> {
     let mut input = reader.take(2 * LIMIT);
     let file = zip::read::read_zipfile_from_stream(&mut input).ok()??;
     if file.name().ok()? != "plugin.opplugin.json"
@@ -23,29 +23,94 @@ pub fn describe(reader: impl Read, zh: bool) -> Option<String> {
         return None;
     }
     let manifest: Value = serde_json::from_slice(&content).ok()?;
-    let value = |key: &str| {
-        let item = &manifest[key];
-        item.as_str().or_else(|| {
-            let languages = if zh { ["zhCn", "en"] } else { ["en", "zhCn"] };
-            languages.iter().find_map(|locale| item[locale].as_str())
-        })
-    };
-    let [author, host, runtime, permissions, note] = if zh {
-        [
+    let [locale, author, host, runtime, permissions, note] = match language & 0x03ff {
+        4 if matches!(language, 0x0404 | 0x0c04 | 0x1404 | 0x7c04) => [
+            "zhHant",
+            "作者",
+            "最低版本",
+            "執行環境",
+            "宣告的權限",
+            "僅顯示套件內的聲明。請在 OpenPlayer 中確認來源與權限。",
+        ],
+        4 => [
+            "zhCn",
             "作者",
             "最低版本",
             "运行环境",
             "声明的权限",
             "仅展示包内声明。请在 OpenPlayer 中核对来源和权限。",
-        ]
-    } else {
-        [
+        ],
+        0x11 => [
+            "ja",
+            "作者",
+            "必要なバージョン",
+            "実行環境",
+            "宣言された権限",
+            "パッケージの情報です。OpenPlayer で提供元と権限を確認してください。",
+        ],
+        0x12 => [
+            "ko",
+            "작성자",
+            "필요한 버전",
+            "런타임",
+            "선언된 권한",
+            "패키지에 명시된 정보입니다. OpenPlayer에서 출처와 권한을 확인하세요.",
+        ],
+        0x0a => [
+            "es",
+            "Autor",
+            "Requiere",
+            "Entorno",
+            "Permisos declarados",
+            "Información del paquete. Verifica el origen y los permisos en OpenPlayer.",
+        ],
+        0x16 => [
+            "ptBr",
+            "Autor",
+            "Requer",
+            "Ambiente",
+            "Permissões declaradas",
+            "Dados do pacote. Confira a origem e as permissões no OpenPlayer.",
+        ],
+        0x0c => [
+            "fr",
+            "Auteur",
+            "Version requise",
+            "Environnement",
+            "Autorisations déclarées",
+            "Informations du paquet. Vérifiez la source et les autorisations dans OpenPlayer.",
+        ],
+        7 => [
+            "de",
+            "Autor",
+            "Erfordert",
+            "Laufzeitumgebung",
+            "Angegebene Berechtigungen",
+            "Angaben aus dem Paket. Prüfen Sie Quelle und Berechtigungen in OpenPlayer.",
+        ],
+        _ => [
+            "en",
             "Author",
             "Requires",
             "Runtime",
             "Declared permissions",
             "Details come from the package. Verify the source and permissions in OpenPlayer.",
-        ]
+        ],
+    };
+    let value = |key: &str| {
+        let item = &manifest[key];
+        item.as_str().or_else(|| {
+            let fallback = match locale {
+                "zhHant" => "zhCn",
+                "zhCn" => "zhHant",
+                _ => "en",
+            };
+            [
+                locale, fallback, "en", "zhCn", "zhHant", "ja", "ko", "es", "ptBr", "fr", "de",
+            ]
+            .iter()
+            .find_map(|lang| item[lang].as_str().filter(|s| !s.trim().is_empty()))
+        })
     };
     let name = text(value("name")?, 100);
     let version = text(value("version")?, 32);

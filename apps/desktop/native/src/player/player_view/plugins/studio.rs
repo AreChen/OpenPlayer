@@ -1740,34 +1740,29 @@ impl PlayerView {
             })
             && let SettingWidget::Choices { items } = &f.widget
         {
-            let zh = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+            let language = crate::player::locale::resolve_language(&self.ui.language);
             return items
                 .iter()
-                .map(|i| (i.value.as_str(), i.label.get(zh)))
+                .map(|i| (i.value.as_str(), i.label.for_locale(language)))
                 .collect();
         }
         // API 2 packages without a field declaration.
-        let zh = crate::player::locale::resolve_language(&self.ui.language) == "zh-CN";
+        let label = |key| crate::player::locale::label(&self.ui.language, key);
         if key == "mode" {
-            if zh {
-                vec![("track", "当前文字字幕"), ("speech", "本地语音识别")]
-            } else {
-                vec![
-                    ("track", "Current text track"),
-                    ("speech", "Local recognition"),
-                ]
-            }
+            vec![
+                ("track", label("studio.track")),
+                ("speech", label("studio.local")),
+            ]
         } else if key == "dual" {
-            if zh {
-                vec![("both", "双语显示"), ("translated", "仅译文")]
-            } else {
-                vec![("both", "Bilingual"), ("translated", "Translation only")]
-            }
+            vec![
+                ("both", label("studio.dual")),
+                ("translated", label("studio.single")),
+            ]
         } else if key == "target" {
             TARGETS.to_vec()
         } else {
             vec![
-                ("auto", "Auto"),
+                ("auto", label("studio.auto")),
                 ("en", "English"),
                 ("zh", "中文"),
                 ("ja", "日本語"),
@@ -2038,7 +2033,7 @@ impl PlayerView {
             .and_then(|r| r.plugin(&s.id))
             .map(|m| {
                 m.name
-                    .get(crate::player::locale::resolve_language(&ui.language) == "zh-CN")
+                    .for_locale(crate::player::locale::resolve_language(&ui.language))
                     .to_owned()
             })
             .unwrap_or_default();
@@ -2339,7 +2334,7 @@ impl PlayerView {
         {
             let label = field
                 .label
-                .get(crate::player::locale::resolve_language(&ui.language) == "zh-CN");
+                .for_locale(crate::player::locale::resolve_language(&ui.language));
             translation = translation.child(row().child(button(
                 "presentation",
                 if cfg.alternate { "false" } else { "true" },
