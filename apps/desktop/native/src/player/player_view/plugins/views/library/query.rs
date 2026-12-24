@@ -1,7 +1,9 @@
 use super::{store::*, *};
 use crate::player::search::{Query, SearchIndex};
 use openplayer_catalog::{Card, cards};
-use openplayer_plugin_sdk::{CatalogItem as Item, CatalogPage, CatalogQuery, Section};
+use openplayer_plugin_sdk::{
+    CatalogItem as Item, CatalogPage, CatalogQuery, Section, catalog_shelf,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 impl Record {
@@ -385,19 +387,19 @@ impl Index {
                 .take(8)
                 .map(|row| self.card(row, &groups, reveal, unit))
                 .collect();
-            let label = if related.is_empty() {
+            let shelf = if related.is_empty() {
                 related.extend(
                     candidates
                         .into_iter()
                         .take(8)
                         .map(|row| self.card(row, &groups, reveal, unit)),
                 );
-                crate::player::locale::label(lang, "library.same")
+                catalog_shelf::SAME_LIBRARY
             } else {
-                crate::player::locale::label(lang, "library.related")
+                catalog_shelf::RELATED
             };
             if !related.is_empty() {
-                page.shelves.push((label.into(), related));
+                page.shelves.push((shelf.into(), related));
             }
             if feature.title.is_empty() {
                 feature.title = item.name.clone();
@@ -487,10 +489,8 @@ impl Index {
                 }
                 if !groups.is_empty() {
                     groups.truncate(10);
-                    page.shelves.push((
-                        crate::player::locale::label(lang, "library.collections").into(),
-                        groups,
-                    ));
+                    page.shelves
+                        .push((catalog_shelf::COLLECTIONS.into(), groups));
                 }
             }
         }
@@ -505,9 +505,9 @@ impl Index {
             page.feature = feature.map(|r| self.display(r, reveal, true));
             let mut recent = rows.clone();
             let groups = group_series(&mut recent);
-            for (label, selection) in [
+            for (shelf, selection) in [
                 (
-                    crate::player::locale::label(lang, "library.resume"),
+                    catalog_shelf::CONTINUE,
                     playing
                         .into_iter()
                         .take(10)
@@ -515,7 +515,7 @@ impl Index {
                         .collect::<Vec<_>>(),
                 ),
                 (
-                    crate::player::locale::label(lang, "library.added"),
+                    catalog_shelf::RECENT,
                     recent
                         .iter()
                         .take(12)
@@ -523,7 +523,7 @@ impl Index {
                         .collect(),
                 ),
                 (
-                    crate::player::locale::label(lang, "library.newEpisodes"),
+                    catalog_shelf::NEW_EPISODES,
                     recent
                         .iter()
                         .filter(|r| r.meta.episode.is_some() || r.meta.absolute_episode.is_some())
@@ -532,7 +532,7 @@ impl Index {
                         .collect(),
                 ),
                 (
-                    crate::player::locale::label(lang, "library.favorites"),
+                    catalog_shelf::FAVORITES,
                     rows.iter()
                         .copied()
                         .filter(|r| r.favorite)
@@ -542,7 +542,7 @@ impl Index {
                 ),
             ] {
                 if !selection.is_empty() {
-                    page.shelves.push((label.into(), selection));
+                    page.shelves.push((shelf.into(), selection));
                 }
             }
             page.total = rows.len() as u32;

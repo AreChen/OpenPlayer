@@ -34,8 +34,11 @@ impl<Key: Clone + PartialEq> Entrance<Key> {
         request_frame(frame, window)
     }
 
-    // Keep only the motion state through closing. The caller may retain
-    // geometry for the background, never a live view, input, or guest.
+    // Only the ID survives a dismissal, never a guest or a video session.
+    pub(super) fn mounted_key(&self) -> Option<&Key> {
+        self.key.as_ref()
+    }
+
     pub(super) fn popover(
         &mut self,
         key: Option<&Key>,
@@ -44,7 +47,12 @@ impl<Key: Clone + PartialEq> Entrance<Key> {
         window: &mut Window,
     ) -> Frame {
         let frame = self.sample_popover(key, now, reduced);
-        request_frame(frame, window)
+        // Windows drives both edges with the player's transport timer.
+        if cfg!(windows) {
+            frame
+        } else {
+            request_frame(frame, window)
+        }
     }
 
     fn sample_popover(&mut self, key: Option<&Key>, now: Duration, reduced: bool) -> Frame {
@@ -150,11 +158,17 @@ mod tests {
     #[test]
     fn quick_popover_reverses_without_restarting_and_stops_requesting_frames() {
         let mut motion = Entrance::default();
-        motion.sample_popover(Some(&1), time(0), false);
+        let first = motion.sample_popover(Some(&1), time(0), false);
+        assert!(first.is_animating());
+        let entering = motion.sample_popover(Some(&1), time(60), false);
+        assert!(entering.target().alpha() > first.target().alpha());
+        assert!(entering.target().alpha() < 1.);
         motion.sample_popover(Some(&1), time(180), false);
         motion.sample_popover(None, time(181), false);
         let halfway = motion.sample_popover(None, time(210), false);
         assert!(halfway.is_animating());
+        assert!(halfway.is_mounted() && !halfway.is_present());
+        assert_eq!(motion.mounted_key(), Some(&1));
         assert_eq!(
             halfway.target().alpha(),
             motion
@@ -164,12 +178,10 @@ mod tests {
         );
         motion.sample_popover(None, time(350), false);
         assert!(!motion.sample_popover(None, time(500), false).is_mounted());
-        assert_eq!(motion.key, None);
-        assert!(
-            !motion
-                .sample_popover(Some(&2), time(550), true)
-                .is_animating()
-        );
+        assert_eq!(motion.mounted_key(), None);
+        let reduced = motion.sample_popover(Some(&2), time(550), true);
+        assert_eq!(reduced.target().alpha(), 1.);
+        assert!(!reduced.is_animating());
     }
 
     #[test]

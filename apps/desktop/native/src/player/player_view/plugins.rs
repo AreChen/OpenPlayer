@@ -14,6 +14,8 @@ mod forms;
 #[cfg(windows)]
 pub(super) mod frame_generation;
 mod playback_controls;
+#[cfg(all(test, windows))]
+pub(super) use playback_controls::probe_panel_open;
 mod settings;
 mod tracks;
 mod updates;
@@ -70,7 +72,6 @@ pub(super) struct PluginPanel {
     updates: BTreeMap<String, updates::UpdateStatus>,
     playback_control_popup: Option<PlaybackControlPopup>,
     playback_popup_entrance: Entrance<PlaybackControlPopup>,
-    popup_backdrop: std::rc::Rc<std::cell::Cell<Option<(gpui::Pixels, gpui::Rgba)>>>,
     active_track_plugin: Option<String>,
     track_notice: Option<String>,
     form: forms::Editor,
@@ -346,27 +347,41 @@ impl PlayerView {
         if self.plugins.busy || !self.is_plugin_enabled(&registry, &plugin) {
             return;
         }
-        let media = self.controller.plugin_media();
-        let source = media.as_ref().map(|(_, source)| (*source).to_owned());
-        let context = PlaybackContext {
-            loaded: self.ui.loaded,
-            paused: !self.ui.playing,
-            position_ms: (self.ui.position * 1000.) as u64,
-            duration_ms: (self.ui.duration * 1000.) as u64,
-            subtitle_scale: media
-                .and_then(|(mpv, _)| mpv.get_property::<f64>("sub-scale").ok())
-                .unwrap_or(self.controller.subtitle_style().scale),
-        };
-        self.plugins.busy = true;
         self.plugins.message = None;
         if origin == ActionOrigin::Tracks {
             self.plugins.track_notice = None;
         }
+        // Native controls can mount in the click frame. In particular, don't
+        // block on mpv's sub-scale or round-trip through the guest executor.
+        if origin != ActionOrigin::Startup
+            && matches!(event, openplayer_plugin_sdk::ViewEvent::Open)
+            && let Some(panel) = registry.static_panel(&plugin, &action)
+        {
+            let result = self.open_native_plugin_panel(&plugin, panel, origin, cx);
+            self.finish_plugin_action(result, origin, cx);
+            return;
+        }
+        let media = self.controller.plugin_media();
+        let source = media.as_ref().map(|(_, source)| (*source).to_owned());
+        let mpv = media.map(|(mpv, _)| mpv);
+        let mut context = PlaybackContext {
+            loaded: self.ui.loaded,
+            paused: !self.ui.playing,
+            position_ms: (self.ui.position * 1000.) as u64,
+            duration_ms: (self.ui.duration * 1000.) as u64,
+            subtitle_scale: self.controller.subtitle_style().scale,
+        };
+        self.plugins.busy = true;
         let invoked_plugin = plugin.clone();
         let invoked_registry = registry.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { registry.resolve(&plugin, &action, context) });
+        let task = cx.background_executor().spawn(async move {
+            // The live scale is part of the guest ABI. Reading it can wait
+            // on mpv during seeks and must not block the window thread.
+            if let Some(scale) = mpv.and_then(|mpv| mpv.get_property::<f64>("sub-scale").ok()) {
+                context.subtitle_scale = scale;
+            }
+            registry.resolve(&plugin, &action, context)
+        });
         cx.spawn(async move |view, cx| {
             let effect = task.await;
             let _ = view.update(cx, |view, cx| {
@@ -402,18 +417,27 @@ impl PlayerView {
                     }
                     view.apply_plugin_action(effect, &invoked_plugin, origin, source.as_deref(), cx)
                 });
-                if let Err(error) = result {
-                    let message = format!("{error:#}");
-                    if origin == ActionOrigin::Tracks {
-                        view.plugins.track_notice = Some(message);
-                    } else {
-                        view.plugins.message = Some(message);
-                    }
-                }
-                cx.notify();
+                view.finish_plugin_action(result, origin, cx);
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    fn finish_plugin_action(
+        &mut self,
+        result: Result<()>,
+        origin: ActionOrigin,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = result {
+            let message = format!("{error:#}");
+            if origin == ActionOrigin::Tracks {
+                self.plugins.track_notice = Some(message);
+            } else {
+                self.plugins.message = Some(message);
+            }
+        }
         cx.notify();
     }
 

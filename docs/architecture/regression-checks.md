@@ -70,6 +70,17 @@ The Windows probe dispatches GPUI events in a real player window. It cannot vali
 
 Use a local clip at least ten seconds long. In an isolated player profile the probe types into the stream and accent fields through the Windows event loop. It checks Ctrl+A, editing in the middle, preservation after a rejected paste or invalid URL, UTF-16 password masking, paragraph breaks, and submitting a short hex color. Composition uses the GPUI input handler directly. Also try choosing a Chinese candidate with the installed IME, changing focus with Tab and Shift+Tab, then using Escape to return to playback. On macOS, check Command+A/C/X/V.
 
+## Playback plugin panels on Windows
+
+Supply a local clip at least ten seconds long. The idle case leaves the queue empty. Point `-Example` at a directory with trusted Windows packages named `lsfg4.opplugin`, `xefg.opplugin`, `dlssnr.opplugin` and `ai-subtitles.opplugin`.
+
+~~~powershell
+./tools/benchmarks/windows-effects.ps1 -Cases panel-idle -Example C:\plugins -Media C:\media\sample.mp4 -DebugBuild
+./tools/benchmarks/windows-effects.ps1 -Cases panel-open -Example C:\plugins -Media C:\media\sample.mp4 -DebugBuild
+~~~
+
+Both probes click the actual toolbar buttons for frame generation, neural rendering and AI subtitles. The video case pauses after the first round. Leave the pointer still after each click. Check that the right popup opens without starting a plugin job, reaches full opacity and keeps its content through fade-out. After dismissal, the popup must unmount without another mouse event. An idle or paused window must also stop the animation timer. With reduced motion, dismissal should be immediate. Compare input and paint times on the same machine. These checks leave effects and speech recognition off.
+
 ## 3.1 workspace on Windows
 
 Use a trusted sibling media library build and a local test clip long enough for the playback checks. The probe stages the selected clip and package in an isolated cadence profile. It checks docking during playback, expanding a browser folder, scanning, settings, Escape, opening an item and toggling playback with Space.

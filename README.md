@@ -1,88 +1,129 @@
-<p align="center"><img src="docs/assets/readme/openplayer-orbit.webp" width="100%" alt="OpenPlayer beside a violet ringed planet"></p>
+<p align="center">
+  <a href="https://player.playones.com/"><img src="docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+</p>
 
-<p align="center"><strong>An open-source desktop player for video and audio, built with Rust and libmpv.</strong></p>
-<p align="center"><a href="https://github.com/AreChen/OpenPlayer/releases/tag/v3.5.0">Download OpenPlayer</a> · <a href="https://player.playones.com/">Website</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/architecture/README.md">Architecture</a> · <a href="docs/architecture/roadmap.md">Roadmap</a> · <a href="LICENSE">GPLv3</a></p>
+<p align="center">
+  <strong>A high-performance, AI-native, extensible media player for Windows, macOS and Linux.</strong>
+</p>
 
-## Watch
+<p align="center">
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/github/v/release/AreChen/OpenPlayer?sort=semver&amp;display_name=tag&amp;label=release&amp;style=flat-square&amp;labelColor=302B3D&amp;color=7753B7&amp;logo=github&amp;logoColor=white" alt="Release"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/github/downloads/AreChen/OpenPlayer/total?label=downloads&amp;style=flat-square&amp;labelColor=302B3D&amp;color=7753B7" alt="Downloads"></a>
+  <a href="#stars"><img src="https://img.shields.io/github/stars/AreChen/OpenPlayer?label=stars&amp;style=flat-square&amp;labelColor=302B3D&amp;color=7753B7" alt="Stars"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AreChen/OpenPlayer/ci.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;labelColor=302B3D&amp;color=7753B7&amp;logo=githubactions&amp;logoColor=white" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-7753B7?style=flat-square&amp;labelColor=302B3D" alt="GPLv3"></a>
+</p>
 
-Open a film and the window fits its frame, including portrait footage. Move the pointer out of the picture and the controls disappear. Bring it back to scrub, switch tracks or step through individual frames.
+<p align="center">
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/Download-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download"></a>
+  <a href="https://player.playones.com/"><img src="https://img.shields.io/badge/Website-292436?style=for-the-badge&amp;logo=homepage&amp;logoColor=white" alt="Website"></a>
+  <a href="https://github.com/AreChen/openplayer-plugins"><img src="https://img.shields.io/badge/Plugins-292436?style=for-the-badge&amp;logo=webassembly&amp;logoColor=white" alt="Plugins"></a>
+  <a href="docs/architecture/README.md"><img src="https://img.shields.io/badge/Docs-292436?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Docs"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/issues"><img src="https://img.shields.io/badge/Issues-292436?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Issues"></a>
+</p>
 
-On Windows, open **Settings → Picture** while watching to adjust brightness, contrast, saturation, hue, gamma and sharpening. HDR output follows the display by default. You can also choose SDR only. Press **Ctrl+Shift+P** to compare the source format with the player’s output.
+<p align="center">
+  <img src="https://img.shields.io/badge/%E2%9C%93_English-7753C5?style=flat" alt="✓ English" height="24">
+  <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-494458?style=flat" alt="简体中文" height="24"></a>
+  <a href="docs/readme/zh-Hant.md"><img src="https://img.shields.io/badge/%E7%B9%81%E9%AB%94%E4%B8%AD%E6%96%87-494458?style=flat" alt="繁體中文" height="24"></a>
+  <a href="docs/readme/ja-JP.md"><img src="https://img.shields.io/badge/%E6%97%A5%E6%9C%AC%E8%AA%9E-494458?style=flat" alt="日本語" height="24"></a>
+  <a href="docs/readme/ko-KR.md"><img src="https://img.shields.io/badge/%ED%95%9C%EA%B5%AD%EC%96%B4-494458?style=flat" alt="한국어" height="24"></a>
+  <a href="docs/readme/es-ES.md"><img src="https://img.shields.io/badge/Espa%C3%B1ol-494458?style=flat" alt="Español" height="24"></a>
+  <a href="docs/readme/pt-BR.md"><img src="https://img.shields.io/badge/Portugu%C3%AAs_%28Brasil%29-494458?style=flat" alt="Português (Brasil)" height="24"></a>
+  <a href="docs/readme/fr-FR.md"><img src="https://img.shields.io/badge/Fran%C3%A7ais-494458?style=flat" alt="Français" height="24"></a>
+  <a href="docs/readme/de-DE.md"><img src="https://img.shields.io/badge/Deutsch-494458?style=flat" alt="Deutsch" height="24"></a>
+</p>
 
-![OpenPlayer playing Arctic Passage with its compact transport and elapsed-time display](docs/assets/readme/playback.webp)
+## Highlights
 
-## Browse
-
-Double-click the empty window to browse. Jump straight to a path, pin a folder, or save individual titles to Media favorites. Videos have thumbnails and silent hover previews. Search includes subfolders, and the browser remembers your last folder, sorting and filters.
-
-![The English media browser showing two folders and three Arctic Passage video previews](docs/assets/readme/media-browser.webp)
-
-Both screenshots show the released Windows player running in English. The cover and the sample footage were created for this project. [Image credits](docs/assets/readme/credits.md)
-
-## Plugins
-
-Open **Settings → Plugins → Discover** to search by name or category. Review the permissions before installing. In OpenPlayer 3.1, new plugins from Discover and local `.opplugin` packages you confirm are enabled by default. You can disable them in **Settings → Plugins**. AI access stays off by default. If you used bundled plugins in an earlier version, install them here once.
-
-Install [Media Library 3.1.1](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.1.1) to browse local folders, Jellyfin, OpenList and WebDAV. On Windows x64, AI Subtitles can transcribe the selected audio track of Jellyfin videos locally.
-
-Install [Multi-Stream Wall](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0) to watch up to 16 local videos and streams together. Click a view to listen or double-click to enlarge or restore it. In windowed mode, drag a view to move the window or hold Shift and drag to swap views. Use Left/Right to seek and Up/Down to change volume. Middle-click or press F11 for full screen.
-
-On Windows x64, **AI Subtitles** can translate text tracks with a Responses-compatible service you configure. **Save on device** stores your key in Windows Credential Manager. **Reset service** clears the URL, model and key. For local recognition, select CPU or CUDA in the subtitle studio, then download a runtime and model. Audio stays on your device. Translating existing text tracks requires neither download. Update [AI Subtitles](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.1.1) and [Subtitle Typography](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0) in the plugin center after updating OpenPlayer.
-
-In **Settings → Plugins**, install or update [Video Export and Capture Tools 3.4.0](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.4.0). With FFmpeg installed, you can export a whole video or a selected range as MP4, MKV, GIF or animated WebP. On Windows, you can also capture original video or include supported NR and LSFG4 effects.
-
-In the IPTV sidebar, load an M3U URL, browse groups and search channels. Select a channel again to cycle through its sources. Add Video Export and IPTV to the playback bar in **Settings → Playback bar**.
-
-Right-click the player to open Capture Tools. In **Settings → Shortcuts**, assign a key to save a PNG screenshot. On Windows x64, press **Ctrl+Shift+P** during playback to inspect frame rates and GPU timings.
-
-Build your own tools with the [Rust SDK 3](docs/plugins/native-sdk.md), [plugin CLI](tools/plugin-cli/README.md) and [official examples](https://github.com/AreChen/openplayer-plugins/tree/main/native).
-
-## Use an AI assistant
-
-AI access starts off. In **Settings → AI access**, enable it and select Codex, Claude Code, OpenCode or Pi. Pi needs a compatible MCP adapter. Starting with 3.4.0, connected assistants can launch OpenPlayer, control playback, read local media and history, extract subtitles and frames, install plugins and call enabled plugins. Clients may send content to cloud models. On Windows, playback continues when the assistant exits. After reconnecting, the assistant can find each open window by its original instance ID.
-
-Ask your assistant to turn a course into a playlist or find four IPTV channels and open them in Multi-Stream Wall. With the Media Library plugin, you can also save episode summaries based on subtitles. See [setup and examples](docs/architecture/control-3.md) and the [official 3.0.0 plugins](https://github.com/AreChen/openplayer-plugins/releases/tag/v3.0.0).
-
-## Get OpenPlayer 3.5.0
-
-| Platform | Download |
+| Feature | What you can do |
 | --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v3.5.0/OpenPlayer_3.5.0_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.5.0/OpenPlayer_3.5.0_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v3.5.0/OpenPlayer_3.5.0_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v3.5.0/OpenPlayer_3.5.0_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v3.5.0/OpenPlayer_3.5.0_amd64.AppImage) |
+| **Native playback** | Play local files with libmpv and a native Rust interface built on GPUI Fast. Step through frames or scrub with thumbnail previews. |
+| **Picture quality** | On Windows, play in HDR or add frame generation with LSFG4 or XeFG and neural rendering with DLSS NR on compatible hardware. |
+| **Media library** | Install the library plugin to browse local folders, Jellyfin, OpenList and WebDAV. Pick up an episode where you left off. |
+| **Extensions** | Install individual plugins for IPTV, recording and clip export, or build your own with Rust and WebAssembly. |
+| **AI controls** | Connect an assistant over MCP to search subtitles, arrange playlists and control individual player windows. |
+| **Multi-stream wall** | Watch up to 16 videos and live streams together. Click a tile to listen to it or double-click to enlarge it. |
 
-Both 3.5.0 and 2.5.1 use ad hoc signatures on macOS and have not been notarized by Apple.
+## Inside OpenPlayer
 
-In **Settings → About**, regular updates stay within the current major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x using the full installer. OpenPlayer shows progress and speed, then verifies the SHA-256 before installation. Starting with 2.3.0, Windows downloads a smaller update when the installed libmpv matches the next release. Linux may request authorization. If OpenPlayer cannot replace the macOS app, it opens the disk image for manual installation. [Release notes and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v3.5.0)
+![OpenPlayer playing Arctic Passage with the playback bar visible](docs/assets/readme/playback.webp)
 
-## Get OpenPlayer 2.5.1
+<details>
+<summary>Browse folders with video previews</summary>
 
-| Platform | Download |
-| --- | --- |
-| Windows x64 | [Windows installer](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_x64-setup.exe) |
-| macOS | [Apple Silicon DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_arm64.dmg) · [Intel DMG](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_x64.dmg) |
-| Linux x64 | [Debian package](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_amd64.deb) · [AppImage](https://github.com/AreChen/OpenPlayer/releases/download/v2.5.1/OpenPlayer_2.5.1_amd64.AppImage) |
+![Browse folders with video previews](docs/assets/readme/media-browser.webp)
 
-[OpenPlayer 2.5.1 installers and checksums](https://github.com/AreChen/OpenPlayer/releases/tag/v2.5.1) · Earlier 2.x versions can update to 2.5.1 in the player.
+</details>
 
-## Play from source
+[Windows · Image credits](docs/assets/readme/credits.md)
 
-Build the companion with `cargo build --locked -p openplayer-control --bin openplayer-mcp` to test integrations alongside the debug player.
+## Download
 
-On `main`, Windows, macOS and Linux share a GPUI Fast interface written in Rust. Windows presents video through D3D11. The macOS and Linux builds use libmpv's software render API to place frames in the GPUI scene.
+<p align="center">
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/Download_latest_release-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Download latest release"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
+</p>
 
-Install Rust 1.100.0 and the libmpv development files for your platform, then run this from the repository root. [Build prerequisites](docs/architecture/README.md#build)
+In the release page’s **Assets** list, choose the installer by its filename ending.
+
+- **Windows x64** · `x64-setup.exe`
+- **macOS** · Apple Silicon `arm64.dmg` · Intel `x64.dmg`
+- **Linux x64** · `amd64.deb` · `amd64.AppImage`
+
+The macOS disk images are ad hoc signed and have not been notarized by Apple.
+
+Check for updates in **Settings → About**. On Windows, the player selects **Lightweight update** when the installed libmpv checksum matches. macOS and Linux download the full package.
+
+## Plugin ecosystem
+
+Open **Settings → Plugins → Discover**, select a plugin and review its permissions. New installations start enabled. The catalog filters by platform and architecture.
+
+Try **Media Library** for a Jellyfin server, **AI Subtitles** to transcribe a video on your device, or **Video Export** to save a clip as a GIF with FFmpeg.
+
+[Official plugins](https://github.com/AreChen/openplayer-plugins) · [Rust SDK 3](docs/plugins/native-sdk.md) · [Plugin CLI](tools/plugin-cli/README.md)
+
+## AI assistants
+
+AI access is off by default. In **Settings → AI access**, enable access and choose Codex, Claude Code, OpenCode or Pi. Pi needs a compatible MCP adapter.
+
+> Turn the videos in my course folder into a playlist in lesson order.
+
+> Read this episode’s subtitles and give me a summary with timestamps.
+
+> Find four news channels in my IPTV list and open them in a 2 × 2 wall.
+
+Connected assistants can access local media and history. Your client may send content to a cloud model. [MCP & Agent Skills](docs/architecture/control-3.md)
+
+## Development
+
+Install the pinned Rust toolchain and the libmpv development files for your platform. Run the following command from the repository root.
 
 ```sh
-cargo run --locked -p openplayer-desktop -- "/path/to/your/video.mp4"
+cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 ```
 
-[Rust plugin SDK](docs/plugins/native-sdk.md) · [Official plugins](https://github.com/AreChen/openplayer-plugins/tree/main/native) · [Playback and window checks](docs/architecture/regression-checks.md) · [Native dependencies](docs/native-deps/README.md) · [Report an issue](https://github.com/AreChen/OpenPlayer/issues)
+[Build guide](docs/architecture/README.md#build) · [Roadmap](docs/architecture/roadmap.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/AreChen/OpenPlayer/issues)
 
-## Contributors and license
+## Contributors
 
-Thank you to [TuXEKRO](https://github.com/TuXEKRO) for OpenPlayer’s first external pull request, [Spanish language support (#9)](https://github.com/AreChen/OpenPlayer/pull/9). See [all contributors](https://github.com/AreChen/OpenPlayer/graphs/contributors) or [help translate OpenPlayer](CONTRIBUTING.md).
+<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer" alt="Contributors"></a>
 
-Starting with 3.6.0, OpenPlayer is distributed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Commercial use and sale are permitted. If you distribute a version covered by the GPL, including a modified build, you must preserve the applicable notices and provide recipients with the corresponding source under the GPL.
+[All contributors](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [Help translate](CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
 
-[Release archives](https://github.com/AreChen/OpenPlayer/releases) include the source for each tag. Earlier MIT releases retain their terms. See [NOTICE](NOTICE) for the original copyright and permission notice. [Native dependencies](docs/native-deps/README.md) and separately distributed plugins have their own licensing information.
+Thank you to [TuXEKRO](https://github.com/TuXEKRO) for our first external pull request, [#9](https://github.com/AreChen/OpenPlayer/pull/9), which added the Spanish translation and language selector.
+
+<a name="stars"></a>
+
+## Star history
+
+<a href="https://www.star-history.com/?repos=AreChen%2FOpenPlayer&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=AreChen/OpenPlayer&amp;type=date&amp;legend=top-left&amp;theme=dark">
+    <img src="https://api.star-history.com/chart?repos=AreChen/OpenPlayer&amp;type=date&amp;legend=top-left" width="720" alt="Star history · AreChen/OpenPlayer">
+  </picture>
+</a>
+
+## License
+
+[GPLv3](LICENSE)

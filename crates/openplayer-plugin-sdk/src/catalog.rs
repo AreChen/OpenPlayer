@@ -201,6 +201,18 @@ pub struct CatalogItem {
     pub hidden: bool,
 }
 
+/// Stable wire identifiers for catalog shelves. The original English values
+/// are part of the guest protocol. Only the guest translates display titles.
+pub mod catalog_shelf {
+    pub const CONTINUE: &str = "Continue watching";
+    pub const RECENT: &str = "Recently added";
+    pub const NEW_EPISODES: &str = "New episodes";
+    pub const FAVORITES: &str = "Favorites";
+    pub const COLLECTIONS: &str = "Collections";
+    pub const SAME_LIBRARY: &str = "From the same library";
+    pub const RELATED: &str = "Related";
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CatalogPage {
@@ -210,6 +222,7 @@ pub struct CatalogPage {
     pub sources: Vec<CatalogItem>,
     pub seasons: Vec<u32>,
     pub feature: Option<CatalogItem>,
+    /// Pairs of a [catalog_shelf] identifier and its items, independent of locale.
     pub shelves: Vec<(String, Vec<CatalogItem>)>,
     pub options: std::collections::BTreeMap<String, String>,
 }

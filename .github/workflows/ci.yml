@@ -51,6 +51,7 @@ jobs:
           cargo fmt --all -- --check
           node apps/desktop/scripts/verify-release.mjs
           python3 apps/desktop/scripts/verify-locales.py
+          python3 apps/desktop/scripts/verify-readmes.py
           node --test apps/desktop/scripts/package-sizes.test.mjs
           git diff-tree --check HEAD^ HEAD
       - name: Build the Rust SDK guest example

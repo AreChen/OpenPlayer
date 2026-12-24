@@ -27,12 +27,13 @@ pub(super) enum PlaybackControlPopup {
 }
 
 pub(super) fn action_supported(command: &HostAction) -> bool {
+    // Service availability is checked against the installed per-platform
+    // executable by the registry. Only video effects require the D3D11 path.
     cfg!(all(windows, target_arch = "x86_64"))
-        || !matches!(command, HostAction::OpenService { .. })
-            && !matches!(
-                command.panel(),
-                Some(NativePanel::FrameGeneration | NativePanel::NeuralRendering)
-            )
+        || !matches!(
+            command.panel(),
+            Some(NativePanel::FrameGeneration | NativePanel::NeuralRendering)
+        )
 }
 
 fn control_actions(plugin: &PluginManifest) -> impl Iterator<Item = &Action> {
@@ -215,6 +216,8 @@ impl PlayerView {
                     )
                 }
             });
+        #[cfg(test)]
+        let button = probe::track(button, &plugin.id);
         command(
             tooltip(button, label, palette),
             "togglePlaybackPlugin",
@@ -472,7 +475,11 @@ impl PlayerView {
     }
 
     pub(in crate::player::player_view) fn close_playback_control_popup(&mut self) -> bool {
-        self.plugins.playback_control_popup.take().is_some()
+        let closed = self.plugins.playback_control_popup.take().is_some();
+        if closed {
+            self.transport_tick = None;
+        }
+        closed
     }
 
     pub(super) fn reconcile_playback_control_popup(&mut self) {
@@ -566,6 +573,8 @@ impl PlayerView {
         }
         self.plugins.message = None;
         self.plugins.playback_control_popup = Some(popup);
+        // Replace a pending 33 ms progress update with the faster animation tick.
+        self.transport_tick = None;
     }
 
     pub(super) fn open_native_plugin_panel(
@@ -658,6 +667,8 @@ impl PlayerView {
                         self.control_name(plugin,language).into(),
                     )
                 };
+                #[cfg(all(test,windows))]
+                let button = probe::track(button,&plugin.id);
                 command(
                     tooltip(button, label, palette),
                     "togglePlaybackPlugin",
@@ -750,10 +761,9 @@ impl PlayerView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        if !motion.is_mounted() {
-            self.plugins.popup_backdrop.set(None);
-            return None;
-        }
+        // Keep drawing the same host controls through exit. Logical dismissal
+        // is immediate and the overlay below shields the outgoing controls.
+        let popup = self.plugins.playback_popup_entrance.mounted_key()?;
         let palette = self.palette;
         let viewport = window.viewport_size();
         let compact = viewport.width < COMPACT_WIDTH;
@@ -769,11 +779,6 @@ impl PlayerView {
             .rounded(px(14.))
             .border_1()
             .border_color(palette.line);
-        let Some(popup) = self.plugins.playback_control_popup.as_ref() else {
-            let (last_height, color) = self.plugins.popup_backdrop.get()?;
-            // No handlers, children, text or occlusion after logical close.
-            return Some(shell.bg(color).h(last_height.min(height)));
-        };
         let language = locale::resolve_language(&self.ui.language);
         let close = command(
             tooltip(
@@ -792,7 +797,11 @@ impl PlayerView {
                 self.playback_overflow_rows(window, cx),
             ),
             PlaybackControlPopup::Plugin { id, panel } => {
-                let plugin = self.plugins.registry.as_ref()?.plugin(id)?;
+                let registry = self.plugins.registry.as_ref()?;
+                if !self.is_plugin_enabled(registry, id) {
+                    return None;
+                }
+                let plugin = registry.plugin(id)?;
                 let content = div().flex().flex_col().gap_2();
                 let title = self.control_name(plugin, language);
                 #[cfg(windows)]
@@ -852,23 +861,15 @@ impl PlayerView {
                 (title, content)
             }
         };
+        #[cfg(all(test, windows))]
+        let content = probe::content(content, motion);
         let color = match popup {
             PlaybackControlPopup::Overflow => palette.transport,
             PlaybackControlPopup::Plugin { id, .. } => self.plugin_panel_background(id),
         };
-        let backdrop = self.plugins.popup_backdrop.clone();
         Some(
             shell
                 .bg(color)
-                .child(
-                    gpui::canvas(
-                        move |rect, _, _| backdrop.set(Some((rect.size.height, color))),
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-                )
                 .shadow_md()
                 .occlude()
                 .child(
@@ -890,7 +891,10 @@ impl PlayerView {
                                 .child(close),
                         )
                         .child(content),
-                ),
+                )
+                .when(!motion.is_present(), |el| {
+                    el.child(div().absolute().inset_0().occlude())
+                }),
         )
     }
 }
@@ -949,6 +953,11 @@ impl PlayerView {
     }
 }
 
+#[cfg(all(test, windows))]
+mod probe;
+#[cfg(all(test, windows))]
+pub(in crate::player::player_view) use probe::probe_panel_open;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -977,6 +986,13 @@ mod tests {
         assert!(!groups.admit(&engine(NativePanel::NeuralRendering)));
         assert!(groups.admit(&engine(NativePanel::Capture)));
         assert!(groups.admit(&engine(NativePanel::Capture)));
+    }
+
+    #[test]
+    fn validated_service_actions_are_visible_on_every_supported_platform() {
+        assert!(action_supported(&HostAction::OpenService {
+            minimum_host_version: "3.6.0".into()
+        }));
     }
 
     #[test]

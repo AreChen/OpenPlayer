@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("interaction","text-fields","memory","audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
+$needsRuntime = $Cases -notin @("interaction","text-fields","memory","audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","panel-open","panel-idle","workspace310")
 $studioEffects = $Cases -eq 'studio' -and $env:OPENPLAYER_TEST_SUBTITLE_LAYER
 $needsRuntime = $needsRuntime -or $studioEffects
 $provider = if ($Interpolator) {
@@ -58,6 +58,13 @@ if ($Interpolator) {
         if ($manifest.ai.skill -ne "skills/$provider/SKILL.md") { throw 'Unexpected Skill path' }
         New-Item -ItemType Directory -Force -Path "$plugins/skills/$provider" | Out-Null
         Copy-Item -LiteralPath "$package/skills/$provider/SKILL.md" -Destination "$plugins/skills/$provider/"
+    }
+}
+if ($Cases -in 'panel-open','panel-idle') {
+    if (!$Example) { throw 'Supply -Example with the directory of trusted Windows .opplugin packages.' }
+    $plugins = Join-Path (Split-Path $profile) 'plugins'
+    foreach ($id in 'ai-subtitles','dlssnr','lsfg4','xefg') {
+        Expand-Archive -LiteralPath (Join-Path $Example "$id.opplugin") -DestinationPath (Join-Path $plugins "package-$id")
     }
 }
 if ($Cases -eq 'plugins' -and $Example) {

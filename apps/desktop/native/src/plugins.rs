@@ -116,6 +116,12 @@ mod tests {
         }
         assert!(!registry.is_bundled(CAPTURE));
         assert_ne!(registry.approval_key(CAPTURE).unwrap(), CAPTURE);
+        assert_eq!(
+            registry.static_panel(CAPTURE, "open-capture"),
+            Some(NativePanel::Capture)
+        );
+        assert_eq!(registry.static_panel(CAPTURE, "save-screenshot"), None);
+        assert_eq!(registry.static_panel(CAPTURE, "undeclared"), None);
         let context = PlaybackContext::default();
         assert_eq!(
             registry.invoke(CAPTURE, "save-screenshot", context),
@@ -158,6 +164,11 @@ mod tests {
         let contribution = &typography.panel_contributions[0];
         assert_eq!(contribution.slot, PanelSlot::Tracks);
         assert_eq!(contribution.icon, PlaybackControlIcon::Typography);
+        // This action looks like a panel, but a guest has to resolve it first.
+        assert_eq!(
+            registry.static_panel(SUBTITLES, &contribution.actions[0]),
+            None
+        );
         assert_eq!(
             registry.invoke(SUBTITLES, &contribution.actions[0], context),
             Ok(HostAction::OpenPanel {

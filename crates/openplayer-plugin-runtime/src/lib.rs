@@ -342,6 +342,21 @@ impl PluginRegistry {
         &self.diagnostics
     }
 
+    /// Resolve a host-only panel without reading the player or executing guest code.
+    /// A Wasm guest can redirect even an apparent panel opener to another action.
+    pub fn static_panel(
+        &self,
+        plugin_id: &str,
+        action_id: &str,
+    ) -> Option<openplayer_plugin_sdk::NativePanel> {
+        if self.packages.get(plugin_id)?.guest.is_some() {
+            return None;
+        }
+        self.invoke(plugin_id, action_id, PlaybackContext::default())
+            .ok()?
+            .panel()
+    }
+
     pub fn invoke(
         &self,
         plugin_id: &str,

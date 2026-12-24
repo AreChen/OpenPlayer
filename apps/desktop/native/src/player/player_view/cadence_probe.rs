@@ -70,7 +70,7 @@ fn probe_xemfg_cadence() -> Result<()> {
         .transpose()?
         .unwrap_or(1280);
     ensure!((320..=3840).contains(&w), "invalid probe width");
-    let startup = variant == "library-start";
+    let startup = matches!(variant.as_str(), "library-start" | "panel-idle");
     let extent_width = if startup { w as f32 } else { 1280. };
     let meter = variant == "audio-meter";
     if meter {
@@ -256,6 +256,9 @@ async fn exercise(
         cx.notify();
         Ok(())
     })??;
+    if variant == "panel-idle" {
+        return super::plugins::probe_panel_open(window, cx).await;
+    }
     if variant == "library-start" {
         return super::plugins::probe_library_start(window, cx).await;
     }
@@ -277,6 +280,9 @@ async fn exercise(
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
+    if variant == "panel-open" {
+        return super::plugins::probe_panel_open(window, cx).await;
+    }
     if variant == "text-fields" {
         return super::fields::probe::exercise(window, cx).await;
     }

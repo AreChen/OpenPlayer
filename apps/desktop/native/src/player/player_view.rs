@@ -1761,30 +1761,31 @@ impl Render for PlayerView {
             overlay = overlay.child(self.performance_monitor(window));
         }
 
+        // A stationary pointer on Windows can leave a next-frame request
+        // waiting for another WM_PAINT, especially with no video or on pause.
+        // Share one wake-up for the toolbar and its popup, including exit.
+        let fade = cfg!(windows) && (chrome.is_animating() || playback_popup_motion.is_animating());
+        let update_time = show_chrome
+            && self.ui.advancing
+            && self.ui.duration > 0.
+            && self.seek_preview.is_none();
+        if !(fade || update_time) || !window.visibility().is_visible() {
+            self.transport_tick = None;
+        } else if self.transport_tick.is_none() {
+            let timer = cx
+                .background_executor()
+                .timer(Duration::from_millis(if fade { 12 } else { 33 }));
+            self.transport_tick = Some(cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.transport_tick = None;
+                    if fade || (view.chrome_visible && view.ui.advancing) {
+                        cx.notify();
+                    }
+                });
+            }));
+        }
         if chrome.is_mounted() {
-            let update_time = show_chrome
-                && self.ui.advancing
-                && self.ui.duration > 0.
-                && self.seek_preview.is_none();
-            // DirectComposition can keep presenting video without another GPUI
-            // paint. Drive the fade through the last frame, even while paused.
-            let fade = cfg!(windows) && chrome.is_animating();
-            if (fade || update_time)
-                && window.visibility().is_visible()
-                && self.transport_tick.is_none()
-            {
-                self.transport_tick = Some(cx.spawn(async move |view, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(if fade { 12 } else { 33 }))
-                        .await;
-                    let _ = view.update(cx, |view, cx| {
-                        view.transport_tick = None;
-                        if fade || (view.chrome_visible && view.ui.advancing) {
-                            cx.notify();
-                        }
-                    });
-                }));
-            }
             let target = chrome.target();
             let controls =
                 div()
@@ -1810,8 +1811,6 @@ impl Render for PlayerView {
                         )
                     });
             overlay = overlay.child(controls);
-        } else {
-            self.transport_tick = None;
         }
         if let Some(popup) = self.playback_control_popup(playback_popup_motion, window, cx) {
             overlay = overlay.child(popup);

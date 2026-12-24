@@ -309,8 +309,7 @@ fn all_sources_use_a_matched_cover_even_if_first_episode_is_hidden() -> Result<(
     Ok(())
 }
 
-#[test]
-fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result<()> {
+fn populated_catalog() -> Index {
     let mut index = Index::default();
     for (id, account) in [("server", ""), ("library", "server")] {
         index.config.sources.insert(
@@ -340,6 +339,12 @@ fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result
         index.records.insert(id, row);
     }
     index.newest = openplayer_catalog::Newest::build(&index.records);
+    index
+}
+
+#[test]
+fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result<()> {
+    let index = populated_catalog();
     let mut query = CatalogQuery {
         section: Section::Browse,
         ..Default::default()
@@ -370,7 +375,7 @@ fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result
     assert_eq!(
         home.shelves
             .iter()
-            .find(|(t, _)| t == "最近添加")
+            .find(|(t, _)| t == openplayer_plugin_sdk::catalog_shelf::RECENT)
             .unwrap()
             .1
             .len(),
@@ -387,5 +392,45 @@ fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result
     assert_eq!(detail.feature.unwrap().backdrop, "bsm1");
     assert_eq!(detail.shelves[0].1.len(), 1);
     assert_eq!(detail.shelves[0].1[0].title, "哆啦A梦");
+
+    Ok(())
+}
+
+#[test]
+fn populated_catalog_uses_stable_shelf_ids_in_every_locale() -> Result<()> {
+    use openplayer_plugin_sdk::catalog_shelf;
+
+    // A single shelf never exposes collisions between localized headings.
+    let mut index = populated_catalog();
+    let episode = index.records.get_mut("m1").unwrap();
+    episode.favorite = true;
+    episode.meta.collection = "动画".into();
+    let detail = CatalogQuery {
+        section: Section::Detail,
+        item: "m1".into(),
+        ..Default::default()
+    };
+    for lang in crate::player::locale::LANGUAGES {
+        let home = index.page(&CatalogQuery::default(), lang)?;
+        let ids: Vec<_> = home.shelves.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                catalog_shelf::COLLECTIONS,
+                catalog_shelf::CONTINUE,
+                catalog_shelf::RECENT,
+                catalog_shelf::NEW_EPISODES,
+                catalog_shelf::FAVORITES,
+            ],
+            "{lang}"
+        );
+        let page = index.page(&detail, lang)?;
+        assert_eq!(page.shelves[0].0, catalog_shelf::RELATED, "{lang}");
+    }
+    index.records.get_mut("m2").unwrap().meta.genres.clear();
+    for lang in crate::player::locale::LANGUAGES {
+        let page = index.page(&detail, lang)?;
+        assert_eq!(page.shelves[0].0, catalog_shelf::SAME_LIBRARY, "{lang}");
+    }
     Ok(())
 }
