@@ -178,7 +178,12 @@ impl PlayerView {
                             return Ok(self.state());
                         }
                     }
-                    "language" if matches!(value.as_str(), Some("en-US" | "zh-CN" | "system")) => {
+                    "language"
+                        if matches!(
+                            value.as_str(),
+                            Some("en-US" | "es-ES" | "zh-CN" | "system")
+                        ) =>
+                    {
                         key
                     }
                     "loop" if matches!(value.as_str(), Some("off" | "one" | "all")) => key,

@@ -197,7 +197,9 @@ fn matches_listing(item: &Listing, tags: &[&str], query: &crate::player::search:
     terms.extend(m.provides.iter().map(|offer| offer.capability.as_str()));
     for tag in tags {
         let key = format!("search.{tag}");
-        terms.extend(["zh-CN", "en-US"].map(|lang| crate::player::locale::label(lang, &key)));
+        terms.extend(
+            ["zh-CN", "en-US", "es-ES"].map(|lang| crate::player::locale::label(lang, &key)),
+        );
     }
     let source = item.source();
     terms.push(&source);
