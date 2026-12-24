@@ -616,7 +616,8 @@ mod tests {
             wav.resize(44 + 64000, 5);
             wav.resize(44 + n as usize, 0);
             origin.set_nonblocking(true)?;
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            // Keep the origin available across the decoder's 15-second deadline.
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
             let mut served = false;
             while !finished.load(std::sync::atomic::Ordering::Relaxed)
                 && std::time::Instant::now() < deadline
@@ -665,9 +666,10 @@ mod tests {
             Ok(())
         });
         let input = Input::Relay(relay.audio());
-        let pcm = audio(&input, 1000, 2000, 1, &AtomicBool::new(false))?;
+        let decoded = audio(&input, 1000, 2000, 1, &AtomicBool::new(false));
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         upstream.join().unwrap()?;
+        let pcm = decoded?;
         assert!(
             (61000..66000).contains(&pcm.len()),
             "{} hex bytes",

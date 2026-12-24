@@ -199,7 +199,15 @@ fn open_mpv(
         if matches!(input, Input::Relay(_)) || end_ms.is_none() {
             // Short look-ahead windows must not fill a second video cache.
             init.set_option("cache", "no")?;
+            #[cfg(windows)]
             init.set_option("demuxer-readahead-secs", "0")?;
+            #[cfg(not(windows))]
+            {
+                // Bounded relay seeks need a small packet queue, but must not
+                // wait for playback buffering before feeding the PCM encoder.
+                init.set_option("demuxer-readahead-secs", "0.25")?;
+                init.set_option("cache-pause", "no")?;
+            }
             init.set_option("network-timeout", "8")?;
             init.set_option("hr-seek", "yes")?;
         }
@@ -238,9 +246,10 @@ fn decode_range(
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         ensure!(
-            !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline,
+            !cancelled.load(Ordering::Relaxed),
             "Cancelled audio decoding"
         );
+        ensure!(Instant::now() < deadline, "Audio decoding timed out");
         match mpv.wait_event(0.025) {
             Some(Ok(Event::EndFile(reason)))
                 if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF =>

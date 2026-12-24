@@ -40,6 +40,18 @@ pub struct LocalPackage {
     pub(crate) module: Option<Vec<u8>>,
     pub(crate) skill: Option<String>,
 }
+// Pretty printing a valid multilingual manifest can expand it past the
+// reader's limit. Keep the review identity independent of disk formatting.
+fn manifest_bytes(manifest: &PluginManifest) -> Result<Vec<u8>> {
+    manifest.validate().map_err(anyhow::Error::msg)?;
+    let bytes = serde_json::to_vec(manifest)?;
+    ensure!(
+        bytes.len() <= MAX_MANIFEST,
+        "Plugin manifest exceeds the package size limit"
+    );
+    Ok(bytes)
+}
+
 impl LocalPackage {
     /// Read the single declared guide for a trusted local build.
     pub fn read_guide(root: &Path, manifest: &PluginManifest) -> Result<Option<String>> {
@@ -56,13 +68,7 @@ impl LocalPackage {
         let mut zip = zip::ZipWriter::new(staged.as_file_mut());
         let opts = zip::write::SimpleFileOptions::default();
         zip.start_file("plugin.opplugin.json", opts)?;
-        zip.write_all(
-            files
-                .manifest
-                .to_json()
-                .map_err(anyhow::Error::msg)?
-                .as_bytes(),
-        )?;
+        zip.write_all(&manifest_bytes(&files.manifest)?)?;
         if let (Some(runtime), Some(module)) = (files.manifest.runtime, files.module) {
             zip.start_file(format!("plugin.{}", runtime.extension()), opts)?;
             zip.write_all(&module)?;
@@ -497,6 +503,7 @@ impl PluginRegistry {
             current.files.len() < crate::MAX_USER_PACKAGES,
             "Plugin limit reached"
         );
+        let manifest = manifest_bytes(m)?;
         let folder = directory.join(format!("package-{}", m.id));
         fs::create_dir(&folder).context("Plugin directory already exists")?;
         let result = (|| -> Result<()> {
@@ -511,10 +518,7 @@ impl PluginRegistry {
                     &bytes,
                 )?;
             }
-            atomic_replace(
-                &folder.join("plugin.opplugin.json"),
-                m.to_json().map_err(anyhow::Error::msg)?.as_bytes(),
-            )?;
+            atomic_replace(&folder.join("plugin.opplugin.json"), &manifest)?;
             Ok(())
         })();
         if result.is_err() {
@@ -620,6 +624,49 @@ mod tests {
         assert_eq!(progress.bytes(), (16641, 16641));
         progress.begin(None, Some(&asset(126)));
         assert_eq!(progress.bytes(), (0, 126));
+    }
+
+    #[test]
+    fn multilingual_manifest_survives_pack_install_and_reload() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let fixture = include_bytes!("../../tests/fixtures/api2/capture-tools.opplugin.json");
+        let mut manifest = PluginManifest::from_json(fixture).map_err(anyhow::Error::msg)?;
+        let source = root.path().join("localized.opplugin.json");
+        let archive = root.path().join("localized.opplugin");
+        let installed = root.path().join("installed");
+        fs::create_dir(&installed)?;
+        let label = "x".repeat(198);
+        let translated = crate::LocalizedText {
+            en: label.clone(),
+            zh_cn: label.clone(),
+            zh_hant: label.clone(),
+            ja: label.clone(),
+            ko: label.clone(),
+            es: label.clone(),
+            pt_br: label.clone(),
+            fr: label.clone(),
+            de: label,
+        };
+        while manifest.actions.len() < 32 {
+            let mut action = manifest.actions[0].clone();
+            action.id = format!("action-{}", manifest.actions.len());
+            manifest.actions.push(action);
+        }
+        for action in &mut manifest.actions {
+            action.label = translated.clone();
+        }
+        let compact = serde_json::to_vec(&manifest)?;
+        assert!(compact.len() <= MAX_MANIFEST, "{}", compact.len());
+        assert!(manifest.to_json().unwrap().len() > MAX_MANIFEST);
+        fs::write(&source, compact)?;
+        LocalPackage::pack(&source, &archive)?;
+        let package = LocalPackage::read(&archive)?;
+        let reviewed = package.review()?;
+        PluginRegistry::load(&installed, &[]).install_local(&installed, package)?;
+        let reloaded = PluginRegistry::load(&installed, &[]);
+        assert!(reloaded.diagnostics().is_empty());
+        assert_eq!(reloaded.approval_key(&manifest.id), Some(reviewed.as_str()));
+        Ok(())
     }
 
     #[test]
