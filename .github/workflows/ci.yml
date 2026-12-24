@@ -66,6 +66,11 @@ jobs:
           "$cli" new example.stream "$RUNNER_TEMP/example-stream"
           "$cli" package "$RUNNER_TEMP/example-stream" "$RUNNER_TEMP/plugin-release"
           "$cli" check "$RUNNER_TEMP/plugin-release/example.stream.opplugin.json"
+          "$cli" new-service example.service "$RUNNER_TEMP/clock"
+          "$cli" package "$RUNNER_TEMP/clock" "$RUNNER_TEMP/clock-release"
+          export OPENPLAYER_TEST_CLOCK="$RUNNER_TEMP/clock-release/example.service.opplugin.json"
+          "$cli" check "$OPENPLAYER_TEST_CLOCK"
+          cargo test --locked -p openplayer-plugin-runtime service::tests::clock_service -- --ignored
           inspector=tools/plugin-cli/examples/inspector
           cargo fmt --manifest-path "$inspector/Cargo.toml" -- --check
           cargo clippy --locked --manifest-path "$inspector/Cargo.toml" --all-targets -- -D warnings

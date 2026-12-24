@@ -59,7 +59,8 @@ fn main() -> Result<()> {
 
 fn service_project(id: &str, path: &Path) -> Result<()> {
     let manifest = json!({
-        "apiVersion":3,"minimumHostVersion":"3.0.0","ai":{"supported":false},
+        "apiVersion":3,"minimumHostVersion":"3.6.0","ai":{"supported":false},
+        "platforms":[openplayer_plugin_runtime::catalog::current_platform()],
         "id":id,"version":"0.1.0","name":{"en":"Playback clock","zhCn":"播放时钟"},
         "runtime":"service","permissions":["service","playbackRead"],
         "actions":[{"id":"clock","label":{"en":"Read clock","zhCn":"查看时间"},"command":{"type":"openService","minimumHostVersion":"2.3.0"}}]
@@ -222,19 +223,28 @@ fn guest(root: &Path, test: bool, runtime: openplayer_plugin_sdk::Runtime) -> Re
             "guest tests failed"
         );
     }
-    let build = cargo()
-        .args([
-            "build",
-            if service { "--bins" } else { "--lib" },
-            "--release",
+    let mut cmd = cargo();
+    cmd.args([
+        "build",
+        if service { "--bins" } else { "--lib" },
+        "--release",
+    ]);
+    if service {
+        // A service is a standalone host executable. Cargo supplies its path even
+        // on platforms whose executables have no file extension.
+        cmd.env_remove("CARGO_BUILD_TARGET");
+    } else {
+        cmd.args([
             "--target",
-            match runtime {
-                openplayer_plugin_sdk::Runtime::Native
-                | openplayer_plugin_sdk::Runtime::Service => "x86_64-pc-windows-msvc",
-                _ => "wasm32-unknown-unknown",
+            if runtime == openplayer_plugin_sdk::Runtime::Native {
+                "x86_64-pc-windows-msvc"
+            } else {
+                "wasm32-unknown-unknown"
             },
-            "--message-format=json-render-diagnostics",
-        ])
+        ]);
+    }
+    let build = cmd
+        .arg("--message-format=json-render-diagnostics")
         .stderr(std::process::Stdio::inherit())
         .output()?;
     ensure!(build.status.success(), "guest build failed");
@@ -244,15 +254,18 @@ fn guest(root: &Path, test: bool, runtime: openplayer_plugin_sdk::Runtime) -> Re
             continue;
         }
         let msg: Value = serde_json::from_slice(line)?;
-        if msg["reason"] == "compiler-artifact"
-            && (!service || msg["target"]["kind"] == json!(["bin"]))
-            && msg["target"]["crate_types"]
-                .as_array()
-                .is_some_and(|types| {
-                    types
-                        .iter()
-                        .any(|name| name == if service { "bin" } else { "cdylib" })
-                })
+        if msg["reason"] != "compiler-artifact" {
+            continue;
+        }
+        if service {
+            if msg["target"]["kind"] == json!(["bin"])
+                && let Some(exe) = msg["executable"].as_str()
+            {
+                files.push(PathBuf::from(exe));
+            }
+        } else if msg["target"]["crate_types"]
+            .as_array()
+            .is_some_and(|types| types.iter().any(|name| name == "cdylib"))
             && let Some(paths) = msg["filenames"].as_array()
         {
             files.extend(

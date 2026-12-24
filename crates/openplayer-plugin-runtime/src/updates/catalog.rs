@@ -102,6 +102,14 @@ impl LocalPackage {
             (1..=3).contains(&zip.len()),
             "Expected a manifest and optional module and guide"
         );
+        let service_target = zip.file_names().find_map(|name| match name.ok()?.as_ref() {
+            "plugin.exe" => Some("windows-x64"),
+            "plugin.macos-arm64" => Some("macos-arm64"),
+            "plugin.macos-x64" => Some("macos-x64"),
+            "plugin.linux-arm64" => Some("linux-arm64"),
+            "plugin.linux-x64" => Some("linux-x64"),
+            _ => None,
+        });
         let mut read = |name: &str, limit: usize| -> Result<Vec<u8>> {
             let item = zip.by_name(name)?;
             ensure!(
@@ -117,6 +125,15 @@ impl LocalPackage {
             .map_err(anyhow::Error::msg)?;
         crate::views::check_host(&m).map_err(anyhow::Error::msg)?;
         let module = if let Some(runtime) = m.runtime {
+            // Sideloaded archives contain only one variant of a shared manifest.
+            if runtime == Runtime::Service
+                && let Some(target) = service_target
+            {
+                ensure!(
+                    target == current_platform(),
+                    "Supported platforms: {target}"
+                );
+            }
             let data = read(
                 &format!("plugin.{}", runtime.extension()),
                 crate::module_limit(m.runtime),

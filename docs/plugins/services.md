@@ -18,7 +18,7 @@ $cli = 'target/debug/openplayer-plugin.exe'
 & $cli check out/example.service.opplugin.json
 ~~~
 
-The generated project declares `runtime: "service"`, permissions `service` and `playbackRead`, and one `openService` action with `minimumHostVersion: "2.3.0"`. Place the manifest and executable together under the plugin directory, rescan, approve the package and invoke its action. The clock returns the current position in milliseconds. Checking a package validates it without executing the worker.
+The CLI builds services for its host platform and declares that target in the generated manifest. Build and validate the service on each platform before expanding the list. The generated project declares `runtime: "service"`, permissions `service` and `playbackRead`, and one `openService` action with `minimumHostVersion: "2.3.0"`. Place the manifest and executable together under the plugin directory, rescan, approve the package and invoke its action. The clock returns the current position in milliseconds. Checking a package validates it without executing the worker.
 
 ## Protocol
 

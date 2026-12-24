@@ -378,7 +378,6 @@ mod tests {
 
     use super::*;
     #[test]
-    #[cfg(all(windows, target_arch = "x86_64"))]
     #[ignore = "set OPENPLAYER_TEST_CLOCK to a trusted new-service example manifest"]
     fn clock_service() -> Result<()> {
         let path = std::env::var_os("OPENPLAYER_TEST_CLOCK").unwrap();
