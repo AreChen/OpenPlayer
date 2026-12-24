@@ -104,7 +104,7 @@ fn platforms_require_exact_distinct_targets() {
 }
 
 #[test]
-fn platform_declarations_cannot_expand_native_or_service_support() {
+fn only_explicit_service_targets_can_expand_beyond_windows() {
     for runtime in [Runtime::Native, Runtime::Service] {
         let mut manifest = PluginManifest {
             runtime: Some(runtime),
@@ -113,7 +113,10 @@ fn platform_declarations_cannot_expand_native_or_service_support() {
         assert!(manifest.supports_platform("windows-x64"));
         assert!(!manifest.supports_platform("windows-arm64"));
         manifest.platforms = vec!["linux-x64".into()];
-        assert!(!manifest.supports_platform("linux-x64"));
+        assert_eq!(
+            manifest.supports_platform("linux-x64"),
+            runtime == Runtime::Service
+        );
         assert!(!manifest.supports_platform("windows-x64"));
     }
 }

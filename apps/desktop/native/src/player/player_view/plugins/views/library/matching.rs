@@ -15,9 +15,12 @@ const ENDPOINT: &str = "https://api.themoviedb.org";
 #[cfg(test)]
 mod tests;
 
-fn language(value: &str, zh: bool) -> Result<&str> {
+fn language<'a>(value: &'a str, lang: &'static str) -> Result<&'a str> {
     match value {
-        "" | "auto" | "system" | "ui" | "follow" => Ok(if zh { "zh-CN" } else { "en-US" }),
+        "" | "auto" | "system" | "ui" | "follow" => Ok(match lang {
+            "zh-Hant" => "zh-TW",
+            other => other,
+        }),
         "zh" => Ok("zh-CN"),
         "en" => Ok("en-US"),
         language => {
@@ -40,7 +43,7 @@ fn configure(ctx: &Request<'_>, locale: &str) -> Result<bool> {
     let store = ctx.scan.store;
     let credential = ctx.secret.context("TMDB credential input required")?.trim();
     let locale = locale.trim();
-    let resolved = language(locale, ctx.zh)?;
+    let resolved = language(locale, ctx.lang)?;
     let enabled = !credential.is_empty();
     if enabled {
         TmdbClient::new(credential, resolved)?.test_connection()?;
@@ -67,11 +70,9 @@ fn configure(ctx: &Request<'_>, locale: &str) -> Result<bool> {
 
 fn client(ctx: &Request<'_>) -> Result<TmdbClient> {
     let store = ctx.scan.store;
-    let credential = store.credential(NAME, ENDPOINT)?.context(if ctx.zh {
-        "请先设置 TMDB 凭据"
-    } else {
-        "Configure TMDB first"
-    })?;
+    let credential = store
+        .credential(NAME, ENDPOINT)?
+        .context(crate::player::locale::label(ctx.lang, "library.tmdbSetup"))?;
     let locale = store
         .read()?
         .config
@@ -79,7 +80,7 @@ fn client(ctx: &Request<'_>) -> Result<TmdbClient> {
         .get("language")
         .cloned()
         .unwrap_or_default();
-    Ok(TmdbClient::new(&credential, language(&locale, ctx.zh)?)?)
+    Ok(TmdbClient::new(&credential, language(&locale, ctx.lang)?)?)
 }
 
 fn display_text(s: &str, max: usize) -> String {
@@ -284,14 +285,13 @@ fn auto_match(ctx: &Request<'_>, client: &TmdbClient, source: &str, item: &str) 
 
 pub(super) fn execute(ctx: &Request<'_>, req: &CatalogRequest) -> Result<CatalogPage> {
     let store = ctx.scan.store;
-    let t = |zh: &'static str, en: &'static str| if ctx.zh { zh } else { en };
     ctx.scan.checkpoint(0)?;
     let message = match &req.action {
         CatalogAction::SetTmdb { language } => {
             if configure(ctx, language)? {
-                t("TMDB 连接成功", "Connected to TMDB").into()
+                crate::player::locale::label(ctx.lang, "library.tmdbConnected").into()
             } else {
-                t("已移除 TMDB 凭据", "TMDB credential removed").into()
+                crate::player::locale::label(ctx.lang, "library.tmdbRemoved").into()
             }
         }
         CatalogAction::Candidates { id, text } => {
@@ -313,15 +313,18 @@ pub(super) fn execute(ctx: &Request<'_>, req: &CatalogRequest) -> Result<Catalog
                 (row.clone(), index.source(&row.source)?.clone())
             };
             apply(ctx, &client(ctx)?, &row, &source, *tmdb, *series)?;
-            t("已更新 TMDB 资料", "Updated TMDB details").into()
+            crate::player::locale::label(ctx.lang, "library.tmdbUpdated").into()
         }
         CatalogAction::AutoMatch { source } => {
             let count = auto_match(ctx, &client(ctx)?, source, &req.query.item)?;
-            format!("{} {count}", t("已匹配", "Matched"))
+            format!(
+                "{} {count}",
+                crate::player::locale::label(ctx.lang, "library.matched")
+            )
         }
         _ => anyhow::bail!("Unsupported matching request"),
     };
-    let mut page = store.read()?.page(&req.query, ctx.zh)?;
+    let mut page = store.read()?.page(&req.query, ctx.lang)?;
     page.message = message;
     Ok(page)
 }

@@ -346,7 +346,7 @@ struct LibraryJob {
     history: Arc<Vec<PlaybackHistoryEntry>>,
     cancel: Arc<AtomicBool>,
     generation: u64,
-    chinese: bool,
+    lang: &'static str,
 }
 
 impl LibraryJob {
@@ -387,7 +387,8 @@ impl LibraryJob {
             &self.approval,
             ViewRequest {
                 action: tool.action.clone(),
-                chinese: self.chinese,
+                chinese: self.lang == "zh-CN",
+                locale: Some(self.lang.into()),
                 event: ViewEvent::Tool { request: req },
                 ..Default::default()
             },
@@ -413,7 +414,7 @@ impl LibraryJob {
         let ctx = engine::Request {
             scan,
             private: false,
-            zh: self.chinese,
+            lang: self.lang,
             picked: None,
             secret: None,
             roots: Some(&self.policy.roots),
@@ -480,7 +481,7 @@ impl PlayerView {
             policy: self.control.policy.clone(),
             generation: self.controller.media_generation(),
             history: self.controller.plugin_history(),
-            chinese: locale::resolve_language(&self.ui.language) == "zh-CN",
+            lang: locale::resolve_language(&self.ui.language),
             cancel,
         };
         job.check(self).map_err(|e| e.to_string())?;
@@ -594,7 +595,7 @@ mod tests {
             history: Arc::default(),
             cancel: Arc::default(),
             generation: 0,
-            chinese: false,
+            lang: "en-US",
         };
         let request = |tool: &str, input| ToolRequest {
             tool: tool.into(),

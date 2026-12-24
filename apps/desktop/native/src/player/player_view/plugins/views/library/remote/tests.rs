@@ -93,8 +93,8 @@ fn direct_play_respects_account_directory_and_private_mode() -> Result<()> {
     let store = Store::get(&temp.path().join("plugins"), "direct");
     let (a, fixture) = add_account(&store, "first")?;
     let (b, _) = add_account(&store, "second")?;
-    let root = store.navigation(&a, fixture.list("", 0, 1)?, false)?;
-    let page = store.navigation(&a, fixture.list("library-internal", 1, 1)?, false)?;
+    let root = store.navigation(&a, fixture.list("", 0, 1)?, "en-US")?;
+    let page = store.navigation(&a, fixture.list("library-internal", 1, 1)?, "en-US")?;
     let token = &page.items[0].id;
     assert!(
         store
@@ -170,7 +170,7 @@ fn opaque_navigation_incremental_refresh_and_removal_are_account_scoped() -> Res
             },
             ..Default::default()
         };
-        let result = handle(&scan, &request, None, false)?;
+        let result = handle(&scan, &request, None, "en-US")?;
         let wire = serde_json::to_string(&result)?;
         for hidden in [
             "library-internal",
@@ -190,7 +190,7 @@ fn opaque_navigation_incremental_refresh_and_removal_are_account_scoped() -> Res
             label: "Videos".into(),
             category: String::new(),
         };
-        let response = handle(&scan, &request, None, false)?;
+        let response = handle(&scan, &request, None, "en-US")?;
         sources.push(
             store
                 .read()?
@@ -259,7 +259,7 @@ fn jellyfin_groups_keep_show_art_and_metadata_separate_from_episodes() -> Result
         section: Section::Browse,
         ..Default::default()
     };
-    let page = store.read()?.page(&browse, false)?;
+    let page = store.read()?.page(&browse, "en-US")?;
     let show = page.items.iter().find(|i| i.folder).unwrap();
     assert_eq!(show.title, "Show");
     assert_eq!(show.description, "Series summary");
@@ -274,7 +274,7 @@ fn jellyfin_groups_keep_show_art_and_metadata_separate_from_episodes() -> Result
             group: show.group.clone(),
             ..Default::default()
         },
-        false,
+        "en-US",
     )?;
     assert_eq!(episodes.total, 1);
     assert!(episodes.items[0].hidden && episodes.items[0].description.is_empty());

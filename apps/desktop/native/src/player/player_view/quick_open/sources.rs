@@ -66,7 +66,7 @@ impl PlayerView {
 
     pub(super) fn load_quick_source(&mut self, cx: &mut Context<Self>) {
         let root = self.controller.plugin_directory();
-        let zh = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let lang = locale::resolve_language(&self.ui.language);
         let Some(browser) = self.remote_browser() else {
             return;
         };
@@ -75,7 +75,7 @@ impl PlayerView {
         browser.page = CatalogPage::default();
         let work = cx
             .background_executor()
-            .spawn(async move { remote::browse(&root, &query, zh) });
+            .spawn(async move { remote::browse(&root, &query, lang) });
         browser.work = Some(cx.spawn(async move |view, cx| {
             let result = work.await;
             let _ = view.update(cx, |view, cx| {

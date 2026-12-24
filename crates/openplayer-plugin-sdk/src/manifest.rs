@@ -349,7 +349,19 @@ impl Runtime {
         match self {
             Self::Wasm => "wasm",
             Self::Native => "dll",
-            Self::Service => "exe",
+            Self::Service => {
+                if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                    "linux-x64"
+                } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+                    "linux-arm64"
+                } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+                    "macos-x64"
+                } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                    "macos-arm64"
+                } else {
+                    "exe"
+                }
+            }
         }
     }
 }
@@ -517,10 +529,20 @@ pub(crate) fn identifier(text: &str) -> bool {
 impl PluginManifest {
     /// Check a target such as `macos-arm64` against the runtime and package declarations.
     pub fn supports_platform(&self, target: &str) -> bool {
-        if matches!(self.runtime, Some(Runtime::Native | Runtime::Service))
-            && target != "windows-x64"
-        {
-            return false;
+        match self.runtime {
+            Some(Runtime::Native) if target != "windows-x64" => return false,
+            // Legacy services have only a Windows PE. Unix modules require explicit opt-in.
+            Some(Runtime::Service)
+                if target != "windows-x64"
+                    && (self.platforms.is_empty()
+                        || !matches!(
+                            target,
+                            "linux-x64" | "linux-arm64" | "macos-x64" | "macos-arm64"
+                        )) =>
+            {
+                return false;
+            }
+            _ => {}
         }
         self.platforms.is_empty() || self.platforms.iter().any(|platform| platform == target)
     }

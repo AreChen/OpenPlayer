@@ -945,13 +945,15 @@ impl PlayerView {
                         compatibility(plugin)
                     )))
                     .when(!compatible, |el| {
-                        let note =
-                            if matches!(plugin.runtime, Some(Runtime::Native | Runtime::Service)) {
-                                tr("requiresWindows")
-                            } else {
-                                tr("supportedPlatforms")
-                                    .replace("{platforms}", &plugin.platforms.join(", "))
-                            };
+                        let note = if plugin.runtime == Some(Runtime::Native)
+                            || (plugin.runtime == Some(Runtime::Service)
+                                && plugin.platforms.is_empty())
+                        {
+                            tr("requiresWindows")
+                        } else {
+                            tr("supportedPlatforms")
+                                .replace("{platforms}", &plugin.platforms.join(", "))
+                        };
                         el.child(div().text_color(p.accent).text_size(px(12.)).child(note))
                     })
                     .child(row().children(self.ai_tool_badge(plugin)).children(
@@ -1056,7 +1058,7 @@ fn compatibility(m: &PluginManifest) -> String {
     let engine = match m.runtime {
         Some(Runtime::Wasm) => "Wasm",
         Some(Runtime::Native) => "Native · Win64",
-        Some(Runtime::Service) => "Service · Win64",
+        Some(Runtime::Service) => "Service",
         None if m.api_version == 3 => "API 3",
         None => "API 2",
     };

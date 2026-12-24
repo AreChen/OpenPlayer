@@ -10,6 +10,36 @@ use std::{
 };
 
 pub(super) fn validate(bytes: &[u8]) -> Result<(), String> {
+    validate_target(bytes, crate::catalog::current_platform())
+}
+
+fn validate_target(bytes: &[u8], target: &str) -> Result<(), String> {
+    if target != "windows-x64" {
+        let valid = match target {
+            "linux-x64" | "linux-arm64" => {
+                let machine: u16 = if target == "linux-x64" { 62 } else { 183 };
+                bytes.len() >= 64
+                    && bytes.starts_with(b"\x7fELF\x02\x01\x01")
+                    && matches!(&bytes[16..18], [2 | 3, 0])
+                    && bytes[18..20] == machine.to_le_bytes()
+            }
+            "macos-x64" | "macos-arm64" => {
+                let cpu: u32 = if target == "macos-x64" {
+                    0x01000007
+                } else {
+                    0x0100000c
+                };
+                bytes.len() >= 32
+                    && bytes.starts_with(b"\xcf\xfa\xed\xfe")
+                    && bytes[4..8] == cpu.to_le_bytes()
+                    && bytes[12..16] == 2u32.to_le_bytes()
+            }
+            _ => false,
+        };
+        return valid
+            .then_some(())
+            .ok_or_else(|| format!("Expected a {target} service executable"));
+    }
     let pe = bytes
         .get(60..64)
         .map(|v| u32::from_le_bytes(v.try_into().unwrap()) as usize)
@@ -39,15 +69,12 @@ pub struct Worker {
 
 impl PluginRegistry {
     pub fn start_service(&self, id: &str, approved: &str) -> Result<Worker> {
-        ensure!(
-            cfg!(all(windows, target_arch = "x86_64")),
-            "Windows x64 is required"
-        );
         let package = self.packages.get(id).context("Missing service")?;
         ensure!(
             package.approval_key == approved && package.manifest.runtime == Some(Runtime::Service),
             "unapproved service"
         );
+        crate::views::check_host(&package.manifest).map_err(anyhow::Error::msg)?;
         let code = if let Some(bytes) = &package.native {
             bytes.clone()
         } else {
@@ -62,9 +89,18 @@ impl PluginRegistry {
             checked.native.context("No service program")?
         };
         let directory = tempfile::Builder::new().prefix("op-service-").tempdir()?;
-        let path = directory.path().join("worker.exe");
+        let path = directory.path().join(if cfg!(windows) {
+            "worker.exe"
+        } else {
+            "worker"
+        });
         std::fs::write(&path, &code)?;
         drop(code);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        }
         let mut cmd = Command::new(path);
         cmd.current_dir(directory.path())
             .stdin(Stdio::piped())
@@ -80,6 +116,9 @@ impl PluginRegistry {
             "APPDATA",
             "LOCALAPPDATA",
             "LANG",
+            "HOME",
+            "TMPDIR",
+            "LC_ALL",
             "SystemDrive",
         ] {
             if let Some(value) = std::env::var_os(name) {
@@ -314,6 +353,29 @@ unsafe impl Send for Job {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn service_architecture_and_executable_type_are_checked() {
+        for (target, machine) in [("linux-x64", 62u16), ("linux-arm64", 183)] {
+            let mut elf = [0; 64];
+            elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+            elf[16] = 3;
+            elf[18..20].copy_from_slice(&machine.to_le_bytes());
+            assert!(validate_target(&elf, target).is_ok());
+            elf[18] ^= 1;
+            assert!(validate_target(&elf, target).is_err());
+            assert!(validate_target(&elf[..24], target).is_err());
+        }
+        for (target, cpu) in [("macos-x64", 0x01000007u32), ("macos-arm64", 0x0100000c)] {
+            let mut macho = [0; 32];
+            macho[..4].copy_from_slice(b"\xcf\xfa\xed\xfe");
+            macho[4..8].copy_from_slice(&cpu.to_le_bytes());
+            macho[12] = 2;
+            assert!(validate_target(&macho, target).is_ok());
+            macho[12] = 6;
+            assert!(validate_target(&macho, target).is_err());
+        }
+    }
+
     use super::*;
     #[test]
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -347,6 +409,65 @@ mod tests {
         }
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires a trusted 3.6 service package, a multilingual model and English speech PCM"]
+    fn installed_speech_service_recognizes_twice() -> Result<()> {
+        let manifest = std::env::var_os("OPENPLAYER_SPEECH_MANIFEST").context("manifest")?;
+        let registry = PluginRegistry::load_single(std::path::Path::new(&manifest))
+            .map_err(anyhow::Error::msg)?;
+        let id = "dev.openplayer.ai.subtitles";
+        assert!(registry.start_service(id, "wrong").is_err());
+        let mut worker =
+            registry.start_service(id, registry.approval_key(id).context("approval")?)?;
+        let pcm = std::fs::read(std::env::var("OPENPLAYER_SPEECH_PCM")?)?;
+        for number in 1..=2 {
+            let start = number * 30000;
+            worker.submit(Request {
+                protocol: PROTOCOL,
+                id: number,
+                action: "recognize".into(),
+                position_ms: start,
+                media: None,
+                cues: vec![],
+                pcm: Some(hex::encode(&pcm)),
+                credential: None,
+                options: [
+                    ("whisper".into(), "builtin".into()),
+                    ("weights".into(), std::env::var("OPENPLAYER_SPEECH_MODEL")?),
+                    ("target".into(), "off".into()),
+                    ("device".into(), "cpu".into()),
+                    ("language".into(), "auto".into()),
+                    (STREAM_CUES.into(), "1".into()),
+                ]
+                .into(),
+            })?;
+            let deadline = Instant::now() + Duration::from_secs(75);
+            let mut recognized = false;
+            let mut detected = false;
+            while worker.busy() {
+                if let Some(reply) = worker.poll()? {
+                    assert_eq!(reply.id, number);
+                    assert_eq!(reply.error, None);
+                    detected |= reply.message.as_deref() == Some("language:en");
+                    for cue in reply.cues {
+                        assert!(
+                            cue.start_ms >= start && cue.end_ms <= start + pcm.len() as u64 / 32
+                        );
+                        recognized |= !cue.text.is_empty();
+                    }
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "Timed out waiting for recognition"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(recognized && detected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn separate_permissions() {
         let mut request = Request {

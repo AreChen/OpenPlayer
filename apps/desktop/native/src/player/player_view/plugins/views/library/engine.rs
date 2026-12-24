@@ -3,7 +3,7 @@ use openplayer_metadata::Kind;
 
 pub(super) struct Request<'a> {
     pub scan: Scan<'a>,
-    pub zh: bool,
+    pub lang: &'static str,
     pub private: bool,
     pub picked: Option<&'a Path>,
     pub secret: Option<&'a str>,
@@ -90,12 +90,8 @@ impl Request<'_> {
                 }
                 Err(_) => {
                     self.scan.checkpoint(0)?;
-                    result.message = if self.zh {
-                        "索引已保存。匹配未完成，请检查 TMDB 设置。"
-                    } else {
-                        "Index saved. Check TMDB settings to resume matching."
-                    }
-                    .into();
+                    result.message =
+                        crate::player::locale::label(self.lang, "library.indexSaved").into();
                 }
             }
         }
@@ -106,8 +102,7 @@ impl Request<'_> {
         let store = self.scan.store;
         self.scan.checkpoint(0)?;
         let mut q = request.query.clone();
-        let zh = self.zh;
-        let text = |cn: &'static str, en: &'static str| if zh { cn } else { en };
+        let lang = self.lang;
         if self.private {
             ensure!(
                 matches!(
@@ -115,7 +110,7 @@ impl Request<'_> {
                     Read | Locate { .. } | Inspect { .. } | Play { .. } | Discover | Test { .. }
                 ),
                 "{}",
-                text("无痕模式下资料只读", "Library is read only in private mode")
+                crate::player::locale::label(lang, "library.private")
             );
         }
         self.check_scope()?;
@@ -123,7 +118,7 @@ impl Request<'_> {
         match &request.action {
             Read if q.section == Section::Remote => {
                 ensure!(self.network, "Network access disabled");
-                return remote::handle(&self.scan, request, None, zh);
+                return remote::handle(&self.scan, request, None, lang);
             }
             Read => (),
             PickFolder | Scan { .. } => {
@@ -154,7 +149,10 @@ impl Request<'_> {
                 let source = scan::local_source(&root, label, category, recursive)?;
                 q.source = source.id.clone();
                 let count = self.scan.local(source)?;
-                message = format!("{} {count}", text("已索引", "Indexed"));
+                message = format!(
+                    "{} {count}",
+                    crate::player::locale::label(lang, "library.indexed")
+                );
             }
             Refresh { id } => {
                 let source = store.read()?.source(id)?.clone();
@@ -163,7 +161,8 @@ impl Request<'_> {
                         self.scan.checkpoint(0)?;
                         store.change(|_, patch| {
                             if let Some(s) = patch.config.sources.get_mut(id) {
-                                s.status = text("目录离线", "Offline").into();
+                                s.status =
+                                    crate::player::locale::label(lang, "library.offline").into();
                             }
                             Ok(())
                         })?;
@@ -287,7 +286,7 @@ impl Request<'_> {
                     }
                     Ok(())
                 })?;
-                message = text("合集已更新", "Collection updated").into();
+                message = crate::player::locale::label(lang, "library.updated").into();
             }
             Organize {
                 name,
@@ -333,7 +332,7 @@ impl Request<'_> {
                     groups.insert(title, items);
                     Ok(())
                 })?;
-                let mut page = store.read()?.page(&q, zh)?;
+                let mut page = store.read()?.page(&q, lang)?;
                 page.options.insert("activeGroup".into(), q.group);
                 return Ok(page);
             }
@@ -350,11 +349,11 @@ impl Request<'_> {
                     self.network || matches!(request.action, RemoveSource { .. }),
                     "Network access disabled"
                 );
-                return remote::handle(&self.scan, request, self.secret, zh);
+                return remote::handle(&self.scan, request, self.secret, lang);
             }
             Configure { key, .. } if matches!(key.as_str(), "share" | "unshare") => {
                 ensure!(self.network, "Network access disabled");
-                return remote::handle(&self.scan, request, None, zh);
+                return remote::handle(&self.scan, request, None, lang);
             }
             Configure { target, key, value } if key == "markers" => {
                 let (a, b) = value.split_once(',').context("Invalid markers")?;
@@ -444,7 +443,7 @@ impl Request<'_> {
                     &request.action,
                     self.picked.context("No file selected")?,
                 )?;
-                message = text("已完成", "Completed").into();
+                message = crate::player::locale::label(lang, "library.completed").into();
             }
             ClearCache => images::clear(store)?,
             Task { id, command } => tasks::control(store, id, command)?,
@@ -454,7 +453,7 @@ impl Request<'_> {
                     let row = index.entry(id)?;
                     (index.source(&row.source)?.clone(), row.clone())
                 };
-                let mut page = store.read()?.page(&q, zh)?;
+                let mut page = store.read()?.page(&q, lang)?;
                 let mut lines = vec![];
                 if source.local() {
                     let info = crate::player::media_info::probe_local(&source.path(&record)?)?;
@@ -482,9 +481,9 @@ impl Request<'_> {
                     lines.push(fields.join(" · "));
                     for track in info.tracks.iter().take(40) {
                         let title = match track.kind.as_str() {
-                            "audio" => text("音轨", "Audio"),
-                            "video" => text("视频", "Video"),
-                            _ => text("字幕", "Subtitles"),
+                            "audio" => crate::player::locale::label(lang, "library.audio"),
+                            "video" => crate::player::locale::label(lang, "media.properties.video"),
+                            _ => crate::player::locale::label(lang, "media.properties.subtitles"),
                         };
                         lines.push(format!(
                             "{title} {}   {}  {}  {}",
@@ -504,7 +503,7 @@ impl Request<'_> {
                     for sub in item.subtitles.iter().take(32) {
                         lines.push(format!(
                             "{} {} · {}",
-                            text("字幕", "Subtitle"),
+                            crate::player::locale::label(lang, "media.properties.subtitles"),
                             sub.language,
                             sub.title
                         ));
@@ -533,7 +532,7 @@ impl Request<'_> {
             }
         }
         self.scan.checkpoint(0)?;
-        let mut page = store.read()?.page(&q, zh)?;
+        let mut page = store.read()?.page(&q, lang)?;
         if self.roots.is_some() && q.section == Section::Detail {
             let index = store.read()?;
             let row = index.entry(&q.item)?;

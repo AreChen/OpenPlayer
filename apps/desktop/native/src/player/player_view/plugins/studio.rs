@@ -220,7 +220,7 @@ impl Studio {
     }
 
     fn runtime(&self) -> Asset {
-        if self.config.device == "cpu" {
+        if cfg!(unix) || self.config.device == "cpu" {
             Asset::Cpu
         } else {
             Asset::Cuda
@@ -278,6 +278,7 @@ impl Studio {
         self.id.clear();
     }
 }
+#[cfg(any(windows, test))]
 fn runtime_dir(custom: &Path, backend: &str) -> PathBuf {
     let managed = custom.join(format!("{backend}-b5907"));
     if managed.join("whisper-cli.exe").is_file() {
@@ -285,6 +286,17 @@ fn runtime_dir(custom: &Path, backend: &str) -> PathBuf {
     } else {
         custom.join(backend)
     }
+}
+fn usable_weights(path: &Path, name: &str) -> bool {
+    let Ok(info) = path.metadata() else {
+        return false;
+    };
+    info.is_file()
+        && info.len() >= 1024 * 1024
+        && super::models::MODELS
+            .iter()
+            .find(|(file, _, _)| *file == name)
+            .is_none_or(|(_, size, _)| *size == info.len())
 }
 fn paths(storage: &Path) -> (PathBuf, PathBuf) {
     let bundled = std::env::current_exe()
@@ -700,21 +712,33 @@ impl PlayerView {
         #[cfg(windows)]
         {
             s.needs_msvc = super::models::needs_msvc(&custom);
+            s.cpu = runtime_dir(&custom, "cpu")
+                .join("whisper-cli.exe")
+                .is_file()
+                || builtin.join("whisper-cli.exe").is_file();
+            s.cuda = runtime_dir(&custom, "cuda")
+                .join("whisper-cli.exe")
+                .is_file();
         }
-        s.cpu = runtime_dir(&custom, "cpu")
-            .join("whisper-cli.exe")
-            .is_file()
-            || builtin.join("whisper-cli.exe").is_file();
-        s.cuda = runtime_dir(&custom, "cuda")
-            .join("whisper-cli.exe")
-            .is_file();
+        #[cfg(unix)]
+        {
+            // The approved service contains Whisper. Only the model is a separate download.
+            s.cpu = true;
+            s.cuda = false;
+            if !(cfg!(target_os = "macos") && s.config.device == "metal") {
+                s.config.device = "cpu".into();
+            }
+        }
         s.models = [builtin, custom]
             .iter()
             .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
             .filter_map(|e| {
                 let name = e.file_name().to_str()?.to_owned();
-                (name.starts_with("ggml-") && name.ends_with(".bin") && name.len() < 100)
-                    .then_some(name)
+                (name.starts_with("ggml-")
+                    && name.ends_with(".bin")
+                    && name.len() < 100
+                    && usable_weights(&e.path(), &name))
+                .then_some(name)
             })
             .take(32)
             .collect();
@@ -1587,6 +1611,7 @@ impl PlayerView {
             options.insert("model".into(), cfg.model.clone());
         }
         if cfg.speech {
+            #[cfg(windows)]
             let runtime = if cfg.device == "cpu" {
                 let cpu = runtime_dir(&custom, "cpu");
                 if cpu.join("whisper-cli.exe").is_file() {
@@ -1597,11 +1622,14 @@ impl PlayerView {
             } else {
                 runtime_dir(&custom, "cuda")
             };
-            let weights = if custom.join(&cfg.weights).is_file() {
+            let weights = if usable_weights(&custom.join(&cfg.weights), &cfg.weights) {
                 custom.join(&cfg.weights)
             } else {
                 builtin.join(&cfg.weights)
             };
+            #[cfg(unix)]
+            options.insert("whisper".into(), "builtin".into());
+            #[cfg(windows)]
             options.insert(
                 "whisper".into(),
                 runtime
@@ -1622,8 +1650,10 @@ impl PlayerView {
                     .context("CUDA device unavailable")?
                     .cuda_ordinal
                     .to_string(),
+                #[cfg(target_os = "macos")]
+                "metal" => "metal".into(),
                 #[cfg(not(windows))]
-                _ => anyhow::bail!("CUDA unavailable"),
+                _ => anyhow::bail!("Unsupported speech device"),
             };
             options.insert("device".into(), device);
             options.insert("language".into(), cfg.language.clone());
@@ -2100,6 +2130,14 @@ impl PlayerView {
                 "cpu",
                 "CPU".into(),
                 cfg.device == "cpu",
+                idle,
+            ));
+            #[cfg(target_os = "macos")]
+            let gpu = gpu.child(button(
+                "device",
+                "metal",
+                "Metal".into(),
+                cfg.device == "metal",
                 idle,
             ));
             #[cfg(windows)]
@@ -3491,6 +3529,7 @@ pub(in crate::player::player_view) async fn probe_studio(
 mod tests {
     use super::*;
     #[test]
+    #[cfg(windows)]
     fn model_and_device_require_independent_downloads() {
         let mut s = Studio::default();
         assert!(!s.local_ready());
@@ -3511,6 +3550,34 @@ mod tests {
         assert!(!s.local_ready());
         assert!(s.runtime_ready());
         assert_eq!(s.missing_dependency(), Some("missingWeights"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_recognizer_needs_only_model_weights() {
+        let mut studio = Studio {
+            cpu: true,
+            ..Default::default()
+        };
+        assert_eq!(studio.missing_dependency(), Some("missingWeights"));
+        studio.models.push(TINY.into());
+        assert!(studio.local_ready());
+        studio.config.device = "metal".into();
+        assert!(studio.local_ready());
+    }
+
+    #[test]
+    fn partial_speech_models_do_not_shadow_installed_weights() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(TINY);
+        let file = std::fs::File::create(&path)?;
+        file.set_len(126_976)?;
+        assert!(!usable_weights(&path, TINY));
+        file.set_len(super::super::models::MODELS[0].1 - 1)?;
+        assert!(!usable_weights(&path, TINY));
+        file.set_len(super::super::models::MODELS[0].1)?;
+        assert!(usable_weights(&path, TINY));
+        Ok(())
     }
 
     #[test]

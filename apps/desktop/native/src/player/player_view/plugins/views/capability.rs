@@ -104,7 +104,7 @@ impl PlayerView {
         let provider_id = provider.to_owned();
         let provider = provider_id.clone();
         let key = key.to_owned();
-        let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let language = locale::resolve_language(&self.ui.language);
         let work = Arc::new(Work::default());
         let Some(view) = &mut self.plugins.view else {
             return;
@@ -122,7 +122,7 @@ impl PlayerView {
                 return ViewEvent::Cancelled;
             }
             match worker
-                .dispatch_local_capability(&caller, &approval, &provider, &key, &request, chinese)
+                .dispatch_local_capability(&caller, &approval, &provider, &key, &request, language)
             {
                 Ok(ToolResult::Cancelled) => ViewEvent::Cancelled,
                 Ok(ToolResult::Succeeded { output }) => ViewEvent::Completed {

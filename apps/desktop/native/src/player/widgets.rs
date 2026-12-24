@@ -201,6 +201,15 @@ pub(super) fn text_button(
     palette: Palette,
     active: bool,
 ) -> Stateful<Div> {
+    text_button_content(id, label.into(), palette, active)
+}
+
+pub(super) fn text_button_content(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    palette: Palette,
+    active: bool,
+) -> Stateful<Div> {
     button_feedback(
         div()
             .id(id)
@@ -225,7 +234,7 @@ pub(super) fn text_button(
             } else {
                 palette.line
             })
-            .child(label.into()),
+            .child(label),
         palette,
     )
 }
@@ -385,12 +394,12 @@ fn slider_value(x: Pixels, bounds: Bounds<Pixels>, max: f64) -> f64 {
     }
 }
 
-pub(super) fn heading(label: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
+pub(super) fn heading(label: impl IntoElement, palette: Palette) -> impl IntoElement {
     div()
         .text_size(px(15.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(palette.text)
-        .child(label.into())
+        .child(label)
 }
 
 #[test]

@@ -12,7 +12,7 @@ fn context<'a>(store: &'a Store, job: &'a Work) -> engine::Request<'a> {
             history: &[],
         },
         private: false,
-        zh: true,
+        lang: "zh-CN",
         picked: None,
         secret: None,
         roots: None,
@@ -103,7 +103,7 @@ fn ten_thousand_entries_are_isolated_paged_and_persisted() -> Result<()> {
         offset: 9972,
         ..Default::default()
     };
-    let window = store.read()?.page(&q, false)?;
+    let window = store.read()?.page(&q, "en-US")?;
     assert_eq!(window.total, 10000);
     assert_eq!(window.items.len(), 28);
     assert!(serde_json::to_vec(&window)?.len() < 65536);
@@ -112,7 +112,7 @@ fn ten_thousand_entries_are_isolated_paged_and_persisted() -> Result<()> {
             section: Section::Collections,
             ..Default::default()
         },
-        true,
+        "zh-CN",
     )?;
     assert_eq!(groups.total, 2);
     let clock = Instant::now();
@@ -122,18 +122,18 @@ fn ten_thousand_entries_are_isolated_paged_and_persisted() -> Result<()> {
             offset: 0,
             ..q.clone()
         },
-        true,
+        "zh-CN",
     )?;
     assert_eq!(found.items.len(), 2);
     assert_ne!(found.items[0].favorite, found.items[1].favorite);
     assert_ne!(found.items[0].id, found.items[1].id);
     eprintln!("10k search {:?}", clock.elapsed());
-    let home = store.read()?.page(&CatalogQuery::default(), true)?;
+    let home = store.read()?.page(&CatalogQuery::default(), "zh-CN")?;
     assert!(serde_json::to_vec(&home)?.len() < 65536);
     drop(store);
     let clock = Instant::now();
     let store = Store::get(&root, "test.catalog");
-    assert_eq!(store.read()?.page(&q, true)?.total, 10000);
+    assert_eq!(store.read()?.page(&q, "zh-CN")?.total, 10000);
     eprintln!("10k reopen and query {:?}", clock.elapsed());
     drop(store);
     purge(&root, "test.catalog")?;
@@ -179,32 +179,32 @@ fn browse_reuses_positions_but_never_stale_display_or_edited_results() -> Result
         limit: 1,
         ..Default::default()
     };
-    let first = store.read()?.page(&q, false)?;
+    let first = store.read()?.page(&q, "en-US")?;
     assert_eq!(first.total, 2);
     assert!(first.items[0].hidden);
     q.reveal = true;
-    let revealed = store.read()?.page(&q, true)?;
+    let revealed = store.read()?.page(&q, "zh-CN")?;
     assert_eq!(revealed.items[0].title, "episode");
     assert!(!revealed.items[0].hidden);
     q.order = "year".into();
-    assert_eq!(store.read()?.page(&q, false)?.items[0].title, "movie");
+    assert_eq!(store.read()?.page(&q, "en-US")?.items[0].title, "movie");
     q.offset = 1;
-    assert!(store.read()?.page(&q, false)?.items[0].folder);
+    assert!(store.read()?.page(&q, "en-US")?.items[0].folder);
     q.offset = 0;
     q.text = "corrected".into();
-    assert_eq!(store.read()?.page(&q, false)?.total, 0);
+    assert_eq!(store.read()?.page(&q, "en-US")?.total, 0);
     store.update(&episode, |row| {
         row.manual_title = Some("Corrected".into());
         Ok(())
     })?;
-    let corrected = store.read()?.page(&q, false)?;
+    let corrected = store.read()?.page(&q, "en-US")?;
     assert_eq!(corrected.total, 1);
     assert_eq!(corrected.items[0].title, "Corrected");
     store.change(|_, patch| {
         patch.remove(&episode);
         Ok(())
     })?;
-    let removed = store.read()?.page(&q, false)?;
+    let removed = store.read()?.page(&q, "en-US")?;
     assert_eq!(removed.total, 0);
     assert!(removed.sources[0].subtitle.contains("Indexed 1"));
     Ok(())
@@ -299,7 +299,7 @@ fn all_sources_use_a_matched_cover_even_if_first_episode_is_hidden() -> Result<(
             source: source.clone(),
             ..Default::default()
         };
-        let page = index.page(&query, false)?;
+        let page = index.page(&query, "en-US")?;
         assert_eq!(page.total, 1);
         let item = &page.items[0];
         assert!(!item.hidden && item.folder);
@@ -351,12 +351,12 @@ fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result
         ("lbxx 动画", "蜡笔小新"),
     ] {
         query.text = text.into();
-        let page = index.page(&query, true)?;
+        let page = index.page(&query, "zh-CN")?;
         assert_eq!(page.total, 1, "{text}");
         assert_eq!(page.items[0].title, title);
     }
     query.text = "lbxx episode1".into();
-    let episode = &index.page(&query, true)?.items[0];
+    let episode = &index.page(&query, "zh-CN")?.items[0];
     assert!(episode.hidden && !episode.folder);
     assert_eq!((&*episode.image, &*episode.backdrop), ("sm1", "bsm1"));
     let home = index.page(
@@ -364,7 +364,7 @@ fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result
             section: Section::Home,
             ..Default::default()
         },
-        true,
+        "zh-CN",
     )?;
     assert!(home.sources.iter().all(|s| s.subtitle.contains("已索引 3")));
     assert_eq!(
@@ -382,7 +382,7 @@ fn catalog_search_and_home_keep_series_distinct_and_episode_art_safe() -> Result
             item: "m1".into(),
             ..Default::default()
         },
-        true,
+        "zh-CN",
     )?;
     assert_eq!(detail.feature.unwrap().backdrop, "bsm1");
     assert_eq!(detail.shelves[0].1.len(), 1);

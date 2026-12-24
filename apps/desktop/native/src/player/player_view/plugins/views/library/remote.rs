@@ -112,7 +112,7 @@ impl Store {
         mut account: Source,
         secret: Option<&str>,
         query: &CatalogQuery,
-        zh: bool,
+        lang: &'static str,
     ) -> Result<CatalogPage> {
         let existing = self.read()?.config.sources.get(&account.id).cloned();
         let old = if existing.as_ref().is_some_and(|s| {
@@ -179,12 +179,17 @@ impl Store {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, (owner, _)| owner != &account.id);
-        let mut page = self.navigation(&account, root, zh)?;
-        page.message = if zh { "已连接" } else { "Connected" }.into();
+        let mut page = self.navigation(&account, root, lang)?;
+        page.message = crate::player::locale::label(lang, "library.connected").into();
         Ok(page)
     }
 
-    fn remote_page(&self, account: &Source, query: &CatalogQuery, zh: bool) -> Result<CatalogPage> {
+    fn remote_page(
+        &self,
+        account: &Source,
+        query: &CatalogQuery,
+        lang: &'static str,
+    ) -> Result<CatalogPage> {
         let parent = self.folder(&account.id, &query.group)?;
         let fetch = || {
             let provider = self.provider(account)?;
@@ -204,21 +209,21 @@ impl Store {
             }
             result => result?,
         };
-        self.navigation(account, listing, zh)
+        self.navigation(account, listing, lang)
     }
 
     fn navigation(
         &self,
         account: &Source,
         listing: openplayer_sources::Page,
-        zh: bool,
+        lang: &'static str,
     ) -> Result<CatalogPage> {
         let mut page = self.read()?.page(
             &CatalogQuery {
                 section: Section::Remote,
                 ..Default::default()
             },
-            zh,
+            lang,
         )?;
         page.options
             .insert("remoteSource".into(), account.id.clone());
@@ -374,11 +379,10 @@ pub(super) fn handle(
     scan: &Scan<'_>,
     request: &CatalogRequest,
     secret: Option<&str>,
-    zh: bool,
+    lang: &'static str,
 ) -> Result<CatalogPage> {
     let store = scan.store;
     let mut query = request.query.clone();
-    let t = |cn: &'static str, en: &'static str| if zh { cn } else { en };
     let message = match &request.action {
         CatalogAction::Connect {
             protocol: kind,
@@ -414,7 +418,7 @@ pub(super) fn handle(
                     account.label.clone_from(&old.label);
                 }
             }
-            return store.connect(account, secret, &query, zh);
+            return store.connect(account, secret, &query, lang);
         }
         CatalogAction::Test { source } => {
             let source = store.read()?.source(source)?.clone();
@@ -428,7 +432,7 @@ pub(super) fn handle(
                 store.forget_session(&account.id);
                 store.provider(&account)?.test()?;
             }
-            t("连接正常", "Connection available").to_owned()
+            crate::player::locale::label(lang, "library.available").to_owned()
         }
         CatalogAction::Discover => {
             ensure!(
@@ -441,7 +445,7 @@ pub(super) fn handle(
                     section: Section::Sources,
                     ..Default::default()
                 },
-                zh,
+                lang,
             )?;
             page.items = candidates
                 .into_iter()
@@ -455,23 +459,23 @@ pub(super) fn handle(
                 .collect();
             page.total = page.items.len() as u32;
             if page.total == 0 {
-                page.message = t("未发现 Jellyfin 服务器", "No Jellyfin servers found").into();
+                page.message = crate::player::locale::label(lang, "library.noneFound").into();
             }
             return Ok(page);
         }
         CatalogAction::Read if query.section == Section::Remote => {
             if query.source.is_empty() || query.source.starts_with('h') {
-                return registry::shared(store, &query, zh);
+                return registry::shared(store, &query, lang);
             }
             let source = store.read()?.source(&query.source)?.clone();
             let account = store.account(&source)?;
-            return store.remote_page(&account, &query, zh);
+            return store.remote_page(&account, &query, lang);
         }
         CatalogAction::Configure { target, key, value }
             if matches!(key.as_str(), "share" | "unshare") =>
         {
             registry::grant(store, target, value, key == "share")?;
-            t("连接授权已更新", "Connection access updated").to_owned()
+            crate::player::locale::label(lang, "library.access").to_owned()
         }
         CatalogAction::ImportRemote {
             source,
@@ -505,22 +509,21 @@ pub(super) fn handle(
             query.section = Section::Browse;
             query.offset = 0;
             query.group.clear();
-            format!("{} {count}", t("已索引", "Indexed"))
+            format!(
+                "{} {count}",
+                crate::player::locale::label(lang, "library.indexed")
+            )
         }
         CatalogAction::RemoveSource { id } => {
             store.remove_source(id)?;
             query.section = Section::Sources;
             query.source.clear();
-            t(
-                "已移除索引，源文件已保留",
-                "Index removed. Source files preserved.",
-            )
-            .to_owned()
+            crate::player::locale::label(lang, "library.removed").to_owned()
         }
         _ => anyhow::bail!("Invalid remote action"),
     };
     scan.checkpoint(0)?;
-    let mut page = store.read()?.page(&query, zh)?;
+    let mut page = store.read()?.page(&query, lang)?;
     if !query.source.is_empty() {
         page.options.insert("activeSource".into(), query.source);
     }

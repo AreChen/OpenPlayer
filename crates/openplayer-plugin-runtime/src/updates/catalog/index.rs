@@ -16,6 +16,8 @@ struct Entry {
     manifest: String,
     digest: String,
     module: Option<Module>,
+    #[serde(default, rename = "serviceModules")]
+    service_modules: std::collections::BTreeMap<String, Module>,
     skill: Option<Module>,
 }
 #[derive(Deserialize)]
@@ -33,6 +35,55 @@ fn digest(value: &str) -> Result<[u8; 32]> {
         &mut bytes,
     )?;
     Ok(bytes)
+}
+
+fn service_asset(
+    manifest: &PluginManifest,
+    stem: &str,
+    windows: Option<Module>,
+    mut variants: std::collections::BTreeMap<String, Module>,
+) -> Result<ReleaseAsset> {
+    ensure!(
+        windows.is_some() == manifest.supports_platform("windows-x64"),
+        "Windows module mismatch"
+    );
+    if let Some(file) = windows {
+        ensure!(
+            variants.insert("windows-x64".into(), file).is_none(),
+            "Duplicate Windows module"
+        );
+    }
+    ensure!(
+        variants.len() == manifest.platforms.len().max(1),
+        "Missing service variant"
+    );
+    let mut selected = None;
+    for (platform, file) in variants {
+        let ext = if platform == "windows-x64" {
+            "exe"
+        } else {
+            &platform
+        };
+        ensure!(
+            manifest.supports_platform(&platform)
+                && file.name == format!("{stem}.{ext}")
+                && (1..=crate::module_limit(Some(Runtime::Service))).contains(&file.size),
+            "Invalid service module"
+        );
+        digest(&file.digest)?;
+        if platform == current_platform() || selected.is_none() {
+            selected = Some(ReleaseAsset {
+                file: Asset {
+                    name: file.name,
+                    state: "uploaded".into(),
+                    size: file.size,
+                    digest: Some(file.digest),
+                },
+                checksum: None,
+            });
+        }
+    }
+    selected.context("Missing service executable")
 }
 
 fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
@@ -67,30 +118,51 @@ fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
                 && seen.insert(manifest.id.clone()),
             "Invalid catalog package identity"
         );
-        let module = match (manifest.runtime, entry.module) {
-            (None, None) => None,
-            (Some(runtime), Some(file)) => {
-                let stem = repo
-                    .manifest
-                    .strip_suffix(PACKAGE_SUFFIX)
-                    .context("Invalid catalog filename")?;
-                ensure!(
-                    file.name == format!("{stem}.{}", runtime.extension())
-                        && (1..=crate::module_limit(Some(runtime))).contains(&file.size),
-                    "Invalid catalog module"
-                );
-                digest(&file.digest)?;
-                Some(ReleaseAsset {
-                    file: Asset {
-                        name: file.name,
-                        state: "uploaded".into(),
-                        size: file.size,
-                        digest: Some(file.digest),
-                    },
-                    checksum: None,
-                })
+        let module = if manifest.runtime == Some(Runtime::Service) {
+            let stem = repo
+                .manifest
+                .strip_suffix(PACKAGE_SUFFIX)
+                .context("Invalid catalog filename")?;
+            ensure!(
+                schema == 4 || entry.service_modules.is_empty(),
+                "Unexpected service variants"
+            );
+            Some(service_asset(
+                &manifest,
+                stem,
+                entry.module,
+                entry.service_modules,
+            )?)
+        } else {
+            ensure!(
+                entry.service_modules.is_empty(),
+                "Unexpected service variants"
+            );
+            match (manifest.runtime, entry.module) {
+                (None, None) => None,
+                (Some(runtime), Some(file)) => {
+                    let stem = repo
+                        .manifest
+                        .strip_suffix(PACKAGE_SUFFIX)
+                        .context("Invalid catalog filename")?;
+                    ensure!(
+                        file.name == format!("{stem}.{}", runtime.extension())
+                            && (1..=crate::module_limit(Some(runtime))).contains(&file.size),
+                        "Invalid catalog module"
+                    );
+                    digest(&file.digest)?;
+                    Some(ReleaseAsset {
+                        file: Asset {
+                            name: file.name,
+                            state: "uploaded".into(),
+                            size: file.size,
+                            digest: Some(file.digest),
+                        },
+                        checksum: None,
+                    })
+                }
+                _ => anyhow::bail!("Catalog runtime mismatch"),
             }
-            _ => anyhow::bail!("Catalog runtime mismatch"),
         };
         let skill = match (skill_asset_name(&manifest), entry.skill) {
             (None, None) => None,
@@ -161,6 +233,59 @@ fn fetch_snapshot(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn service_modules_match_declared_platform_and_digest() -> Result<()> {
+        let mut manifest = PluginManifest {
+            runtime: Some(Runtime::Service),
+            ..Default::default()
+        };
+        let module = |ext: &str| Module {
+            name: format!("speech.{ext}"),
+            size: 128,
+            digest: format!("sha256:{}", "01".repeat(32)),
+        };
+        let windows = || Some(module("exe"));
+        assert!(service_asset(&manifest, "speech", windows(), Default::default()).is_ok());
+        manifest.platforms = [
+            "windows-x64",
+            "linux-x64",
+            "linux-arm64",
+            "macos-x64",
+            "macos-arm64",
+        ]
+        .map(String::from)
+        .into();
+        let mut variants = std::collections::BTreeMap::new();
+        assert!(service_asset(&manifest, "speech", windows(), Default::default()).is_err());
+        for target in &manifest.platforms[1..] {
+            variants.insert(target.clone(), module(target));
+        }
+        let asset = service_asset(&manifest, "speech", windows(), variants)?;
+        assert_eq!(
+            asset.file.name,
+            format!("speech.{}", Runtime::Service.extension())
+        );
+        manifest.platforms.truncate(2);
+        for invalid in [
+            module("linux-arm64"),
+            Module {
+                digest: "invalid".into(),
+                ..module("linux-x64")
+            },
+        ] {
+            assert!(
+                service_asset(
+                    &manifest,
+                    "speech",
+                    windows(),
+                    [("linux-x64".into(), invalid)].into()
+                )
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn api3_guide_is_digest_bound_and_fallback_requires_an_absent_catalog() -> Result<()> {
         let source = "Example/repo";

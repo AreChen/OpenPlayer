@@ -83,8 +83,10 @@ fn id_correction_keeps_nfo_and_manually_numbered_specials() {
 
 #[test]
 fn follow_ui_language_or_accept_specific_locale() {
-    assert_eq!(language("auto", true).unwrap(), "zh-CN");
-    assert_eq!(language("", false).unwrap(), "en-US");
-    assert_eq!(language("ja-JP", true).unwrap(), "ja-JP");
-    assert!(language("en-US&token=x", false).is_err());
+    assert_eq!(language("auto", "zh-CN").unwrap(), "zh-CN");
+    assert_eq!(language("auto", "zh-Hant").unwrap(), "zh-TW");
+    assert_eq!(language("auto", "pt-BR").unwrap(), "pt-BR");
+    assert_eq!(language("", "en-US").unwrap(), "en-US");
+    assert_eq!(language("ja-JP", "zh-CN").unwrap(), "ja-JP");
+    assert!(language("en-US&token=x", "en-US").is_err());
 }

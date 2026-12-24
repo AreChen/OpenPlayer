@@ -260,8 +260,7 @@ impl Index {
         Ok(ids)
     }
 
-    pub fn page(&self, q: &CatalogQuery, zh: bool) -> Result<CatalogPage> {
-        let t = |cn, en| if zh { cn } else { en };
+    pub fn page(&self, q: &CatalogQuery, lang: &'static str) -> Result<CatalogPage> {
         let reveal = q.reveal
             || self
                 .config
@@ -284,7 +283,7 @@ impl Index {
                 .collect(),
             ..Default::default()
         };
-        let unit = t("集", "episodes");
+        let unit = crate::player::locale::label(lang, "library.episodes");
         let mut counts = BTreeMap::<_, u32>::new();
         for source in self
             .config
@@ -308,7 +307,7 @@ impl Index {
                         } else {
                             &s.protocol
                         },
-                        t("已索引", "Indexed"),
+                        crate::player::locale::label(lang, "library.indexed"),
                         count,
                         s.status
                     ),
@@ -393,9 +392,9 @@ impl Index {
                         .take(8)
                         .map(|row| self.card(row, &groups, reveal, unit)),
                 );
-                t("来自同一媒体库", "From the same library")
+                crate::player::locale::label(lang, "library.same")
             } else {
-                t("相关影片", "Related")
+                crate::player::locale::label(lang, "library.related")
             };
             if !related.is_empty() {
                 page.shelves.push((label.into(), related));
@@ -470,7 +469,11 @@ impl Index {
                             .map(|r| self.display(r, reveal, false))
                             .unwrap_or_default();
                         item.title = clean(&title, 256);
-                        item.subtitle = format!("{} {}", ids.len(), t("部", "items"));
+                        item.subtitle = format!(
+                            "{} {}",
+                            ids.len(),
+                            crate::player::locale::label(lang, "library.items")
+                        );
                         item.id = id;
                         item.folder = true;
                         item
@@ -484,8 +487,10 @@ impl Index {
                 }
                 if !groups.is_empty() {
                     groups.truncate(10);
-                    page.shelves
-                        .push((t("我的合集", "Collections").into(), groups));
+                    page.shelves.push((
+                        crate::player::locale::label(lang, "library.collections").into(),
+                        groups,
+                    ));
                 }
             }
         }
@@ -502,7 +507,7 @@ impl Index {
             let groups = group_series(&mut recent);
             for (label, selection) in [
                 (
-                    t("继续观看", "Continue watching"),
+                    crate::player::locale::label(lang, "library.resume"),
                     playing
                         .into_iter()
                         .take(10)
@@ -510,7 +515,7 @@ impl Index {
                         .collect::<Vec<_>>(),
                 ),
                 (
-                    t("最近添加", "Recently added"),
+                    crate::player::locale::label(lang, "library.added"),
                     recent
                         .iter()
                         .take(12)
@@ -518,7 +523,7 @@ impl Index {
                         .collect(),
                 ),
                 (
-                    t("最近更新的剧集", "New episodes"),
+                    crate::player::locale::label(lang, "library.newEpisodes"),
                     recent
                         .iter()
                         .filter(|r| r.meta.episode.is_some() || r.meta.absolute_episode.is_some())
@@ -527,7 +532,7 @@ impl Index {
                         .collect(),
                 ),
                 (
-                    t("我的收藏", "Favorites"),
+                    crate::player::locale::label(lang, "library.favorites"),
                     rows.iter()
                         .copied()
                         .filter(|r| r.favorite)

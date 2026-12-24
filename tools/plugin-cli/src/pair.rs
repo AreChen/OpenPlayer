@@ -132,7 +132,7 @@ pub(super) fn run(consumer: &Path, provider: &Path, button: Option<&str>) -> Res
     ] {
         ensure!(
             registry
-                .dispatch_local_capability(&caller.id, left, &target.id, right, &request, false)
+                .dispatch_local_capability(&caller.id, left, &target.id, right, &request, "en-US")
                 .is_err(),
             "revoked approval accepted"
         );
@@ -147,7 +147,7 @@ pub(super) fn run(consumer: &Path, provider: &Path, button: Option<&str>) -> Res
             &target_id,
             &provider_key,
             &request,
-            false,
+            "en-US",
         )
     })?;
     let ToolResult::Succeeded { output } = result else {

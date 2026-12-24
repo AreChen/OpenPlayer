@@ -133,12 +133,25 @@ pub(in crate::player::player_view) async fn exercise(
     let accent = window.update(cx, |v, _, _| v.fields.accent.clone())?;
     super::super::quick_open::address::type_query(window, cx, accent, "fac").await?;
     let draft = window.update(cx, |v, _, cx| v.fields.accent.read(cx).text().to_owned())?;
+    window.update(cx, |v, _, cx| {
+        v.settings_scroll.scroll_to_bottom();
+        cx.notify();
+    })?;
+    settle(cx).await;
     for &language in crate::player::locale::LANGUAGES {
         window.update(cx, |v, _, cx| {
             v.send("language", json!(language), cx);
         })?;
         settle(cx).await;
+        let extent = window.update(cx, |v, _, _| v.settings_scroll.max_offset())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(350))
+            .await;
         window.update(cx, |v, w, cx| {
+            ensure!(
+                extent == v.settings_scroll.max_offset(),
+                "settings reflow during {language} reveal"
+            );
             ensure!(v.ui.language == language && v.ui.settings.as_deref() == Some("appearance"));
             ensure!(
                 v.ui.label("settings.title").as_ref()

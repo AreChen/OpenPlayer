@@ -320,7 +320,21 @@ pub fn discover_all(source: &str) -> Result<Vec<Listing>> {
                     Some(
                         release
                             .asset(
-                                &format!("{stem}.{}", runtime.extension()),
+                                &format!(
+                                    "{stem}.{}",
+                                    if runtime == Runtime::Service
+                                        && !manifest.supports_platform(current_platform())
+                                    {
+                                        manifest
+                                            .platforms
+                                            .first()
+                                            .map(String::as_str)
+                                            .filter(|target| *target != "windows-x64")
+                                            .unwrap_or("exe")
+                                    } else {
+                                        runtime.extension()
+                                    }
+                                ),
                                 crate::module_limit(Some(runtime)),
                             )
                             .filter(verified)

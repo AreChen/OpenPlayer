@@ -64,7 +64,9 @@ pub(super) fn check_host(manifest: &PluginManifest) -> Result<bool, String> {
     check_version(manifest)?;
     if !manifest.supports_platform(crate::catalog::current_platform()) {
         return Err(
-            if matches!(manifest.runtime, Some(Runtime::Native | Runtime::Service)) {
+            if manifest.runtime == Some(Runtime::Native)
+                || (manifest.runtime == Some(Runtime::Service) && manifest.platforms.is_empty())
+            {
                 "This runtime requires Windows x64".into()
             } else {
                 format!("Supported platforms: {}", manifest.platforms.join(", "))
@@ -232,7 +234,7 @@ impl PluginRegistry {
         provider: &str,
         provider_approval: &str,
         request: &CapabilityRequest,
-        chinese: bool,
+        language: &str,
     ) -> Result<ToolResult> {
         ensure!(
             self.supports_local_capability(caller, provider, &request.capability),
@@ -258,7 +260,8 @@ impl PluginRegistry {
             provider,
             provider_approval,
             ViewRequest {
-                chinese,
+                chinese: matches!(language, "zh-CN" | "zh-Hant"),
+                locale: Some(language.into()),
                 action: tool.action.clone(),
                 event: ViewEvent::Tool { request: call },
                 ..Default::default()
@@ -470,7 +473,7 @@ mod tests {
         let a = registry.approval_key(caller).unwrap();
         let b = registry.approval_key(provider).unwrap();
         let dispatch = |a, b, req: &CapabilityRequest| {
-            registry.dispatch_local_capability(caller, a, provider, b, req, false)
+            registry.dispatch_local_capability(caller, a, provider, b, req, "en-US")
         };
         assert!(
             dispatch("revoked", b, &request)

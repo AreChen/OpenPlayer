@@ -134,7 +134,7 @@ impl Reader {
         }
         #[cfg(not(windows))]
         {
-            legacy_audio(input, start_ms, end_ms, aid, cancelled)
+            decode_range(input, start_ms, end_ms, aid, cancelled)
         }
     }
 }
@@ -215,10 +215,10 @@ fn open_mpv(
     Ok(mpv)
 }
 
-// Service workers ship for Windows x64. Retain the portable range decoder
-// for library relay tests on platforms without that service runtime.
+// On Unix each bounded decode owns a private temporary directory. Drop it on
+// success, cancellation or error before passing only PCM to the service.
 #[cfg(not(windows))]
-fn legacy_audio(
+fn decode_range(
     input: &Input,
     start_ms: u64,
     end_ms: u64,

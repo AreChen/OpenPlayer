@@ -81,7 +81,7 @@ impl PlayerView {
             _ => None,
         };
         let generation = self.controller.media_generation();
-        let zh = locale::resolve_language(&self.ui.language) == "zh-CN";
+        let lang = locale::resolve_language(&self.ui.language);
         let history = self.controller.plugin_history();
         let private = self.controller.private_session();
         let directory = matches!(req.action, PickFolder | Relocate { .. } | Export { .. })
@@ -188,7 +188,7 @@ impl PlayerView {
                     let ctx = engine::Request {
                         scan,
                         private,
-                        zh,
+                        lang,
                         picked: selected.as_deref(),
                         secret: secret.as_deref(),
                         roots: None,
@@ -253,7 +253,7 @@ impl PlayerView {
                     return;
                 }
                 if work.cancelled.load(Ordering::Acquire) {
-                    view.notice = Some(if zh { "已取消" } else { "Cancelled" }.into());
+                    view.notice = Some(locale::label(lang, "library.cancelled").into());
                 } else {
                     let outcome = result.and_then(|result| match result {
                         Response::Page(text) => {
@@ -286,7 +286,7 @@ impl PlayerView {
                             }
                             this.guest_event(ViewEvent::Completed { text }, cx);
                             if initial && !private {
-                                this.refresh_background(refresh, zh, cx);
+                                this.refresh_background(refresh, lang, cx);
                             }
                             Ok(())
                         }
@@ -321,7 +321,7 @@ impl PlayerView {
     }
 }
 impl PlayerView {
-    fn refresh_background(&self, catalog: Active, zh: bool, cx: &mut Context<Self>) {
+    fn refresh_background(&self, catalog: Active, lang: &'static str, cx: &mut Context<Self>) {
         let history = self.controller.plugin_history();
         let store = catalog.store.clone();
         let work = Arc::new(Work::default());
@@ -360,7 +360,7 @@ impl PlayerView {
                     progress: &work.progress,
                     history: &history,
                 },
-                zh,
+                lang,
                 private: false,
                 picked: None,
                 secret: None,

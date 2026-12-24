@@ -48,7 +48,7 @@ fn measure_catalog_scaling() -> Result<()> {
         drop(store);
         let start = Instant::now();
         let store = Store::get(&root, "test.scaling");
-        let home = store.read()?.page(&CatalogQuery::default(), false)?;
+        let home = store.read()?.page(&CatalogQuery::default(), "en-US")?;
         let reopen_home = start.elapsed();
         assert_eq!(home.total, size);
         assert!(home.feature.is_some());
@@ -70,7 +70,7 @@ fn measure_catalog_scaling() -> Result<()> {
             let mut samples = Vec::new();
             for _ in 0..21 {
                 let t = Instant::now();
-                let page = store.read()?.page(query, false)?;
+                let page = store.read()?.page(query, "en-US")?;
                 samples.push(t.elapsed());
                 assert_eq!(page.total, expected);
                 assert_eq!(page.items.len(), (expected - query.offset).min(36) as usize);

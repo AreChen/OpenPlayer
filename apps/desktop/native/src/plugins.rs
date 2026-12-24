@@ -96,11 +96,24 @@ mod tests {
         fn thread_safe<T: Send + Sync>() {}
         thread_safe::<PluginRegistry>();
         let registry = PluginRegistry::load(Path::new(FIXTURES));
+        #[cfg(all(windows, target_arch = "x86_64"))]
         assert!(
             registry.diagnostics().is_empty(),
             "{:?}",
             registry.diagnostics()
         );
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        {
+            let mut diagnostics = registry.diagnostics().to_vec();
+            diagnostics.sort();
+            assert_eq!(
+                diagnostics,
+                [
+                    "dlssnr.opplugin.json: This runtime requires Windows x64",
+                    "xefg.opplugin.json: This runtime requires Windows x64",
+                ]
+            );
+        }
         assert!(!registry.is_bundled(CAPTURE));
         assert_ne!(registry.approval_key(CAPTURE).unwrap(), CAPTURE);
         let context = PlaybackContext::default();

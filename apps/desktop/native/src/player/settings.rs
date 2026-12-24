@@ -21,7 +21,10 @@ use super::{
     player_view::{EditTarget, PlayerView},
     theme::{Palette, icon, logo, parse},
     toolbar::NativePlaybackControl,
-    widgets::{command, heading, icon_button, item_id, row, slider, text_button, tooltip},
+    widgets::{
+        command, heading, icon_button, item_id, row, slider, text_button, text_button_content,
+        tooltip,
+    },
     window_layout::COMPACT_WIDTH,
 };
 
@@ -32,8 +35,9 @@ pub(super) struct SearchJump {
 }
 
 impl PlayerView {
-    fn display_label(&self, key: &str) -> SharedString {
-        self.language_reveal.display(self.ui.label(key))
+    fn display_label(&self, key: &str) -> gpui::AnyElement {
+        self.language_reveal
+            .display(self.ui.label(key), self.palette.accent)
     }
 
     fn search_anchor(&self, key: &str) -> Option<gpui::ScrollAnchor> {
@@ -360,7 +364,7 @@ impl PlayerView {
                                 .justify_between()
                                 .p_2()
                                 .child(command(
-                                    text_button(
+                                    text_button_content(
                                         "picture-back",
                                         self.display_label("settings.title"),
                                         palette,
@@ -729,7 +733,7 @@ impl PlayerView {
                             .items_center()
                             .child(self.player_field(EditTarget::Accent, window, cx))
                             .child(
-                                text_button(
+                                text_button_content(
                                     "apply-accent",
                                     self.display_label("common.choose"),
                                     palette,
@@ -748,7 +752,7 @@ impl PlayerView {
                             div()
                                 .text_size(px(12.))
                                 .text_color(palette.danger)
-                                .child(ui.label("settings.appearance.invalidAccent")),
+                                .child(self.display_label("settings.appearance.invalidAccent")),
                         )
                     }),
             )
@@ -791,7 +795,7 @@ impl PlayerView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().child(self.ui.label(&format!("settings.appearance.{key}"))))
+            .child(div().child(self.display_label(&format!("settings.appearance.{key}"))))
             .child(
                 div()
                     .flex()
@@ -1320,7 +1324,7 @@ impl PlayerView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         command(
-            text_button(id, self.display_label(label), self.palette, false),
+            text_button_content(id, self.display_label(label), self.palette, false),
             intent,
             value,
             enabled,

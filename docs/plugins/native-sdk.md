@@ -16,7 +16,7 @@ OpenPlayer 3.6 accepts an optional `platforms` array in API 2 and API 3 manifest
 | macOS | `macos-x64` | `macos-arm64` |
 | Linux | `linux-x64` | `linux-arm64` |
 
-Omit `platforms` to support every target allowed by the runtime. The SDK omits an empty list when serializing. `manifest.supports_platform("linux-x64")` checks both the declared targets and runtime limits. Native DLLs and service executables still require `windows-x64`, even if the list includes other targets. Hosts before 3.6 reject the new key. Set `minimumHostVersion` to at least `3.6.0` for API 3 packages that declare it.
+Omit `platforms` to support every target allowed by the runtime. The SDK omits an empty list when serializing. `manifest.supports_platform("linux-x64")` checks both the declared targets and runtime limits. Native DLLs and legacy services require Windows x64. Services can opt into explicit Linux and macOS targets with matching [service modules](services.md). Hosts before 3.6 reject the new key. Set `minimumHostVersion` to at least `3.6.0` for API 3 packages that declare it.
 
 ## Localized manifest text
 
@@ -272,11 +272,11 @@ The native host executes guest code with Wasmi. It limits memory and execution f
 
 ## SDK 2.3
 
-For local distribution, create a ZIP with the `.opplugin` extension. Put `plugin.opplugin.json` and the declared module (`plugin.wasm`, `plugin.dll` or `plugin.exe`) at its root. A manifest-only package needs just the JSON. Drop one archive into the player to review and install. The host reads up to 18 MiB of archive data, applies the existing per-module limits and does not extract arbitrary paths. Upgrades must match the existing repository and have a newer stable version. Check the source before enabling. Local packages do not authenticate the author. Windows native and service modules require Windows x64. Wasm remains portable.
+For local distribution, create a ZIP with the `.opplugin` extension. Put `plugin.opplugin.json` and the declared module (`plugin.wasm`, `plugin.dll` or `plugin.exe`) at its root. A manifest-only package needs just the JSON. Drop one archive into the player to review and install. The host reads up to 18 MiB of archive data, applies the existing per-module limits and does not extract arbitrary paths. Upgrades must match the existing repository and have a newer stable version. Check the source before enabling. Local packages do not authenticate the author. Use the platform-specific filename for a Unix service executable. Wasm remains portable.
 
-[AI Subtitles](services.md) is an optional Windows x64 plugin. The player installer contains no translation worker, speech engine or model.
+[AI Subtitles](services.md) is an optional Windows x64, Linux and macOS plugin. The player installer contains no translation worker, speech engine or model.
 
-The [Service runtime](services.md) adds a Windows x64 process with bounded JSON messages. Use the plugin center for discovery, installation, updates and rollback. API 2 Wasm views and native video providers keep their existing contracts.
+The [Service runtime](services.md) adds a platform-specific process with bounded JSON messages. Use the plugin center for discovery, installation, updates and rollback. API 2 Wasm views and native video providers keep their existing contracts.
 
 ## SDK 2.2
 

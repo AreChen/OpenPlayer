@@ -434,7 +434,10 @@ mod tests {
             for _ in 0..300 {
                 track.refresh(&mpv, 1);
                 track.sync(&mpv, None, style, 34.);
-                let ready = if expected.is_empty() {
+                let ready = if expected == "disabled" {
+                    // sub-text may clear before the sid change reaches our observer.
+                    track.input.sid <= 0 && !track.caption.visible()
+                } else if expected.is_empty() {
                     !track.caption.visible()
                 } else {
                     track.caption.data.contains(expected)
@@ -461,7 +464,7 @@ mod tests {
         mpv.command("seek", &["4", "absolute+exact"])?;
         wait(&mut track, &style, "Second");
         mpv.set_property("sid", "no")?;
-        wait(&mut track, &style, "");
+        wait(&mut track, &style, "disabled");
         assert!(mpv.get_property::<bool>("sub-visibility")?);
         track.clear();
         assert!(track.input.events.is_none());

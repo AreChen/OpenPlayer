@@ -1,6 +1,10 @@
-# Service plugins in SDK 2.3
+# Service plugins in OpenPlayer 3.6
 
-Service plugins run on Windows x64. They use API 2, a separate executable and a line-oriented protocol. They do not provide an OS security sandbox. Only enable executables and model runtimes you trust. The host checks permissions before passing data, but an executable has the current user's OS access.
+Service plugins run on Windows x64, Linux and macOS (x64 or ARM64). They use API 2 or 3, a separate executable and a line-oriented protocol. They do not provide an OS security sandbox. Only enable executables and model runtimes you trust. The host checks permissions before passing data, but an executable has the current user's OS access.
+
+## Platform variants
+
+A service without a platform declaration defaults to Windows x64. For a multi-platform service, declare each supported target in `platforms`. Keep the same manifest and Skill across builds. Catalog v4 uses `module` for the Windows `<stem>.exe` and `serviceModules` for a map from each declared Unix target to an asset with `name`, `size` and `digest`. For example, `linux-x64` selects `<stem>.linux-x64`. Keep each standalone executable below 16 MiB. Package a single executable per archive as `plugin.exe` or `plugin.<platform>` together with the manifest and declared Skill. The host checks PE, ELF or Mach-O architecture before activation and rechecks the approved digest when starting the service. Unix service files run from a temporary directory with mode 0700.
 
 ## Build a clock
 
@@ -39,7 +43,7 @@ A worker has at most one outstanding request. The player stops waiting after 60 
 
 Discover installs the [official worker and manifest](https://github.com/AreChen/openplayer-plugins/tree/main/native/ai-subtitles) from the plugin release. The standalone `.opplugin` archive contains the same files and can be dropped into the player for review. Installing or updating the plugin leaves all speech assets alone. Enable the service and approve the executable before starting a session.
 
-Translation of an existing text track needs no speech downloads. To transcribe local audio, choose a device, download its runtime and select a model separately. Choosing a GPU alone does not start a download. With **Original only**, the service can run offline after setup.
+Translation of an existing text track needs no speech downloads. For speech recognition, download a model separately. Windows also requires the selected CPU or CUDA runtime. The Linux and macOS workers embed whisper.cpp. They offer CPU recognition and macOS additionally offers Metal. Use temporary translation credentials on Unix. Choosing a GPU alone does not start a download. With **Original only**, the service can run offline after setup.
 
 | Component | Windows x64 download | Directory under storage/speech |
 | --- | --- | --- |

@@ -207,11 +207,7 @@ impl PlayerView {
         let footer_height = self.workspace_footer_height(window);
         let background = self.plugin_panel_background(&self.plugins.view.as_ref()?.plugin);
         let view = self.plugins.view.as_mut()?;
-        let devices = vec![if locale::resolve_language(&self.ui.language) == "zh-CN" {
-            "自动".to_string()
-        } else {
-            "Auto".to_string()
-        }];
+        let devices = vec![self.ui.label("plugins.computeGpuAuto").to_string()];
         #[cfg(windows)]
         let devices = {
             let mut list = devices;

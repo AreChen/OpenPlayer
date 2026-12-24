@@ -314,7 +314,7 @@ fn route(reader: Reader<'_>, id: &str) -> Result<Route> {
         .context("Connection access revoked")
 }
 
-fn list(reader: Reader<'_>, query: &CatalogQuery, zh: bool) -> Result<CatalogPage> {
+fn list(reader: Reader<'_>, query: &CatalogQuery, lang: &'static str) -> Result<CatalogPage> {
     if query.source.is_empty() {
         let available = routes(reader)?;
         return Ok(CatalogPage {
@@ -335,7 +335,7 @@ fn list(reader: Reader<'_>, query: &CatalogQuery, zh: bool) -> Result<CatalogPag
         });
     }
     let selected = route(reader, &query.source)?;
-    let page = selected.store.remote_page(&selected.source, query, zh)?;
+    let page = selected.store.remote_page(&selected.source, query, lang)?;
     // Check again on completion. Never send the owner's sources, settings,
     // approval details, credentials or raw server identifiers to another guest.
     route(reader, &query.source)?;
@@ -353,16 +353,20 @@ fn list(reader: Reader<'_>, query: &CatalogQuery, zh: bool) -> Result<CatalogPag
     })
 }
 
-pub(super) fn shared(store: &Store, query: &CatalogQuery, zh: bool) -> Result<CatalogPage> {
-    list(Reader::Plugin(store), query, zh)
+pub(super) fn shared(
+    store: &Store,
+    query: &CatalogQuery,
+    lang: &'static str,
+) -> Result<CatalogPage> {
+    list(Reader::Plugin(store), query, lang)
 }
 
 pub(in crate::player::player_view) fn browse(
     root: &Path,
     query: &CatalogQuery,
-    zh: bool,
+    lang: &'static str,
 ) -> Result<CatalogPage> {
-    list(Reader::Browser(root), query, zh)
+    list(Reader::Browser(root), query, lang)
 }
 
 pub(in crate::player::player_view) fn browser_source(
@@ -464,7 +468,7 @@ mod tests {
             ..Default::default()
         };
         account.id = account_key(&account);
-        let page = store.connect(account.clone(), None, &request.query, false)?;
+        let page = store.connect(account.clone(), None, &request.query, "en-US")?;
         assert_eq!(page.items[0].title, "Sample");
         let text = serde_json::to_string(&page)?;
         assert!(!text.contains("movie-7") && !text.contains("127.0.0.1"));
@@ -531,25 +535,25 @@ mod tests {
             .unwrap()
             .insert(a.id.clone(), handle.clone());
         let query = CatalogQuery::default();
-        let browser = browse(&root, &query, false)?;
+        let browser = browse(&root, &query, "en-US")?;
         assert_eq!(browser.total, 2);
-        assert_eq!(shared(&reader, &query, false)?.total, 0);
+        assert_eq!(shared(&reader, &query, "en-US")?.total, 0);
         grant(&owner, &a.id, "demo.reader", true)?;
-        let entries = shared(&reader, &query, false)?;
+        let entries = shared(&reader, &query, "en-US")?;
         assert_eq!(entries.total, 1);
         let selected = CatalogQuery {
             source: entries.items[0].id.clone(),
             ..Default::default()
         };
-        let page = shared(&reader, &selected, false)?;
+        let page = shared(&reader, &selected, "en-US")?;
         assert!(page.sources.is_empty() && page.options.is_empty());
         assert!(page.items[0].folder);
         assert!(browser_source(&root, &selected.source).is_err());
         grant(&owner, &a.id, "demo.reader", false)?;
-        assert!(shared(&reader, &selected, false).is_err());
+        assert!(shared(&reader, &selected, "en-US").is_err());
         grant(&owner, &a.id, "demo.reader", true)?;
         register("two");
-        assert!(shared(&reader, &selected, false).is_err());
+        assert!(shared(&reader, &selected, "en-US").is_err());
         assert!(handle.is_active());
         sync(&root, Vec::new());
         assert!(!handle.is_active());
