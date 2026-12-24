@@ -81,6 +81,14 @@ impl PlayerView {
         } else {
             self.controller.reset_subtitle_style()
         };
+        self.finish_subtitle_change(result, cx);
+    }
+
+    pub(super) fn finish_subtitle_change(
+        &mut self,
+        result: anyhow::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_text_track();
         self.plugins.track_notice = result.err().map(|error| format!("{error:#}"));
         self.activity(cx);

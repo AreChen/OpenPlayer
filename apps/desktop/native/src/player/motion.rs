@@ -31,6 +31,43 @@ impl<Key: Clone + PartialEq> Entrance<Key> {
         request_frame(frame, window)
     }
 
+    // Keep only the motion state through closing. The caller may retain
+    // geometry for the background, never a live view, input, or guest.
+    pub(super) fn popover(
+        &mut self,
+        key: Option<&Key>,
+        now: Duration,
+        reduced: bool,
+        window: &mut Window,
+    ) -> Frame {
+        let frame = self.sample_popover(key, now, reduced);
+        request_frame(frame, window)
+    }
+
+    fn sample_popover(&mut self, key: Option<&Key>, now: Duration, reduced: bool) -> Frame {
+        if let Some(key) = key
+            && self.key.as_ref() != Some(key)
+        {
+            self.key = Some(key.clone());
+            self.state = MotionState::default();
+        }
+        let hidden = Target::default().y(4.).opacity(0.);
+        let motion = Motion::new(Target::default().y(0.).opacity(1.))
+            .initial(hidden)
+            .exit(hidden)
+            .present(key.is_some())
+            .transition(if key.is_some() {
+                MENU_TRANSITION
+            } else {
+                Transition::Tween(Duration::from_millis(100), Easing::EaseOut)
+            });
+        let frame = self.state.sample(motion, now, reduced);
+        if !frame.is_mounted() {
+            self.key = None;
+        }
+        frame
+    }
+
     fn sample(&mut self, key: Option<&Key>, now: Duration, reduced: bool) -> Frame {
         if key != self.key.as_ref() {
             self.key = key.cloned();
@@ -62,7 +99,7 @@ pub(super) fn sample_disclosure(
     state.sample(motion, now, reduced)
 }
 
-fn request_frame(frame: Frame, window: &mut Window) -> Frame {
+pub(super) fn request_frame(frame: Frame, window: &mut Window) -> Frame {
     if frame.is_animating() && window.visibility().is_visible() {
         window.request_animation_frame();
     }
@@ -105,6 +142,31 @@ mod tests {
         assert_eq!(reduced.target().y_px(), 0.);
         assert_eq!(reduced.target().alpha(), 1.);
         assert!(!reduced.is_animating());
+    }
+
+    #[test]
+    fn quick_popover_reverses_without_restarting_and_stops_requesting_frames() {
+        let mut motion = Entrance::default();
+        motion.sample_popover(Some(&1), time(0), false);
+        motion.sample_popover(Some(&1), time(180), false);
+        motion.sample_popover(None, time(181), false);
+        let halfway = motion.sample_popover(None, time(210), false);
+        assert!(halfway.is_animating());
+        assert_eq!(
+            halfway.target().alpha(),
+            motion
+                .sample_popover(Some(&1), time(210), false)
+                .target()
+                .alpha()
+        );
+        motion.sample_popover(None, time(350), false);
+        assert!(!motion.sample_popover(None, time(500), false).is_mounted());
+        assert_eq!(motion.key, None);
+        assert!(
+            !motion
+                .sample_popover(Some(&2), time(550), true)
+                .is_animating()
+        );
     }
 
     #[test]

@@ -12,14 +12,13 @@ use std::{
 };
 
 use super::cache::Slot;
+#[cfg(windows)]
+use crate::media_paths::disk_letter;
+pub(in crate::player::player_view) use crate::media_paths::local_disk_path as local_directory;
 use crate::player::frame_read::Decoder;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
-#[cfg(windows)]
-use std::path::{Component, Prefix};
 use tokio::sync::{mpsc, oneshot};
-#[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 
 pub(super) const WIDTH: usize = 256;
 pub(super) const HEIGHT: usize = 144;
@@ -305,38 +304,6 @@ pub(in crate::player::player_view) fn is_video_file(path: &Path) -> bool {
                     | "y4m"
             )
         })
-}
-
-#[cfg(windows)]
-fn disk_letter(path: &Path) -> Option<u8> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return None;
-    };
-    match prefix.kind() {
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter),
-        _ => None,
-    }
-}
-
-#[cfg(windows)]
-fn is_local_disk(letter: u8) -> bool {
-    let root = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
-    // Removable or fixed disk. Mapped network drives still browse and play normally.
-    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3)
-}
-
-pub(in crate::player::player_view) fn local_directory(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        disk_letter(path).is_some_and(is_local_disk)
-    }
-    #[cfg(unix)]
-    {
-        path.is_absolute()
-    }
 }
 
 enum Reply {

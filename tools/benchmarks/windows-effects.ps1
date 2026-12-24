@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Run on Windows with the native effects runtimes.' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $mediaPath = (Resolve-Path -LiteralPath $Media).Path
-$needsRuntime = $Cases -notin @("interaction","memory","audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
+$needsRuntime = $Cases -notin @("interaction","text-fields","memory","audio-meter","audio-focus","audio-inactive","background","background-default","plugins","native","high-depth","picture250","presentation250","extensions","disclosure","studio","workspace310")
 $studioEffects = $Cases -eq 'studio' -and $env:OPENPLAYER_TEST_SUBTITLE_LAYER
 $needsRuntime = $needsRuntime -or $studioEffects
 $provider = if ($Interpolator) {

@@ -9,6 +9,42 @@ Run the Rust tests and Clippy on each target. Use a disposable OS account or pro
 - **Window.** Play portrait and landscape footage, drag-resize, then press Ctrl+H to resume fitting. Check dragging from the stage, fullscreen, titlebar actions, focus and keyboard input. On Linux verify both X11 and Wayland. On macOS also open a file from Finder with the application already running.
 - **Update.** Exercise the installed package on an isolated release feed. Verify the original package survives a failed download, bad checksum or cancellation. Install the next fixture and confirm playback, favorites and history after relaunch. Windows uses NSIS, macOS opens the downloaded DMG, and Linux tests both apt and AppImage replacement. [Harness](../../apps/desktop/scripts/run-upgrade-smoke.mjs)
 
+## 3.5 local plugin packages
+
+Use a clean test profile and leave AI access off. Prepare trusted `.opplugin` builds of IPTV, Multi-stream Wall, Media Library and Segment Export in one folder. The [Windows drop probe](../../apps/desktop/scripts/test-package-drop.py) needs a visible desktop, pinned libmpv and FFmpeg on PATH. Set `OPENPLAYER_TEST_PACKAGES` to the folder containing `iptv.opplugin`, `multi-stream-wall.opplugin`, `media-library.opplugin` and `segment-export.opplugin`. Run from the repository root.
+
+~~~powershell
+cargo test --locked -p openplayer-desktop --lib player::plugin_open::
+python apps/desktop/scripts/test-package-drop.py --packages "$env:OPENPLAYER_TEST_PACKAGES"
+cargo test --locked --release --manifest-path tools/windows-plugin-preview/Cargo.toml --target-dir target/windows-plugin-preview
+./apps/desktop/scripts/test-windows-plugin-shell.ps1
+~~~
+
+- **Drag and review.** The probe exercises both the playing video and Settings → Shortcuts. Hover with two packages, leave, drop, cancel and drop again. Check the registry stays unchanged until confirmation. After approval, verify both new plugins are enabled, the clip advances, and the queue, media generation and settings page stay unchanged.
+- **Review decisions.** Check names, versions, permissions and AI tools against the manifests. Mix valid, duplicate and malformed packages. Replace a valid file with another build after review. Confirm only eligible, unchanged packages install and inspect each result. Cancel another batch and restart to check that nothing from it was installed.
+- **File associations.** On Windows test double-click and **Preview and install with OpenPlayer**, including when a different app owns the default. In Finder and a Linux file manager use **Open With** on one package and then several. Verify the installed Linux desktop entry advertises `application/x-openplayer-plugin`. For AppImage, check desktop integration separately. Include a filename with spaces, Unicode and uppercase `.OPPLUGIN`.
+- **Window reuse.** Start with one local package and open another from the same profile. Check the original window shows both entries and no plugin was installed. Repeat with a playing window and verify that playback continues. Launch the desktop executable with a clip between two packages as positional arguments. Only the clip should enter the queue. Check that a different profile never receives the preview and that closing a window removes its preview registration.
+- **Explorer preview.** The [handler and NSIS checks](../../tools/windows-plugin-preview/README.md) use an isolated COM test and a temporary registry namespace. Also install in a test account, close OpenPlayer, press **Alt+P** and select a locally built package. Compare metadata and permissions with the manifest. Check that no player starts or plugin files appear. Select a damaged package and verify the previous details disappear. Test a lightweight update with the pane open, then uninstall and verify unrelated defaults remain intact.
+
+## 3.5 native plugin cards on Windows
+
+On a visible desktop, restore the pinned libmpv runtime, put ffmpeg on PATH and supply trusted development packages. Each probe uses a separate temporary profile and a generated silent clip. Omit an option to skip that package. Pass `--binary` with the path to a desktop library test executable to reuse a build.
+
+~~~powershell
+python apps/desktop/scripts/test-plugin-cards.py --library ./media-library.opplugin --gallery ./example.ui.gallery.opplugin --wall ./multi-stream-wall.opplugin
+~~~
+
+Over a shelf, verify that wheel and pixel input on the vertical axis move only the page. Horizontal input and Shift with the wheel should move only the hovered row. Check both ends, the player's volume and playback, and the handoff from nested vertical lists. Open details after scrolling a row, verify the new row starts at the left edge, then check that a refresh within a page preserves position. In the gallery, compare single and double clicks, resize the window and try all four layouts. The wall exercises `SessionRow` with real video sessions.
+
+## 3.5 Jellyfin library scans
+
+Run `cargo test --locked -p openplayer-sources --test protocols jellyfin` and `cargo test --locked -p openplayer-desktop --lib library::remote::tests`. For the interactive pass, use a test server with two libraries, nested series and enough episodes for multiple pages.
+
+- Import only one library recursively. Check that item requests stay scoped to its parent ID and advance through pages. Compare movie and episode counts, series posters, watched state and resume positions with the server. The other library should remain absent.
+- Import the account root with overlapping collections. Check that the recursive query has no parent filter and does not walk each collection. Verify that Jellyfin virtual episodes do not appear as playable titles. An episode backed by a file must remain available even when its duration is unknown.
+- Observe progress while the scan runs during playback. Check it never moves backward and reaches 100% only after the catalog is committed. Refresh without changes and check for duplicate episodes.
+- Compare gzip and uncompressed item responses. Test a server that rejects the initial recursive query and verify directory traversal still finds the videos. Test a truncated gzip response and an incomplete later page. A failed refresh must preserve the previous catalog and must not mark unseen videos as missing. Retry with a valid response.
+
 ## 3.4 playback interaction
 
 Run the Windows probe in an elevated terminal with other OpenPlayer instances closed so that `powercfg /requests` identifies this run. Use a local seekable clip of at least 30 seconds. Repeat with an audio-only file.
@@ -25,6 +61,14 @@ Run the Windows probe in an elevated terminal with other OpenPlayer instances cl
 - On macOS use `pmset -g assertions`. On Linux check the desktop portal on X11 and Wayland. Test pause before the portal responds. A late response must release its request.
 
 The Windows probe dispatches GPUI events in a real player window. It cannot validate the physical touchpad driver or display firmware. The power policy belongs to the host window. [mpv's screensaver option](https://mpv.io/manual/stable/#options-stop-screensaver) depends on the video output and the pinned 0.42.0 and development [libmpv output](https://github.com/mpv-player/mpv/blob/master/video/out/vo_libmpv.c) do not own this window. GPUI Fast 0.1.23, 0.1.24, [main](https://github.com/longbridge/gpui-fast/blob/79323c89a286662a7a94d0bcc32aaa58308cf35d/crates/gpui_platform_windows/src/platform.rs) and [direct upstream](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform_windows/src/platform.rs) request system idle protection on Windows. Video also needs the [display request](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest). For input, use the existing GPUI Fast single-axis setting. The separate [momentum transfer report](https://github.com/zed-industries/zed/issues/66013) covers moving between panes.
+
+## Text fields on Windows
+
+~~~powershell
+./tools/benchmarks/windows-effects.ps1 -Cases text-fields -Media C:/Media/sample.mp4 -DebugBuild
+~~~
+
+Use a local clip at least ten seconds long. In an isolated player profile the probe types into the stream and accent fields through the Windows event loop. It checks Ctrl+A, editing in the middle, preservation after a rejected paste or invalid URL, UTF-16 password masking, paragraph breaks, and submitting a short hex color. Composition uses the GPUI input handler directly. Also try choosing a Chinese candidate with the installed IME, changing focus with Tab and Shift+Tab, then using Escape to return to playback. On macOS, check Command+A/C/X/V.
 
 ## 3.1 workspace on Windows
 

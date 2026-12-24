@@ -14,9 +14,18 @@ struct Mock {
 }
 
 fn response(body: impl AsRef<[u8]>) -> Vec<u8> {
+    encoded_response(body, "")
+}
+
+fn encoded_response(body: impl AsRef<[u8]>, encoding: &str) -> Vec<u8> {
     let bytes = body.as_ref();
+    let encoding = if encoding.is_empty() {
+        String::new()
+    } else {
+        format!("Content-Encoding: {encoding}\r\n")
+    };
     let mut response = format!(
-        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n{encoding}Content-Length: {}\r\n\r\n",
         bytes.len()
     )
     .into_bytes();
@@ -82,6 +91,251 @@ const LOGIN: &str = r#"{"User":{"Id":"u1"},"AccessToken":"fixture-token"}"#;
 const OPEN: &str = r#"{"code":200,"data":{"token":"fixture-token"}}"#;
 
 #[test]
+fn jellyfin_items_negotiate_gzip_and_limit_encoded_and_decoded_pages() {
+    use flate2::{Compression, write::GzEncoder};
+    const PAGE: &str =
+        r#"{"Items":[{"Id":"m","Type":"Movie","Name":"Film"}],"TotalRecordCount":1}"#;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(PAGE.as_bytes()).unwrap();
+    let gzip = encoder.finish().unwrap();
+    let mut over_limit = gzip.clone();
+    let mut extra = GzEncoder::new(Vec::new(), Compression::fast());
+    std::io::copy(
+        &mut std::io::repeat(b' ').take(16 * 1024 * 1024),
+        &mut extra,
+    )
+    .unwrap();
+    over_limit.extend(extra.finish().unwrap());
+    let server = Mock::new(
+        Protocol::Jellyfin,
+        vec![
+            response(LOGIN),
+            response(PAGE),
+            encoded_response(&gzip, "GZip"),
+            encoded_response(PAGE, "identity"),
+            response(PAGE),
+            encoded_response(PAGE, "br"),
+            encoded_response(&gzip, "gzip, gzip"),
+            encoded_response(&gzip[..gzip.len() - 1], "gzip"),
+            encoded_response(over_limit, "gzip"),
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Encoding: gzip\r\nContent-Length: 16777217\r\n\r\n".to_vec(),
+        ],
+    );
+    let client = login(&server.config).unwrap();
+    client.list("/", 0, 1).unwrap();
+    for start in ["POST /op/Users/AuthenticateByName", "GET /op/UserViews?"] {
+        assert!(
+            !server
+                .next(start)
+                .to_ascii_lowercase()
+                .contains("accept-encoding: gzip")
+        );
+    }
+    for page in [
+        client.list_recursive("lib", 0, 1).unwrap(),
+        client.search("Film", 0, 1).unwrap(),
+        client.list("lib", 0, 1).unwrap(),
+    ] {
+        assert_eq!(page.items[0].name, "Film");
+        assert!(
+            server
+                .next("GET /op/Items?")
+                .to_ascii_lowercase()
+                .contains("accept-encoding: gzip")
+        );
+    }
+    for _ in 0..3 {
+        assert!(matches!(
+            client.list_recursive("lib", 0, 1),
+            Err(Error::InvalidResponse)
+        ));
+    }
+    for _ in 0..2 {
+        assert!(matches!(
+            client.list_recursive("lib", 0, 1),
+            Err(Error::TooLarge)
+        ));
+    }
+}
+
+#[test]
+fn jellyfin_recursive_account_roots_use_authenticated_items_without_a_parent() {
+    let page = r#"{"Items":[{"Id":"ep","Type":"Episode","Name":"Part"}],"TotalRecordCount":4}"#;
+    let server = Mock::new(
+        Protocol::Jellyfin,
+        vec![response(LOGIN), response(page), response(page)],
+    );
+    let session = login(&server.config).unwrap();
+    server.next("POST /op/Users/AuthenticateByName");
+    for parent in ["", "/"] {
+        let page = session.list_recursive(parent, 3, 1).unwrap();
+        assert_eq!(page.total, 4);
+        assert_eq!(page.items[0].id, "ep");
+        let request = server.next("GET /op/Items?userId=u1&startIndex=3&limit=1");
+        assert!(request.contains("fixture-token"));
+        assert!(request.contains("recursive=true"));
+        assert!(request.contains("includeItemTypes=Series"));
+        assert!(request.contains("excludeLocationTypes=Virtual"));
+        assert!(request.contains("enableUserData=true"));
+        assert!(!request.contains("parentId=") && !request.contains("searchTerm="));
+    }
+}
+
+#[test]
+fn jellyfin_missing_episodes_consume_offsets_but_are_not_playable() {
+    let page = r#"{"Items":[{"Id":"v","Type":"Episode","LocationType":"Virtual"},{"Id":"m","Type":"Episode","IsMissing":true},{"Id":"p","Type":"Episode","LocationType":"FileSystem"}],"TotalRecordCount":3}"#;
+    let server = Mock::new(Protocol::Jellyfin, vec![response(LOGIN), response(page)]);
+    let session = login(&server.config).unwrap();
+    let listing = session.list_recursive("", 0, 3).unwrap();
+    assert_eq!(listing.total, 3);
+    assert_eq!(
+        listing
+            .items
+            .iter()
+            .map(|i| i.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["Virtual", "Virtual", "Episode"]
+    );
+}
+
+#[test]
+fn jellyfin_recursive_pages_stay_in_one_library_and_keep_series_and_playback_data() {
+    let server = Mock::new(
+        Protocol::Jellyfin,
+        vec![
+            response(LOGIN),
+            response(
+                json!({"Items":[
+                {"Id":"show","Type":"Series","Name":"Show","ImageTags":{"Primary":"poster"},
+                    "BackdropImageTags":["wall"],"ProviderIds":{"Tmdb":"41"},"Overview":"Synopsis",
+                    "Genres":["Genre"], "People":[{"Type":"Actor","Name":"A"}]},
+                {"Id":"e1","Type":"Episode","Name":"Part","SeriesId":"show","SeriesName":"Show",
+                    "SeasonId":"s1","ParentIndexNumber":1,"IndexNumber":2,
+                    "UserData":{"IsFavorite":true,"PlaybackPositionTicks":35000000}}
+            ], "TotalRecordCount":3})
+                .to_string(),
+            ),
+            response(
+                r#"{"Items":[{"Id":"e2","Type":"Episode","Name":"Part","SeriesId":"show","UserData":{"Played":true}}],"TotalRecordCount":3}"#,
+            ),
+            response(r#"{"Items":[],"TotalRecordCount":0}"#),
+        ],
+    );
+    let registration = openplayer_sources::Registration::default();
+    let session = registration.bind(login(&server.config).unwrap().into());
+    server.next("POST /op/Users/AuthenticateByName");
+    for parent in [
+        "  ",
+        " / ",
+        "..",
+        "lib/other",
+        "00000000000000000000000000000000",
+        "00000000-0000-0000-0000-000000000000",
+        "{00000000-0000-0000-0000-000000000000}",
+    ] {
+        assert!(matches!(
+            session.list_recursive(parent, 0, 2),
+            Err(Error::InvalidInput)
+        ));
+    }
+    for (offset, limit) in [(0, 0), (0, 1001), (usize::MAX, 2)] {
+        assert!(matches!(
+            session.list_recursive("lib", offset, limit),
+            Err(Error::InvalidInput)
+        ));
+    }
+
+    let first = session.list_recursive("lib", 0, 2).unwrap();
+    let second = session.list_recursive("lib", 2, 2).unwrap();
+    assert_eq!((first.total, second.total), (3, 3));
+    assert_eq!((first.items.len(), second.items.len()), (2, 1));
+    let series = &first.items[0];
+    assert!(series.is_folder && series.has_poster);
+    assert_eq!(series.kind, "Series");
+    assert_eq!(series.tmdb_id, Some(41));
+    assert_eq!(series.overview, "Synopsis");
+    assert_eq!(series.cast, ["A"]);
+    assert_eq!(series.genres, ["Genre"]);
+    assert_eq!(series.primary_tag, "poster");
+    assert_eq!(series.backdrop_tag, "wall");
+    let episode = &first.items[1];
+    assert_eq!(episode.series_id, series.id);
+    assert_eq!(episode.season_id, "s1");
+    assert_eq!((episode.season, episode.episode), (Some(1), Some(2)));
+    assert!(episode.favorite);
+    assert_eq!(episode.position_ms, 3500);
+    assert!(second.items[0].watched);
+    assert_eq!(second.items[0].id, "e2");
+    for offset in ["0", "2"] {
+        let request = server.next("GET /op/Items?");
+        assert!(request.contains("fixture-token"));
+        let path = request.split_whitespace().nth(1).unwrap();
+        let query = path.split_once('?').unwrap().1;
+        let params = url::form_urlencoded::parse(query.as_bytes())
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(params["userId"], "u1");
+        assert_eq!(params["parentId"], "lib");
+        assert_eq!(params["startIndex"], offset);
+        assert_eq!(params["limit"], "2");
+        assert_eq!(
+            params["includeItemTypes"],
+            "Series,Movie,Episode,Video,MusicVideo,Trailer"
+        );
+        assert_eq!(params["recursive"], "true");
+        assert_eq!(params["excludeLocationTypes"], "Virtual");
+        assert_eq!(params["collapseBoxSetItems"], "false");
+        assert_eq!(params["enableImageTypes"], "Primary,Backdrop");
+        assert_eq!(params["imageTypeLimit"], "1");
+        assert_eq!(params["enableUserData"], "true");
+        assert_eq!(params["enableTotalRecordCount"], "true");
+        assert_eq!(params["sortBy"], "SortName,DateCreated");
+        assert_eq!(params["sortOrder"], "Ascending,Ascending");
+        assert_eq!(
+            params["fields"],
+            "Overview,ProviderIds,DateCreated,People,Genres,OriginalTitle"
+        );
+        assert!(!params.contains_key("searchTerm"));
+    }
+    session.search("Part", 0, 2).unwrap();
+    let search = server.next("GET /op/Items?");
+    assert!(search.contains("searchTerm=Part") && search.contains("recursive=true"));
+    assert!(!search.contains("parentId=") && !search.contains("includeItemTypes="));
+}
+
+#[test]
+fn jellyfin_recursive_scans_require_consistent_page_counts() {
+    let movie = json!({"Id":"film", "Type":"Movie", "Name":"Film"});
+    let invalid = [
+        json!({"Items":[movie]}),
+        json!({"Items":[movie],"TotalRecordCount":"1"}),
+        json!({"Items":[movie],"TotalRecordCount":-1}),
+        json!({"Items":[movie],"TotalRecordCount":1}), // offset already at the end
+        json!({"Items":[],"TotalRecordCount":2}),      // premature empty page
+        json!({"Items":[movie,movie],"TotalRecordCount":3}), // exceeds limit
+    ];
+    let mut replies = vec![response(LOGIN)];
+    replies.extend(invalid.iter().map(|page| response(page.to_string())));
+    replies.push(response(r#"{"Items":[],"TotalRecordCount":1}"#));
+    replies.push(response(json!({"Items":[movie]}).to_string()));
+    let server = Mock::new(Protocol::Jellyfin, replies);
+    let client = login(&server.config).unwrap();
+    for page in invalid {
+        assert!(
+            matches!(
+                client.list_recursive("lib", 1, 1),
+                Err(Error::InvalidResponse)
+            ),
+            "accepted inconsistent page {page}"
+        );
+    }
+    let last = client.list_recursive("lib", 1, 1).unwrap();
+    assert_eq!(last.total, 1);
+    assert!(last.items.is_empty());
+    // Non-recursive browsing still accepts servers without a total.
+    assert_eq!(client.list("lib", 0, 1).unwrap().total, 1);
+}
+
+#[test]
 fn jellyfin_playback_and_sync_stay_in_the_authenticated_account() {
     let server = Mock::new(
         Protocol::Jellyfin,
@@ -122,6 +376,7 @@ fn jellyfin_playback_and_sync_stay_in_the_authenticated_account() {
     let page = client.list("lib", 2, 1).unwrap();
     let request = server.next("GET /op/Items?userId=u1&startIndex=2&limit=1");
     assert!(request.contains("parentId=lib"));
+    assert!(!request.contains("recursive=") && !request.contains("includeItemTypes="));
     assert_eq!(page.total, 8);
     let item = &page.items[0];
     assert_eq!(

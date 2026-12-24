@@ -67,6 +67,9 @@ async fn click(window: Handle, cx: &mut AsyncApp, id: &'static str) -> Result<()
             view.components.iter().any(
                 |c| matches!(c,Component::Button{id:key,..}|Component::Row{id:key,..} if key==id)
                     || matches!(c,Component::Tabs{items,..} if items.iter().any(|(key,_)|key==id))
+                    || matches!(c,Component::IconTabs{items,..} if items.iter().any(|tab|tab.id==id))
+                    || matches!(c,Component::ActionBar{items} if items.iter().any(|action|action.id==id && action.disabled_reason.is_none()))
+                    || matches!(c,Component::Search{submit,clear,..} if submit==id || clear.as_deref()==Some(id))
                     || matches!(c,Component::Choices{items,..} if items.iter().any(|item|item.id==id))
             ),
             "missing {id}"
@@ -344,6 +347,10 @@ async fn check_wall_pointer(window: Handle, cx: &mut AsyncApp) -> Result<()> {
         );
         for delta in [point(px(18.), px(9.)), point(px(-2.), px(1.))] {
             let before = bounds()?;
+            ensure!(
+                window.update(cx, |v, _, _| v.drag_origin == Some(origin))?,
+                "drag interrupted at {origin:?} before {delta:?}"
+            );
             let scale = main.update(cx, |_, w, cx| {
                 w.dispatch_event(
                     PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -379,6 +386,12 @@ async fn check_wall_pointer(window: Handle, cx: &mut AsyncApp) -> Result<()> {
             window.update(cx, |v, _, _| v.drag_origin.is_none())?,
             "window drag not released"
         );
+        // Re-arming TrackMouseEvent on release queues WM_MOUSELEAVE when
+        // the physical pointer is outside this synthetic drag. Let Windows
+        // deliver it before injecting the next independent press.
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
     }
     press(cx, MouseButton::Left, tile, true)?;
     ensure!(
@@ -791,17 +804,10 @@ pub(in crate::player::player_view) async fn probe_240(
     Ok(())
 }
 
+const LIBRARY: &str = "dev.openplayer.media.library";
+
 /// The caller stages the independently built Wasm in the isolated cadence profile.
-pub(in crate::player::player_view) async fn probe_workspace(
-    window: Handle,
-    cx: &mut AsyncApp,
-) -> Result<()> {
-    const ID: &str = "dev.openplayer.media.library";
-    let key = |value: &'static str| gpui::KeyDownEvent {
-        keystroke: gpui::Keystroke::parse(value).unwrap(),
-        is_held: false,
-        prefer_character_input: false,
-    };
+async fn open_workspace(window: Handle, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |v, _, cx| {
         v.send("openPlugins", serde_json::Value::Null, cx)
     })?;
@@ -812,24 +818,82 @@ pub(in crate::player::player_view) async fn probe_workspace(
     window.update(cx, |v, _, cx| -> Result<()> {
         let registry = v.plugins.registry.as_ref().unwrap();
         ensure!(
-            registry.plugin(ID).is_some(),
+            registry.plugin(LIBRARY).is_some(),
             "stage media-library in {:?}",
             v.controller.plugin_directory()
         );
-        if !v.is_plugin_enabled(registry, ID) {
-            v.toggle_plugin(ID, cx);
+        if !v.is_plugin_enabled(registry, LIBRARY) {
+            v.toggle_plugin(LIBRARY, cx);
         }
         Ok(())
     })??;
     window.update(cx, |v, _, cx| {
-        v.controller.set_plugin_playback_control_visible(ID, true);
+        v.controller
+            .set_plugin_playback_control_visible(LIBRARY, true);
         v.send("closeSettings", serde_json::Value::Null, cx);
-        v.send("togglePlaybackPlugin", serde_json::json!(ID), cx);
+        v.send("togglePlaybackPlugin", serde_json::json!(LIBRARY), cx);
     })?;
     wait(window, cx, "one-click media library", |v| {
-        ready(v) && v.plugins.view.as_ref().unwrap().plugin == ID
+        ready(v) && v.plugins.view.as_ref().unwrap().plugin == LIBRARY
     })
-    .await?;
+    .await
+}
+
+impl PlayerView {
+    /// Apply a deterministic guest response in a real workspace. No catalog scan,
+    /// artwork, or user library is needed to exercise the nested scroll regions.
+    pub(in crate::player::player_view) async fn probe_shelves(
+        window: Handle,
+        cx: &mut AsyncApp,
+        response: ViewResponse,
+    ) -> Result<[gpui::ScrollHandle; 4]> {
+        if window.update(cx, |v, _, _| v.plugins.view.is_none())? {
+            open_workspace(window, cx).await?;
+        }
+        window.update(cx, |v, _, cx| -> Result<()> {
+            v.plugins
+                .view
+                .as_mut()
+                .context("missing workspace")?
+                .expanded = true;
+            v.apply_guest_response(response, BTreeMap::new(), None, None, cx)?;
+            cx.notify();
+            Ok(())
+        })??;
+        let handles = |v: &PlayerView| {
+            let s = v.plugins.view.as_ref()?;
+            let page = s.page_scroll.as_ref()?;
+            Some([
+                s.drafts.scroll.clone(),
+                page.probe_shelf("row-0")?,
+                page.probe_shelf("row-1")?,
+                page.probe_grid()?,
+            ])
+        };
+        wait(window, cx, "overflowing shelves", |v| {
+            handles(v).is_some_and(|[body, first, second, _]| {
+                body.max_offset().y > gpui::px(0.)
+                    && first.max_offset().x > gpui::px(0.)
+                    && second.max_offset().x > gpui::px(0.)
+            })
+        })
+        .await?;
+        window
+            .update(cx, |v, _, _| handles(v))?
+            .context("shelves vanished")
+    }
+}
+
+pub(in crate::player::player_view) async fn probe_workspace(
+    window: Handle,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let key = |value: &'static str| gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(value).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    open_workspace(window, cx).await?;
     window.update(cx, |v, _, cx| -> Result<()> {
         let session = v.plugins.view.as_ref().unwrap();
         ensure!(
@@ -837,11 +901,11 @@ pub(in crate::player::player_view) async fn probe_workspace(
             "playback should start docked without an intermediate menu"
         );
         let identity = session.identity.clone();
-        v.send("togglePlaybackPlugin", serde_json::json!(ID), cx);
+        v.send("togglePlaybackPlugin", serde_json::json!(LIBRARY), cx);
         ensure!(v.plugins.view.as_ref().unwrap().collapsed);
         v.send("togglePlaybackPlugin", serde_json::Value::Null, cx);
         ensure!(v.playback_overflow_open());
-        v.send("choosePlaybackPlugin", serde_json::json!(ID), cx);
+        v.send("choosePlaybackPlugin", serde_json::json!(LIBRARY), cx);
         let restored = v.plugins.view.as_ref().unwrap();
         ensure!(
             Arc::ptr_eq(&identity, &restored.identity)
@@ -852,7 +916,7 @@ pub(in crate::player::player_view) async fn probe_workspace(
         let media = PathBuf::from(std::env::var("OPENPLAYER_BENCH_MEDIA")?);
         v.plugins.view = None;
         v.invoke_with_event(
-            ID.into(),
+            LIBRARY.into(),
             "open".into(),
             super::super::ActionOrigin::Playback,
             ViewEvent::BrowserOpen {

@@ -1,0 +1,256 @@
+//! Ctrl+Shift+P and MCP share one per-window sample of the playing streams.
+use super::*;
+use libmpv2::Mpv;
+
+const INTERVAL: Duration = Duration::from_millis(800);
+
+pub(super) struct DecodeStats {
+    at: Instant,
+    decoder: Option<String>,
+    resolution: Option<String>,
+    pub(super) video_bps: Option<u64>,
+    pub(super) audio_bps: Option<u64>,
+    pub(super) dropped: Option<u64>,
+    pub(super) decoder_dropped: Option<u64>,
+}
+
+fn bitrate(value: Option<u64>) -> String {
+    match value {
+        Some(n) if n >= 1_000_000 => format!("{:.2} Mb/s", n as f64 / 1e6),
+        Some(n) if n >= 1_000 => format!("{:.1} kb/s", n as f64 / 1e3),
+        Some(n) if n > 0 => format!("{n} b/s"),
+        _ => "—".into(),
+    }
+}
+
+impl DecodeStats {
+    fn sample(mpv: &Mpv) -> Self {
+        let count = |key| u64::try_from(mpv.get_property::<i64>(key).ok()?).ok();
+        let positive = |key| count(key).filter(|n| *n > 0);
+        // mpv estimates packet rates over recent keyframe intervals. A missing
+        // estimate must never fall back to the file or track average.
+        Self {
+            at: Instant::now(),
+            video_bps: positive("video-bitrate"),
+            audio_bps: positive("audio-bitrate"),
+            dropped: count("frame-drop-count"),
+            decoder_dropped: count("decoder-frame-drop-count"),
+            resolution: positive("width")
+                .zip(positive("height"))
+                .map(|(w, h)| format!("{w}×{h}")),
+            decoder: mpv
+                .get_property::<String>("hwdec-current")
+                .ok()
+                .filter(|hw| !hw.is_empty())
+                .map(|hw| {
+                    if hw == "no" {
+                        "CPU".into()
+                    } else {
+                        hw.to_uppercase()
+                    }
+                }),
+        }
+    }
+
+    fn expired(&self) -> bool {
+        self.at.elapsed() >= INTERVAL
+    }
+}
+
+impl PlayerView {
+    pub(super) fn set_monitor(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.monitor != enabled {
+            self.monitor = enabled;
+            self.decode_stats = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn monitor_visible(&self) -> bool {
+        self.monitor && !self.workspace_expanded() && self.wall_state().is_none()
+    }
+
+    // DirectComposition presents plain video independently. Request a UI
+    // update at the sample cadence instead of forcing one for every frame.
+    pub(super) fn update_monitor(&mut self, state: &UiState, transition: bool) -> bool {
+        if self.decode_stats.is_some()
+            && (transition
+                || !Arc::ptr_eq(&state.tracks, &self.ui.tracks) && state.tracks != self.ui.tracks)
+        {
+            self.decode_stats = None;
+        }
+        state.loaded
+            && self.decode_stats.as_ref().is_none_or(DecodeStats::expired)
+            && self.monitor_visible()
+    }
+
+    pub(super) fn refresh_decode_stats(&mut self) -> bool {
+        if self.decode_stats.as_ref().is_some_and(|s| !s.expired()) {
+            return false;
+        }
+        self.decode_stats = self
+            .controller
+            .plugin_media()
+            .map(|(mpv, _)| DecodeStats::sample(&mpv));
+        self.decode_stats.is_some()
+    }
+
+    pub(super) fn performance_monitor(&mut self, window: &Window) -> Div {
+        self.refresh_decode_stats();
+        let size = window.viewport_size();
+        let width = (f32::from(size.width) - 32.).clamp(0., 436.);
+        let compact = width < 380.;
+        #[cfg(windows)]
+        let height = f32::from(size.height);
+        let p = self.palette;
+        let ui = &self.ui;
+        let status = if !ui.loaded {
+            "monitor.idle"
+        } else if !ui.playing {
+            "plugins.feedPaused"
+        } else if !ui.advancing {
+            "monitor.sampling"
+        } else {
+            "plugins.feedPlaying"
+        };
+        let title = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(p.line)
+            .pb_1()
+            .mb_1()
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.accent)
+                    .child(ui.label("shortcuts.actions.performanceMonitor")),
+            )
+            .child(div().text_color(p.muted).child(ui.label(status)));
+        let mut panel = div()
+            .absolute()
+            .left(px(16.))
+            .top(px(if window.is_fullscreen() { 16. } else { 51. }))
+            .w(px(width))
+            .rounded(px(11.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.transport)
+            .p_3()
+            .text_color(p.text)
+            .text_size(px(if compact { 11. } else { 12. }))
+            .line_height(px(if compact { 16. } else { 18. }))
+            .child(title);
+        let Some(stats) = &self.decode_stats else {
+            return panel;
+        };
+        let cell = |key: &str, value: String| {
+            let color = match key {
+                "monitor.videoRate" | "monitor.audioRate" => p.accent,
+                "plugins.drops" if value != "0" && value != "—" => p.danger,
+                _ => p.text,
+            };
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(div().truncate().text_color(p.muted).child(ui.label(key)))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(value),
+                )
+        };
+        let row = |[(a, av), (b, bv)]: [(&str, String); 2]| {
+            div().flex().gap_4().child(cell(a, av)).child(cell(b, bv))
+        };
+        let codec = |kind: &str| {
+            ui.tracks
+                .iter()
+                .find(|t| t.selected && t.kind == kind)
+                .and_then(|t| t.codec.as_ref())
+                .map_or_else(|| "—".into(), |c| c.to_uppercase())
+        };
+        if ui.audio_only {
+            return panel.child(row([
+                ("media.properties.audio", codec("audio")),
+                ("monitor.audioRate", bitrate(stats.audio_bps)),
+            ]));
+        }
+        let drops = match (stats.dropped, stats.decoder_dropped) {
+            (None, None) => "—".into(),
+            (a, b) => (a.unwrap_or_default() + b.unwrap_or_default()).to_string(),
+        };
+        panel = panel
+            .child(row([
+                ("monitor.videoRate", bitrate(stats.video_bps)),
+                ("monitor.audioRate", bitrate(stats.audio_bps)),
+            ]))
+            .child(row([
+                (
+                    "media.properties.resolution",
+                    stats.resolution.clone().unwrap_or_else(|| "—".into()),
+                ),
+                (
+                    "media.properties.frameRate",
+                    ui.fps.map_or_else(|| "—".into(), |v| format!("{v:.2} fps")),
+                ),
+            ]))
+            .child(row([
+                ("media.properties.video", codec("video")),
+                ("media.properties.audio", codec("audio")),
+            ]))
+            .child(row([
+                (
+                    "media.properties.decoder",
+                    stats.decoder.clone().unwrap_or_else(|| "—".into()),
+                ),
+                ("plugins.drops", drops),
+            ]));
+        #[cfg(windows)]
+        if height >= 280.
+            && let Some(renderer) = &self.renderer
+        {
+            if let Some(source) = renderer.source_label() {
+                panel = panel.child(cell("monitor.color", source));
+            }
+            if let Some(output) = renderer.output_label() {
+                panel = panel.child(cell("settings.picture.output", output.into()));
+            }
+            if ui.advancing
+                && let Some(report) = renderer.report()
+            {
+                let count = ((height - 245.) / 18.).clamp(0., 7.) as usize;
+                panel = panel.child(
+                    div()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .mt_1()
+                        .pt_1()
+                        .children(report.rows().into_iter().take(count).map(row)),
+                );
+            }
+        }
+        panel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitrate_units_use_decimal_bits_and_preserve_unknowns() {
+        assert_eq!(bitrate(None), "—");
+        assert_eq!(bitrate(Some(0)), "—");
+        assert_eq!(bitrate(Some(999)), "999 b/s");
+        assert_eq!(bitrate(Some(128_000)), "128.0 kb/s");
+        assert_eq!(bitrate(Some(12_345_678)), "12.35 Mb/s");
+    }
+}

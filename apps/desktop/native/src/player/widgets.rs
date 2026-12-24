@@ -100,8 +100,49 @@ pub(super) fn command(
                 this.send_in_window(kind, value.clone(), window, cx);
             }))
     } else {
-        el.opacity(0.42)
+        disabled(el)
     }
+}
+
+/// Keep layout and identity, but discard all pointer/keyboard handlers and
+/// interactive styles. Attach an optional explanation after disabling the button.
+pub(super) fn disabled(mut el: Stateful<Div>) -> Stateful<Div> {
+    let state = el.interactivity();
+    let old = std::mem::take(state);
+    state.element_id = old.element_id;
+    state.base_style = old.base_style;
+    el.opacity(0.58).cursor_default()
+}
+
+pub(super) fn status_line(
+    p: Palette,
+    label: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    warning: bool,
+) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .rounded(px(7.))
+        .px_2()
+        .py_1()
+        .bg(p.control)
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .child(div().text_color(p.muted).child(label.into()))
+        .child(
+            div()
+                .min_w_0()
+                .text_color(if warning { p.danger } else { p.text })
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(detail.into()),
+        )
 }
 
 pub(super) fn icon_button(
@@ -174,7 +215,7 @@ pub(super) fn text_button(
             .text_size(px(13.))
             .text_color(if active { palette.accent } else { palette.text })
             .bg(if active {
-                palette.accent_soft
+                palette.selected_control()
             } else {
                 palette.control
             })

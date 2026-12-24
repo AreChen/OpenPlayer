@@ -62,6 +62,68 @@ impl Default for SubtitleStyle {
 }
 
 impl SubtitleStyle {
+    /// A deliberate edit may equal the default but still override native ASS.
+    pub(super) fn reset_field(&mut self, id: &str) -> bool {
+        let defaults = Self::default();
+        match id {
+            "font" => {
+                self.font = defaults.font;
+                self.ass_edits.remove(&AssField::Font);
+            }
+            "fontSize" => {
+                self.font_size = defaults.font_size;
+                self.ass_edits.remove(&AssField::FontSize);
+            }
+            "scale" => {
+                self.scale = defaults.scale;
+            }
+            "letterSpacing" => {
+                self.letter_spacing = defaults.letter_spacing;
+                self.ass_edits.remove(&AssField::LetterSpacing);
+            }
+            "position" => {
+                self.position = defaults.position;
+            }
+            "textColor" => {
+                self.text_color = defaults.text_color;
+                self.ass_edits.remove(&AssField::TextColor);
+            }
+            "outline" => {
+                self.outline = defaults.outline;
+                self.ass_edits.remove(&AssField::Outline);
+            }
+            "shadow" => {
+                self.shadow = defaults.shadow;
+                self.ass_edits.remove(&AssField::Shadow);
+            }
+            "background" => {
+                self.background = defaults.background;
+            }
+            "backgroundColor" => {
+                self.background_color = defaults.background_color;
+            }
+            "backgroundOpacity" => {
+                self.background_opacity = defaults.background_opacity;
+            }
+            "backgroundRadius" => {
+                self.background_radius = defaults.background_radius;
+            }
+            "backgroundPadding" => {
+                self.background_padding = defaults.background_padding;
+            }
+            "lineSpacing" => {
+                self.line_spacing = defaults.line_spacing;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn modified(&self, id: &str) -> bool {
+        let mut restored = self.clone();
+        restored.reset_field(id) && restored != *self
+    }
+
     pub(super) fn needs_overlay(&self) -> bool {
         (self.background && self.background_opacity > 0.) || self.line_spacing != 0.
     }
@@ -282,6 +344,25 @@ fn write_to_mpv(mpv: &Mpv, setting: &SubtitleStyleSetting) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resetting_a_single_ass_property_leaves_every_other_edit_intact() {
+        let mut style = SubtitleStyle::default();
+        style
+            .set(SubtitleStyleSetting::TextColor {
+                value: "#FFFFFF".into(),
+            })
+            .unwrap();
+        style
+            .set(SubtitleStyleSetting::FontSize { value: 46. })
+            .unwrap();
+        assert!(style.modified("textColor"));
+        assert!(style.reset_field("textColor"));
+        assert!(!style.modified("textColor"));
+        assert!(!style.ass_overrides().contains("PrimaryColour"));
+        assert!(style.ass_overrides().contains("FontSize=46"));
+        assert!(!style.reset_field("unknown"));
+    }
 
     #[test]
     fn applies_and_restores_subtitle_style_in_libmpv() -> Result<()> {

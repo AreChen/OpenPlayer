@@ -73,9 +73,9 @@ impl PlayerView {
                 || feedback);
         let animation = motion(
             &mut self.volume_control.motion,
-            self.clock,
+            self.clock.elapsed(),
             revealed,
-            self.reduced_motion,
+            self.reduced_motion || cx.reduce_motion(),
             window,
         );
         let width = if revealed {

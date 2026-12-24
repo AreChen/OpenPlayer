@@ -421,6 +421,11 @@ impl PlayerView {
         let arg = &value[1];
         match value[0].as_str().unwrap_or_default() {
             "enable" => policy.enabled = !policy.enabled,
+            "recheck" => {
+                self.update_clients("status", None, cx);
+                cx.notify();
+                return;
+            }
             "install" | "remove" => {
                 let client = arg
                     .as_u64()

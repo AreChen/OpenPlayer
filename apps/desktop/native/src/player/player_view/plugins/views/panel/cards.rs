@@ -7,9 +7,35 @@ use gpui::{
     linear_gradient, point, relative,
 };
 use openplayer_plugin_sdk::PageItem;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
-pub(super) type PendingClick = Rc<Cell<Option<Task<()>>>>;
+#[derive(Default, Clone)]
+pub(super) struct PendingClick(Rc<RefCell<Option<Selection>>>);
+struct Selection {
+    id: String,
+    target: String,
+    _timer: Task<()>,
+}
+impl PendingClick {
+    pub(super) fn take(&self) -> Option<String> {
+        self.0.take().map(|s| s.target)
+    }
+    fn selected(&self, id: &str) -> bool {
+        self.0.borrow().as_ref().is_some_and(|s| s.id == id)
+    }
+}
+
+// Respect shorter Windows double-click intervals without adding latency.
+#[cfg(windows)]
+fn click_interval() -> Duration {
+    // SAFETY: GetDoubleClickTime takes no handles or pointers.
+    let interval = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+    Duration::from_millis(interval.min(300).into())
+}
+#[cfg(not(windows))]
+fn click_interval() -> Duration {
+    Duration::from_millis(300)
+}
 
 fn destination(item: &PageItem) -> &str {
     item.page.as_deref().unwrap_or(&item.id)
@@ -71,45 +97,53 @@ impl<'a, 'cx> Cards<'a, 'cx> {
         let target = destination(item).to_owned();
         let play = item.play.clone();
         let id = item.id.clone();
+        let selected = pending.selected(&id);
+        let accent = self.palette.accent_muted;
         tile.cursor_pointer()
-            .on_click(self.cx.listener(move |view, event: &ClickEvent, _, cx| {
-                pending.take();
-                cx.stop_propagation();
-                if let Some(play) = &play {
-                    if event.click_count() >= 2 {
-                        view.guest_event(ViewEvent::Click { id: play.clone() }, cx);
-                        return;
-                    }
-                    // A first click must not replace the view before the second can
-                    // arrive. Discard the deferred action if the guest navigated.
-                    let identity = identity.clone();
-                    let target = target.clone();
-                    let id = id.clone();
-                    pending.set(Some(cx.spawn(async move |view, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(300))
-                            .await;
-                        let _ = view.update(cx, |view, cx| {
-                            let matches =
-                                |item: &PageItem| item.id == id && destination(item) == target;
-                            if view.matches_guest(&identity)
-                                && view.plugins.view.as_ref().is_some_and(|s| {
-                                    s.components.iter().any(|component| match component {
-                                        Component::Spotlight { item, .. } => matches(item),
-                                        Component::Shelf { items, .. } => items.iter().any(matches),
-                                        Component::Page { page } => page.items.iter().any(matches),
-                                        _ => false,
-                                    })
-                                })
-                            {
-                                view.guest_event(ViewEvent::Click { id: target }, cx);
+            .active(move |el| el.bg(accent))
+            .when(selected, |el| el.bg(accent))
+            .on_click(
+                self.cx
+                    .listener(move |view, event: &ClickEvent, window, cx| {
+                        let same = pending.selected(&id);
+                        pending.take();
+                        cx.stop_propagation();
+                        if let Some(play) = &play {
+                            if same && event.click_count() >= 2 {
+                                view.guest_event(ViewEvent::Click { id: play.clone() }, cx);
+                                return;
                             }
-                        });
-                    })));
-                } else {
-                    view.guest_event(ViewEvent::Click { id: target.clone() }, cx);
-                }
-            }))
+                            if view
+                                .plugins
+                                .view
+                                .as_ref()
+                                .is_some_and(|s| s.spec.placement != Placement::Window)
+                            {
+                                view.focus.focus(window, cx);
+                            }
+                            // One pending activation per session. A second card replaces
+                            // the timer, and navigation cancels the pending action.
+                            let identity = identity.clone();
+                            let delay = click_interval();
+                            let timer = cx.spawn(async move |view, cx| {
+                                cx.background_executor().timer(delay).await;
+                                let _ = view.update(cx, |view, cx| {
+                                    if view.matches_guest(&identity) {
+                                        view.finish_guest_card(true, cx);
+                                    }
+                                });
+                            });
+                            pending.0.replace(Some(Selection {
+                                id: id.clone(),
+                                target: target.clone(),
+                                _timer: timer,
+                            }));
+                            cx.notify();
+                        } else {
+                            view.guest_event(ViewEvent::Click { id: target.clone() }, cx);
+                        }
+                    }),
+            )
     }
 
     fn play(&self, item: &PageItem, action: Option<&str>) -> Stateful<Div> {
@@ -206,6 +240,34 @@ impl<'a, 'cx> Cards<'a, 'cx> {
         )
     }
 
+    // A title without an image handle can still be distinguished from its
+    // neighbours. Use the same tint in every layout, without any image I/O.
+    fn placeholder(&self, title: &str, size: f32) -> Div {
+        let p = self.palette;
+        let seed = title
+            .bytes()
+            .fold(0_u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
+        let hue = (seed % 360) as f32 / 360.;
+        let tint = |alpha| p.surface.blend(gpui::hsla(hue, 0.46, 0.55, alpha).into());
+        let initial = title.chars().find(|c| c.is_alphanumeric());
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(tint(0.59), 0.),
+                linear_color_stop(tint(0.12), 1.),
+            ))
+            .text_color(p.text.alpha(0.74))
+            .text_size(px(size))
+            .line_height(px(size * 1.18))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(initial.unwrap_or('▶').to_uppercase().to_string())
+    }
+
     pub(super) fn tile(&self, item: &PageItem, list: bool, row_height: f32) -> Stateful<Div> {
         let p = self.palette;
         let artwork = self.artwork(item);
@@ -220,7 +282,19 @@ impl<'a, 'cx> Cards<'a, 'cx> {
             .flex()
             .items_center()
             .justify_center()
-            .when(artwork.is_none(), |e| e.child(icon("frames", p.faint, 22.)))
+            .when(item.image.is_none(), |e| {
+                e.child(self.placeholder(
+                    &item.title,
+                    if list {
+                        20.
+                    } else {
+                        ((row_height - 58.) * 0.32).clamp(18., 42.)
+                    },
+                ))
+            })
+            .when(item.image.is_some() && artwork.is_none(), |e| {
+                e.child(icon("frames", p.faint, 22.))
+            })
             .children(artwork)
             .when(!list && !item.badge.is_empty(), |e| {
                 e.child(
@@ -237,6 +311,7 @@ impl<'a, 'cx> Cards<'a, 'cx> {
                 e.child(self.play(item, None).absolute().right_1().bottom_1())
             })
             .children(self.progress(item));
+        let detail = destination(item).to_owned();
         let tile = div()
             .id(item_id("page-item", &item.id))
             .group("guest-card")
@@ -257,6 +332,14 @@ impl<'a, 'cx> Cards<'a, 'cx> {
                     .flex_col()
                     .justify_center()
                     .px_1()
+                    .id(item_id("page-caption", &item.id))
+                    .when(!self.busy(), |el| {
+                        el.cursor_pointer()
+                            .on_click(self.cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.guest_event(ViewEvent::Click { id: detail.clone() }, cx);
+                            }))
+                    })
                     .when(list, |e| e.flex_1())
                     .child(
                         div()
@@ -449,6 +532,7 @@ impl<'a, 'cx> Cards<'a, 'cx> {
                     .gap_2()
                     .overflow_x_scroll()
                     .track_scroll(scroll)
+                    .map(|el| nested_scroll(el, scroll.clone()))
                     .children(
                         items
                             .iter()

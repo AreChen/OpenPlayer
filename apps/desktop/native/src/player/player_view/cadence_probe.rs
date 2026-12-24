@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use super::PlayerView;
 mod interaction;
 mod memory;
+pub(super) mod package_drop;
+mod shelf_scroll;
 use crate::player::{
     controller::Controller,
     theme,
@@ -275,8 +277,20 @@ async fn exercise(
     cx.background_executor()
         .timer(Duration::from_millis(500))
         .await;
+    if variant == "text-fields" {
+        return super::fields::probe::exercise(window, cx).await;
+    }
     if variant == "interaction" {
         return interaction::exercise(window, cx).await;
+    }
+    if variant == "package-drop" {
+        return package_drop::exercise(window, cx).await;
+    }
+    if variant == "shelf-scroll" {
+        return shelf_scroll::exercise(window, cx).await;
+    }
+    if variant == "ui-gallery" {
+        return PlayerView::probe_gallery(window, cx).await;
     }
     if variant == "memory" {
         return memory::exercise(window, cx).await;
@@ -409,8 +423,8 @@ async fn exercise(
                     mpv.get_property::<i64>("frame-drop-count"),
                     mpv.get_property::<i64>("decoder-frame-drop-count")
                 );
-                for line in report.lines(false).into_iter().take(2) {
-                    eprintln!("CADENCE {line}");
+                for [(key, value), (other, second)] in report.rows().into_iter().take(3) {
+                    eprintln!("CADENCE {key} {value}  {other} {second}");
                 }
                 Ok(())
             })??;
@@ -1179,8 +1193,8 @@ async fn rapid_switches(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> 
                 .and_then(|renderer| renderer.report())
         })?
         .context("Missing GPU report")?;
-    for line in report.lines(false) {
-        eprintln!("CADENCE metrics {line}");
+    for [(key, value), (other, second)] in report.rows() {
+        eprintln!("CADENCE metrics {key} {value}  {other} {second}");
     }
     let first = first
         .effects

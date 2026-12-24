@@ -330,8 +330,12 @@ def exercise_instances(mcp, root):
 
     try:
         a, b = launch(), launch(True)
-        for tool in ("player_state", "player_close", "player_launch"):
+        for tool in ("player_state", "player_close", "player_launch", "player_monitor"):
             mcp.call(tool, denied=True)
+        mcp.call("player_monitor", instanceId=a, visible=True)
+        check(state(a)["monitorVisible"] and not state(b)["monitorVisible"],
+              "Monitor changed the wrong window")
+        mcp.call("player_monitor", instanceId=a, visible=False)
         for key, filename in [(a, "sample.mkv"), (b, "second.mp4")]:
             mcp.call("queue_open", instanceId=key, paths=[str(Path(root) / filename)])
             wait_for("No playback in instance", lambda: state(key)["playing"])
@@ -351,6 +355,9 @@ def exercise_instances(mcp, root):
         wait_for("Resume failed", lambda: state(a)["playing"])
         mcp.call("playback", instanceId=a, action="stop", mediaGeneration=generation)
         wait_for("Stop failed", lambda: not state(a)["loaded"])
+        diagnostics = mcp.call("player_diagnostics", instanceId=a)
+        check(diagnostics["videoBitrateBps"] is None and diagnostics["audioBitrateBps"] is None,
+              "Stopped playback retained old stream rates")
         check(state(b)["playing"], "Stopped the wrong instance")
         close(a)
         mcp.call("player_state", instanceId=a, denied=True)
@@ -375,6 +382,7 @@ def exercise_instances(mcp, root):
 
 def exercise(mcp, root, outside, captures):
     expected = {"media_scan", "media_probe", "queue_open", "player_state", "playback",
+                "player_monitor", "player_diagnostics",
                 "subtitle_tracks", "subtitle_read", "frame_read", "setting_set", "track_select"}
     tools = wait_for("Enabled MCP service unavailable", mcp.tools)
     check(expected | {"history_list", "plugin_catalog", "plugin_install"} <= tools,
@@ -412,6 +420,19 @@ def exercise(mcp, root, outside, captures):
                        "Playback did not start")
     generation = loaded["mediaGeneration"]
     check(mcp.call("queue_list")["total"] == 2, "Queue replacement failed")
+    check(not loaded["monitorVisible"], "The monitor should be off by default")
+    for _ in range(2):
+        check(mcp.call("player_monitor", visible=True)["visible"], "Show toggled the monitor off")
+    mcp.call("player_monitor", visible="false", denied=True)
+    mcp.call("player_monitor", toggle=True, denied=True)
+    check(mcp.call("player_monitor")["visible"], "Query or invalid input toggled the monitor")
+    wait_for("No packet bitrate after video keyframes",
+             lambda: mcp.call("player_diagnostics")["videoBitrateBps"])
+    mcp.call("player_monitor", visible=False)
+    stats = mcp.call("player_diagnostics")
+    check(not stats["monitorVisible"] and stats["videoBitrateBps"] > 0
+          and stats["audioBitrateBps"] is None, "Wrong live rates for video without audio")
+    print("PASS performance monitor visibility and live video bitrate", flush=True)
     for _ in range(2):
         mcp.call("playback", action="pause", mediaGeneration=generation)
         mcp.state(lambda s: not s["playing"], "Pause did not stick")
@@ -659,7 +680,8 @@ def run(binaries, base, plugins, packages, helper):
             if tool["name"] not in ("player_launch", "player_instances"):
                 check("instanceId" in tool["inputSchema"]["properties"], "Target missing from schema")
         check({"player_launch", "player_instances", "player_state", "player_close", "playback",
-               "queue_open", "plugin_call", "plugin_list"} <= cached, "Offline core tools missing")
+               "queue_open", "plugin_call", "plugin_list", "player_monitor", "player_diagnostics"}
+              <= cached, "Offline core tools missing")
         check(not mcp.call("player_instances")["instances"], "Discovery opened a player")
         mcp.call("player_launch", denied=True, newInstance="true")
         mcp.call("player_launch", denied=True, path="other.exe")

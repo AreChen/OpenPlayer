@@ -159,6 +159,12 @@ pub trait Provider: Send + Sync {
     }
     /// Empty parent or "/" denotes the root. Offset is zero-based.
     fn list(&self, parent: &str, offset: usize, limit: usize) -> Result<Page>;
+    /// Page through series and playable descendants. For Jellyfin, exactly
+    /// "" or "/" scans the signed-in user's accessible media across libraries,
+    /// while any other parent scopes the scan to that folder. Offsets are zero-based.
+    fn list_recursive(&self, _parent: &str, _offset: usize, _limit: usize) -> Result<Page> {
+        Err(Error::Unsupported)
+    }
     fn search(&self, _query: &str, _offset: usize, _limit: usize) -> Result<Page> {
         Err(Error::Unsupported)
     }

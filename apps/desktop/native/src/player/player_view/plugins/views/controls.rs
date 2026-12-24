@@ -1,7 +1,8 @@
 use super::*;
 use crate::player::{
+    player_view::quick_open::address::input_field,
     theme::Palette,
-    widgets::{item_id, text_button, tooltip},
+    widgets::{disabled, item_id, text_button, tooltip},
 };
 use gpui::{Bounds, Div, MouseButton, Pixels, canvas, div, px, relative};
 use gpui_base::Progress;
@@ -12,21 +13,22 @@ use std::{cell::Cell, rc::Rc};
 pub(in crate::player::player_view::plugins) struct Form {
     pub(in crate::player::player_view::plugins) values: BTreeMap<String, String>,
     sections: BTreeMap<String, bool>,
-    menu: Option<String>,
+    menu: Option<(String, gpui::ScrollHandle)>,
+    edit: Option<(String, Entity<AddressInput>)>,
     // Preview locally. Commit one event on release, including outside the track.
     drag: Option<(String, u32, String)>,
 }
 
 impl Form {
-    #[cfg(windows)]
     pub(in crate::player::player_view::plugins) fn close_menu(&mut self) {
         self.menu = None;
+        self.edit = None;
     }
     pub(in crate::player::player_view::plugins) fn refresh(&mut self, components: &[Component]) {
         let mut sections = BTreeMap::new();
         self.values.clear();
         self.drag = None;
-        self.menu = None;
+        self.close_menu();
         for component in components {
             if let Component::Control(c) = component {
                 if let Some(value) = c.value() {
@@ -96,7 +98,7 @@ impl PlayerView {
             && *old != value
         {
             *old = value;
-            view.controls.menu = None;
+            view.controls.close_menu();
             self.guest_event(ViewEvent::Click { id }, cx);
         }
     }
@@ -150,10 +152,29 @@ impl Range {
         self,
         target: Target,
         id: String,
+        busy: bool,
         p: Palette,
         cx: &Context<PlayerView>,
     ) -> impl IntoElement {
         let ratio = self.value.abs_diff(self.min) as f32 / self.max.abs_diff(self.min) as f32;
+        if busy {
+            return div()
+                .flex_1()
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .opacity(0.58)
+                .child(
+                    div().w_full().h(px(4.)).rounded_full().bg(p.line).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(p.accent)
+                            .w(relative(ratio)),
+                    ),
+                )
+                .into_any_element();
+        }
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let measured = bounds.clone();
         let shift = self.channel.map(|(_, s)| s).unwrap_or(0);
@@ -244,6 +265,7 @@ impl Range {
             )
             .on_mouse_up(MouseButton::Left, cx.listener(commit.clone()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(commit))
+            .into_any_element()
     }
 }
 
@@ -256,7 +278,107 @@ pub(in crate::player::player_view::plugins) struct Controls<'a> {
     pub cx: &'a Context<'a, PlayerView>,
 }
 
+fn validated_value(control: &Control, raw: &str) -> Option<String> {
+    let mut next = control.clone();
+    let raw = raw.trim();
+    if matches!(next.widget, Widget::ColorPicker { .. }) && raw.len() != 7 {
+        return None;
+    }
+    next.set_value(raw)?;
+    next.value()
+}
+
 impl Controls<'_> {
+    fn editable_value(&self, c: &Control, display: String) -> gpui::AnyElement {
+        let Self {
+            target,
+            form,
+            palette: p,
+            busy,
+            cx,
+            ..
+        } = *self;
+        let key = c.id.clone();
+        if let Some((_, field)) = form.edit.as_ref().filter(|(id, _)| id == &key && !busy) {
+            let field = field.clone();
+            let valid = validated_value(c, field.read(cx).text()).is_some();
+            let control = c.clone();
+            let apply = {
+                let field = field.clone();
+                move |view: &mut PlayerView,
+                      window: &mut gpui::Window,
+                      cx: &mut Context<PlayerView>| {
+                    let Some(value) = field
+                        .read(cx)
+                        .unmarked_text()
+                        .and_then(|s| validated_value(&control, s))
+                    else {
+                        return;
+                    };
+                    if let Some(form) = view.form_mut(target) {
+                        form.close_menu();
+                    }
+                    view.focus.focus(window, cx);
+                    view.change_control(target, key.clone(), value, cx);
+                    cx.notify();
+                }
+            };
+            let click = apply.clone();
+            return div()
+                .flex()
+                .items_center()
+                .h(px(31.))
+                .w(px(114.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if valid { p.accent } else { p.danger })
+                .bg(p.control)
+                .on_key_down(
+                    cx.listener(move |view, e: &gpui::KeyDownEvent, window, cx| {
+                        match e.keystroke.key.as_str() {
+                            "enter" => apply(view, window, cx),
+                            "escape" => {
+                                if let Some(form) = view.form_mut(target) {
+                                    form.close_menu();
+                                }
+                                view.focus.focus(window, cx);
+                                cx.notify();
+                            }
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(input_field(&field, None, p, cx))
+                .child(
+                    text_button(item_id("commit-control", &c.id), "✓", p, false)
+                        .px_1()
+                        .when(valid, |el| {
+                            el.cursor_pointer()
+                                .on_click(cx.listener(move |v, _, w, cx| click(v, w, cx)))
+                        })
+                        .when(!valid, disabled),
+                )
+                .into_any_element();
+        }
+        text_button(item_id("edit-control", &key), display.clone(), p, false)
+            .px_2()
+            .when(busy, disabled)
+            .when(!busy, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(form) = view.form_mut(target) {
+                            let field = AddressInput::inline(display.clone(), cx);
+                            field.update(cx, |input, cx| input.focus(window, cx));
+                            form.menu = None;
+                            form.edit = Some((key.clone(), field));
+                            cx.notify();
+                        }
+                    }))
+            })
+            .into_any_element()
+    }
+
     pub(in crate::player::player_view::plugins) fn render(&self, c: &Control) -> Div {
         use Widget::*;
         let Self {
@@ -298,12 +420,11 @@ impl Controls<'_> {
         let mut column = div().flex_none().flex().flex_col().gap_1().py_1();
         let toggle = |id: String| {
             cx.listener(move |this, _, _, cx| {
-                if let Some(form) = this.form_mut(target) {
-                    if let Some(open) = form.sections.get_mut(&id) {
-                        *open = !*open;
-                    } else {
-                        form.menu = (form.menu.as_ref() != Some(&id)).then(|| id.clone());
-                    }
+                if let Some(form) = this.form_mut(target)
+                    && let Some(open) = form.sections.get_mut(&id)
+                {
+                    *open = !*open;
+                    form.close_menu();
                     cx.notify();
                 }
             })
@@ -319,6 +440,7 @@ impl Controls<'_> {
             .when(matches!(c.widget, Widget::SegmentedControl { .. }), |e| {
                 e.flex_1().min_w(px(34.)).px_1()
             })
+            .when(busy, disabled)
             .when(!busy, |el| {
                 el.cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -390,7 +512,7 @@ impl Controls<'_> {
                         value: *value,
                         channel: None,
                     }
-                    .slider(target, id, p, cx),
+                    .slider(target, id, busy, p, cx),
                 ),
             ),
             NumberInput {
@@ -401,15 +523,17 @@ impl Controls<'_> {
             } => {
                 let button = |label: &'static str, v: i32| {
                     let key = id.clone();
-                    text_button(item_id(label, &key), label, p, false).when(
-                        !busy && (*min..=*max).contains(&v) && v.abs_diff(*value) == *step,
-                        |el| {
+                    let enabled =
+                        !busy && (*min..=*max).contains(&v) && v.abs_diff(*value) == *step;
+                    text_button(item_id(label, &key), label, p, false)
+                        .px_2()
+                        .when(!enabled, disabled)
+                        .when(enabled, |el| {
                             el.cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.change_control(target, key.clone(), v.to_string(), cx)
                                 }))
-                        },
-                    )
+                        })
                 };
                 column.child(
                     row.child(
@@ -418,7 +542,7 @@ impl Controls<'_> {
                             .items_center()
                             .gap_2()
                             .child(button("−", value.saturating_sub_unsigned(*step)))
-                            .child(value.to_string())
+                            .child(self.editable_value(c, value.to_string()))
                             .child(button("+", value.saturating_add_unsigned(*step))),
                     ),
                 )
@@ -430,7 +554,7 @@ impl Controls<'_> {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(format!("#{rgb:06X}"))
+                            .child(self.editable_value(c, format!("#{rgb:06X}")))
                             .child(div().size(px(18.)).rounded(px(5.)).bg(gpui::rgb(*rgb))),
                     ),
                 );
@@ -444,7 +568,7 @@ impl Controls<'_> {
                                 value: ((rgb >> shift) & 255) as i32,
                                 channel: Some((*rgb, shift)),
                             }
-                            .slider(target, id.clone(), p, cx),
+                            .slider(target, id.clone(), busy, p, cx),
                         ),
                     );
                 }
@@ -473,20 +597,135 @@ impl Controls<'_> {
                     row.child(
                         text_button(item_id("select", &id), format!("{label}  ▾"), p, false)
                             .max_w_full()
-                            .cursor_pointer()
-                            .on_click(toggle(id.clone())),
+                            .when(busy, disabled)
+                            .when(!busy, |el| {
+                                let searchable = choices.len() > 6;
+                                let id = id.clone();
+                                el.cursor_pointer().on_click(cx.listener(
+                                    move |view, _, window, cx| {
+                                        if let Some(form) = view.form_mut(target) {
+                                            let open = form
+                                                .menu
+                                                .as_ref()
+                                                .is_none_or(|(key, _)| key != &id);
+                                            form.close_menu();
+                                            if open {
+                                                form.menu =
+                                                    Some((id.clone(), gpui::ScrollHandle::new()));
+                                                if searchable {
+                                                    let field =
+                                                        AddressInput::inline(String::new(), cx);
+                                                    field.update(cx, |i, cx| i.focus(window, cx));
+                                                    form.edit = Some((id.clone(), field));
+                                                }
+                                            }
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                            }),
                     ),
                 );
-                if form.menu.as_ref() == Some(&id) {
-                    column = column.children(
-                        choices
+                if !busy && let Some((_, scroll)) = form.menu.as_ref().filter(|(key, _)| key == &id)
+                {
+                    let mut query = String::new();
+                    if let Some((_, input)) = form.edit.as_ref().filter(|(key, _)| key == &id) {
+                        query = input
+                            .read(cx)
+                            .unmarked_text()
+                            .unwrap_or_default()
+                            .to_lowercase();
+                        let first = choices
                             .iter()
-                            .enumerate()
-                            .map(|(i, s)| option(i, s.clone(), i == *index)),
+                            .position(|s| s.to_lowercase().contains(&query));
+                        let key = id.clone();
+                        column = column.child(
+                            div()
+                                .h(px(32.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(p.accent)
+                                .bg(p.control)
+                                .child(input_field(input, Some("…".into()), p, cx))
+                                .on_key_down(cx.listener(
+                                    move |view, e: &gpui::KeyDownEvent, window, cx| {
+                                        let submit = e.keystroke.key == "enter" && first.is_some();
+                                        if e.keystroke.key == "escape" || submit {
+                                            if let Some(f) = view.form_mut(target) {
+                                                f.close_menu();
+                                            }
+                                            view.focus.focus(window, cx);
+                                            if submit && let Some(index) = first {
+                                                view.change_control(
+                                                    target,
+                                                    key.clone(),
+                                                    index.to_string(),
+                                                    cx,
+                                                );
+                                            }
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                        );
+                    }
+                    column = column.child(
+                        div()
+                            .id(item_id("choices", &id))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .max_h(px(182.))
+                            .overflow_y_scroll()
+                            .track_scroll(scroll)
+                            .map(|el| super::panel::nested_scroll(el, scroll.clone()))
+                            .children(
+                                choices
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, s)| {
+                                        query.is_empty() || s.to_lowercase().contains(&query)
+                                    })
+                                    .map(|(i, s)| option(i, s.clone(), i == *index)),
+                            ),
                     );
                 }
                 column
             }
         }
     }
+}
+
+#[test]
+fn typed_controls_validate_partial_values_and_step_before_commit() {
+    let mut c = Control {
+        id: "value".into(),
+        label: "Value".into(),
+        tooltip: String::new(),
+        widget: Widget::NumberInput {
+            min: -10,
+            max: 10,
+            step: 2,
+            value: 0,
+        },
+    };
+    for invalid in ["-", "1", "12", "3.2"] {
+        assert!(validated_value(&c, invalid).is_none());
+    }
+    assert_eq!(validated_value(&c, " -2 ").as_deref(), Some("-2"));
+    c.widget = Widget::ColorPicker { rgb: 0 };
+    assert!(validated_value(&c, "#123").is_none());
+    assert!(validated_value(&c, "#abcDEF").is_some());
+    assert_eq!(
+        Range {
+            value: 0,
+            min: 0,
+            max: 10,
+            step: 2,
+            channel: None
+        }
+        .map(0.77),
+        "8"
+    );
 }

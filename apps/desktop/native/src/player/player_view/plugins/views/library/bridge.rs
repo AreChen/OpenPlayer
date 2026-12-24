@@ -46,6 +46,12 @@ impl PlayerView {
     ) -> Result<()> {
         use CatalogAction::*;
         let session = self.plugins.view.as_mut().context("Session closed")?;
+        if matches!(req.action, Connect { .. } | SetTmdb { .. }) {
+            ensure!(
+                !session.inputs.keys().any(|id| session.edited(id, cx)),
+                "Connection details changed"
+            );
+        }
         let catalog = session
             .catalog
             .as_mut()

@@ -43,6 +43,9 @@ impl Provider for Session {
     fn list(&self, parent: &str, offset: usize, limit: usize) -> Result<Page> {
         self.run(|p| p.list(parent, offset, limit))
     }
+    fn list_recursive(&self, parent: &str, offset: usize, limit: usize) -> Result<Page> {
+        self.run(|p| p.list_recursive(parent, offset, limit))
+    }
     fn search(&self, query: &str, offset: usize, limit: usize) -> Result<Page> {
         self.run(|p| p.search(query, offset, limit))
     }
@@ -94,8 +97,16 @@ mod tests {
         let a = first.bind(Arc::new(External));
         let b = second.bind(Arc::new(External));
         assert!(a.test().is_ok());
+        assert!(matches!(
+            a.list_recursive("lib", 0, 1),
+            Err(Error::Unsupported)
+        ));
         drop(first);
         assert_eq!(a.test(), Err(Error::Forbidden));
+        assert!(matches!(
+            a.list_recursive("lib", 0, 1),
+            Err(Error::Forbidden)
+        ));
         assert!(matches!(a.resolve("id", false), Err(Error::Forbidden)));
         assert!(b.test().is_ok());
     }

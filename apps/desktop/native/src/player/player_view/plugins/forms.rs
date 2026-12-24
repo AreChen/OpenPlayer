@@ -323,7 +323,43 @@ impl PlayerView {
             if !style && !f.accepts(value) {
                 value.clone_from(&f.default);
             }
-            panel = panel.child(self.form_row(&m.id, f, value, cx));
+            let field = self.form_row(&m.id, f, value, cx);
+            if style && self.controller.subtitle_style().modified(&f.id) {
+                let id = f.id.clone();
+                let owner = m.id.clone();
+                let hint = format!(
+                    "{} · {}",
+                    self.ui.label("common.reset"),
+                    f.label
+                        .get(locale::resolve_language(&self.ui.language) == "zh-CN")
+                );
+                let reset = tooltip(
+                    text_button(item_id("restore-subtitle", &id), "↺", self.palette, true)
+                        .px_1()
+                        .min_w(px(26.))
+                        .cursor_pointer(),
+                    hint,
+                    self.palette,
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if v.plugins.active_track_plugin.as_ref() != Some(&owner) {
+                        return;
+                    }
+                    v.close_form(cx);
+                    let result = v.controller.reset_subtitle_field(&id);
+                    v.finish_subtitle_change(result, cx);
+                }));
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_1()
+                        .child(field.flex_1().min_w_0())
+                        .child(reset),
+                );
+            } else {
+                panel = panel.child(field);
+            }
         }
         if style {
             panel = panel.child(

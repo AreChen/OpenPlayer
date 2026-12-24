@@ -58,8 +58,10 @@ impl Record {
             },
             description: if hidden {
                 String::new()
+            } else if detail {
+                overview(self.summary())
             } else {
-                clean(self.summary(), if detail { 1800 } else { 240 })
+                clean(self.summary(), 240)
             },
             position: self.position,
             duration: self

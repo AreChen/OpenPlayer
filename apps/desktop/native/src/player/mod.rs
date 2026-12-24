@@ -19,6 +19,7 @@ mod panels;
 #[cfg(windows)]
 mod picture;
 mod player_view;
+mod plugin_open;
 #[cfg(windows)]
 mod remote_gpu;
 mod search;
@@ -46,6 +47,7 @@ const WINDOW_TITLE: &str = "OpenPlayer";
 #[derive(Default)]
 struct Options {
     media: Vec<PathBuf>,
+    packages: Vec<PathBuf>,
     adapter: Option<u32>,
     mcp_profile: Option<PathBuf>,
     mcp_request: Option<String>,
@@ -54,15 +56,20 @@ struct Options {
 
 impl Options {
     fn parse() -> Result<Option<Self>> {
-        let mut args = std::env::args_os().skip(1);
+        Self::parse_args(std::env::args_os().skip(1))
+    }
+
+    fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Self>> {
         let mut options = Self::default();
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--help" | "-h") => {
                     #[cfg(windows)]
-                    println!("openplayer-desktop [--adapter DXGI_INDEX] [MEDIA ... | URL]");
+                    println!(
+                        "openplayer-desktop [--adapter DXGI_INDEX] [MEDIA ... | URL] [PACKAGE.opplugin ...]"
+                    );
                     #[cfg(unix)]
-                    println!("openplayer-desktop [MEDIA ... | URL]");
+                    println!("openplayer-desktop [MEDIA ... | URL] [PACKAGE.opplugin ...]");
                     return Ok(None);
                 }
                 Some("--version" | "-V") => {
@@ -99,7 +106,8 @@ impl Options {
                     )?);
                 }
                 Some(flag) if flag.starts_with('-') => bail!("unknown option {flag}"),
-                _ => options.media.push(PathBuf::from(arg)),
+                _ if plugin_open::is_package(arg.as_ref()) => options.packages.push(arg.into()),
+                _ => options.media.push(arg.into()),
             }
         }
         if let Some(smoke) = &mut options.update_smoke {
@@ -159,6 +167,22 @@ fn run_player() -> Result<()> {
     if options.mcp_profile.is_some() && _presence.is_none() {
         return Ok(());
     }
+    // Only a package-only invocation can be satisfied by another window.
+    // A normal media launch must still get its own playback queue.
+    let forward =
+        options.media.is_empty() && options.mcp_profile.is_none() && options.update_smoke.is_none();
+    let (_preview_server, preview_calls) = match plugin_open::route(
+        &controller::plugin_open_profile(),
+        if forward {
+            options.packages.as_slice()
+        } else {
+            &[]
+        },
+    ) {
+        Ok(None) => return Ok(()),
+        Ok(Some((server, calls))) => (Some(server), Some(calls)),
+        Err(_) => (None, None), // No IPC available: still open the local preview.
+    };
     let launch_error = Rc::new(RefCell::new(None));
     let result = launch_error.clone();
 
@@ -186,7 +210,6 @@ fn run_player() -> Result<()> {
             let paths: Vec<_> = urls
                 .iter()
                 .filter_map(|value| url::Url::parse(value).ok()?.to_file_path().ok())
-                .map(|path| path.to_string_lossy().into_owned())
                 .collect();
             if !paths.is_empty() {
                 let _ = tx.send(paths);
@@ -243,6 +266,9 @@ fn run_player() -> Result<()> {
                     } else if let Some(files) = startup_files {
                         player.open_files(files, false, cx);
                     }
+                    if !options.packages.is_empty() {
+                        player.preview_plugin_files(options.packages, cx);
+                    }
                     player
                 })
             },
@@ -252,23 +278,46 @@ fn run_player() -> Result<()> {
             let window = window.await;
             #[cfg(windows)]
             drop(preference);
-            if let Err(error) = window {
-                *result.borrow_mut() = Some(error);
-                cx.update(|app| app.quit());
-                return;
-            }
-            cx.update(|app| app.activate(true));
+            let handle = match window {
+                Ok(handle) => handle,
+                Err(error) => {
+                    *result.borrow_mut() = Some(error);
+                    cx.update(|app| app.quit());
+                    return;
+                }
+            };
+            cx.update(|app| {
+                app.activate(true);
+                if let Some(calls) = preview_calls {
+                    plugin_open::listen(handle, calls, app);
+                }
+            });
             #[cfg(target_os = "macos")]
-            if let Ok(handle) = window {
-                while let Some(paths) = opened_files.recv().await {
-                    if handle
-                        .update(cx, |view, _, cx| {
-                            view.playback(openplayer_core::PlaybackCommand::Open(paths), cx)
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+            while let Some(paths) = opened_files.recv().await {
+                let (packages, media): (Vec<_>, Vec<_>) = paths
+                    .into_iter()
+                    .partition(|path| plugin_open::is_package(path));
+                if handle
+                    .update(cx, |view, _, cx| {
+                        if !media.is_empty() {
+                            // A mixed Finder drop must not replace a playing item.
+                            let files = media
+                                .into_iter()
+                                .map(|path| path.to_string_lossy().into_owned())
+                                .collect();
+                            view.open_files(
+                                player_view::FileRequest::start(files),
+                                !packages.is_empty(),
+                                cx,
+                            );
+                        }
+                        if !packages.is_empty() {
+                            view.preview_plugin_files(packages, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
                 }
             }
         })

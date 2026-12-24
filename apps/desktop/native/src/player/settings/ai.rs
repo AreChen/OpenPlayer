@@ -74,6 +74,15 @@ impl PlayerView {
                     .when(status != Status::Conflict, |row| {
                         row.child(button(action, "install"))
                     })
+                    .when(status == Status::Conflict, |row| {
+                        row.child(button("recheck", "recheck")).child(
+                            div()
+                                .w_full()
+                                .text_sm()
+                                .text_color(palette.muted)
+                                .child(label("conflictHint")),
+                        )
+                    })
                     .when(
                         !matches!(status, Status::Missing | Status::Conflict),
                         |row| row.child(button("remove", "remove")),

@@ -668,7 +668,7 @@ pub(super) fn permission_label(permission: Permission) -> &'static str {
     }
 }
 
-fn plugin_diagnostic(language: &str, message: &str) -> String {
+pub(super) fn plugin_diagnostic(language: &str, message: &str) -> String {
     let label = |key| crate::player::locale::label(language, key);
     if let Some((prefix, detail)) = message.split_once("requires OpenPlayer ")
         && let Some(version) = detail.strip_suffix(" or newer")

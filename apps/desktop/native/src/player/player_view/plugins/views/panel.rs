@@ -3,7 +3,7 @@ use crate::player::{
     panels::panel_bottom,
     player_view::{caption, caption_strip, quick_open::address::input_field},
     theme::icon,
-    widgets::{icon_button_box, item_id, text_button, tooltip},
+    widgets::{disabled, icon_button_box, item_id, text_button, tooltip},
 };
 use gpui::{
     Div, FontWeight, MouseButton, ObjectFit, StyledImage, Window, div, img, px, uniform_list,
@@ -12,9 +12,28 @@ use openplayer_plugin_sdk::{PageLayout, Placement, PosterDensity};
 
 mod cards;
 mod export;
+mod fields;
 use cards::{Cards, PendingClick};
 
 const NAV_WIDTH: f32 = 172.;
+
+/// GPUI Fast applies the inner offset before its bubble listener. Consume a
+/// wheel event only when it moved this scroller, so the page can take over
+/// at either edge. Track each event, including several before the next frame.
+pub(super) fn nested_scroll<E: InteractiveElement + Styled>(
+    mut element: E,
+    handle: gpui::ScrollHandle,
+) -> E {
+    // UniformList and Div both use this style flag. Only Div exposes its setter.
+    element.style().restrict_scroll_to_axis = Some(true);
+    let last = std::cell::Cell::new(handle.offset());
+    element.on_scroll(move |_, _, cx| {
+        let current = handle.offset();
+        if last.replace(current) != current {
+            cx.stop_propagation();
+        }
+    })
+}
 
 fn grid_metrics(width: f32, layout: &PageLayout) -> (usize, f32) {
     let usable = (width - 34.).max(1.);
@@ -33,8 +52,12 @@ fn grid_metrics(width: f32, layout: &PageLayout) -> (usize, f32) {
         PosterDensity::Standard => (118., 158., 9),
         PosterDensity::Compact => (96., 122., 12),
     };
-    let min_width = if width >= 640. { normal } else { compact };
-    let columns = ((usable / min_width) as usize).clamp(1, max_columns);
+    // Allow a compact pair on narrow sidebars. Additional columns are always
+    // sized for the selected density, so a wider grid cannot lose columns.
+    let columns = ((usable / compact) as usize)
+        .min(2)
+        .max((usable / normal) as usize)
+        .clamp(1, max_columns);
     let ratio = if matches!(layout, PageLayout::Landscape { .. }) {
         9. / 16.
     } else {
@@ -52,11 +75,25 @@ pub(super) struct PageScroll {
 }
 
 impl PageScroll {
+    pub(super) fn take_selection(&self) -> Option<String> {
+        self.pending.take()
+    }
+
     fn shelf(&mut self, id: &str) -> gpui::ScrollHandle {
         if self.shelves.len() >= 128 && !self.shelves.contains_key(id) {
             self.shelves.clear();
         }
         self.shelves.entry(id.to_owned()).or_default().clone()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn probe_shelf(&self, id: &str) -> Option<gpui::ScrollHandle> {
+        self.shelves.get(id).cloned()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn probe_grid(&self) -> Option<gpui::ScrollHandle> {
+        Some(self.grid.as_ref()?.handle.0.borrow().base_handle.clone())
     }
 }
 
@@ -101,6 +138,24 @@ impl GridScroll {
 }
 
 impl PlayerView {
+    pub(super) fn finish_guest_card(&mut self, open: bool, cx: &mut Context<Self>) -> bool {
+        let Some(view) = &self.plugins.view else {
+            return false;
+        };
+        let Some(id) = view
+            .page_scroll
+            .as_ref()
+            .and_then(PageScroll::take_selection)
+        else {
+            return false;
+        };
+        if open && !view.collapsed && !view.working && view.job.is_none() {
+            self.guest_event(ViewEvent::Click { id }, cx);
+        }
+        cx.notify();
+        true
+    }
+
     fn page_rows(
         &self,
         range: std::ops::Range<usize>,
@@ -171,7 +226,6 @@ impl PlayerView {
             list
         };
         let palette = self.palette;
-        let frame = view.entrance.frame(Some(&()), now, reduced, window);
         let viewport = window.viewport_size();
         let side = view.spec.placement != Placement::Panel;
         let bottom = view.spec.placement == Placement::QuickPanel;
@@ -187,9 +241,20 @@ impl PlayerView {
             && view
                 .components
                 .iter()
-                .any(|c| matches!(c, Component::Tabs { .. }));
+                .any(|c| matches!(c, Component::Tabs { .. } | Component::IconTabs { .. }));
         let top = if window.is_fullscreen() { 0. } else { 46. };
         let immersive = window.is_fullscreen() && !view.wall.feeds.is_empty();
+        let visible = !immersive && !(sidebar && view.collapsed);
+        let frame = view
+            .entrance
+            .frame(visible.then_some(&()), now, reduced, window);
+        let rise = if bottom {
+            frame.target().y_px() * 2. / 3.
+        } else if sidebar || expanded || detached {
+            0.
+        } else {
+            frame.target().y_px()
+        };
         if immersive {
             return None;
         }
@@ -258,7 +323,13 @@ impl PlayerView {
             .flex_col()
             .gap_2()
             .min_h_0()
-            .overflow_y_scroll();
+            .when(editing && view.editor.is_none(), |e| {
+                e.track_scroll(&view.drafts.scroll)
+            })
+            // The surrounding page must not convert a shelf's horizontal
+            // wheel events to vertical motion, even at the end of a shelf.
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis();
         let busy = view.working || view.job.is_some();
         if editing && view.live.visible && view.export_options.is_some() {
             body = body.child(view.live.panel(
@@ -409,6 +480,7 @@ impl PlayerView {
                         .flex_none()
                         .w_full()
                         .track_scroll(&scroll)
+                        .map(|el| nested_scroll(el, scroll.0.borrow().base_handle.clone()))
                         .h(px((rows as f32 * row_height).min(list_height))),
                     );
                 }
@@ -427,7 +499,10 @@ impl PlayerView {
                         cx,
                     ));
                 }
-                Some(Component::Tabs { items, active }) => {
+                Some(
+                    tab @ (Component::Tabs { active, .. } | Component::IconTabs { active, .. }),
+                ) => {
+                    let items = fields::tabs(tab, view.catalog.is_some());
                     let mut bar = div()
                         .flex_none()
                         .flex()
@@ -438,8 +513,9 @@ impl PlayerView {
                         .p(px(3.))
                         .gap(px(3.))
                         .when(vertical, |e| e.flex_col().w(px(NAV_WIDTH)).items_start());
-                    for (i, (key, title)) in items.iter().enumerate() {
-                        let id = key.clone();
+                    for (i, (key, title, symbol)) in items.into_iter().enumerate() {
+                        let id = key.to_owned();
+                        let show_icon = symbol.is_some() && (vertical || content_width >= 430.);
                         bar = bar.child(
                             div()
                                 .id(item_id("tab", &id))
@@ -473,17 +549,9 @@ impl PlayerView {
                                             )
                                         }))
                                 })
-                                .when(vertical && view.catalog.is_some(), |el| {
-                                    let symbol = match key.as_str() {
-                                        "home" => "home",
-                                        "browse" => "frames",
-                                        "collections" => "bookmark",
-                                        "sources" => "drive",
-                                        "settings" => "settings",
-                                        _ => "plugin",
-                                    };
-                                    el.gap_2().child(icon(
-                                        symbol,
+                                .when(show_icon, |el| {
+                                    el.gap_1().child(icon(
+                                        symbol.unwrap_or("plugin"),
                                         if i == *active {
                                             palette.accent
                                         } else {
@@ -492,7 +560,8 @@ impl PlayerView {
                                         16.,
                                     ))
                                 })
-                                .child(div().min_w_0().truncate().child(title.clone())),
+                                .when(busy && i != *active, disabled)
+                                .child(div().min_w_0().truncate().child(title.to_owned())),
                         );
                     }
                     tabs = Some(bar);
@@ -557,37 +626,46 @@ impl PlayerView {
                             .child(text.clone()),
                     )
                 }
-                Some(Component::Input { id, label, .. }) => {
-                    let input = view.inputs.get(id)?;
-                    let focused = input.read(cx).is_focused(window);
+                Some(
+                    component @ (Component::Input { .. }
+                    | Component::Search { .. }
+                    | Component::TextArea { .. }),
+                ) => {
                     body = body.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_color(palette.muted)
-                                    .text_size(px(12.))
-                                    .child(label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .h(px(33.))
-                                    .flex()
-                                    .min_w_0()
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(if focused {
-                                        palette.accent
-                                    } else {
-                                        palette.line
-                                    })
-                                    .bg(palette.control)
-                                    .child(input_field(input, None, palette, cx)),
-                            ),
+                        fields::FormView {
+                            view,
+                            ui: &self.ui,
+                            palette,
+                            cx,
+                        }
+                        .field(component, window)?,
                     );
+                }
+                Some(Component::FormScope { .. } | Component::FieldError { .. }) => {}
+                Some(Component::TimeRange { .. }) => {
+                    body = body.child(
+                        fields::FormView {
+                            view,
+                            ui: &self.ui,
+                            palette,
+                            cx,
+                        }
+                        .range()?,
+                    );
+                }
+                Some(Component::ActionBar { items }) => {
+                    let actions = fields::FormView {
+                        view,
+                        ui: &self.ui,
+                        palette,
+                        cx,
+                    }
+                    .actions(items, short_export);
+                    if submit.is_none() && (height >= px(270.) || items.len() == 1) {
+                        submit = Some(actions);
+                    } else {
+                        body = body.child(actions);
+                    }
                 }
                 Some(Component::Button { id, label, primary }) => {
                     let id = id.clone();
@@ -601,11 +679,13 @@ impl PlayerView {
                     } else {
                         label.clone()
                     };
+                    let blocked = busy || view.disabled_action(&id, cx);
                     let button = text_button(item_id("view-button", &id), label, palette, *primary)
                         .when(sidebar, |e| e.flex_1().min_w(px(76.)).min_h(px(36.)))
                         .max_w_full()
                         .overflow_hidden()
-                        .when(!busy, |button| {
+                        .when(blocked, disabled)
+                        .when(!blocked, |button| {
                             button
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -746,7 +826,8 @@ impl PlayerView {
                             .py_2()
                             .rounded(px(9.))
                             .bg(palette.control)
-                            .hover(|el| el.bg(palette.accent_soft))
+                            .when(busy, disabled)
+                            .when(!busy, |row| row.hover(|el| el.bg(palette.accent_soft)))
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                             .child(
                                 div()
@@ -780,15 +861,15 @@ impl PlayerView {
         let panel = div()
             .id("guest-panel")
             .absolute()
-            .right(if side {
+            .right(if sidebar {
+                px(12. - (1. - frame.target().alpha()) * 8.)
+            } else if side {
                 px(12.)
             } else {
                 (viewport.width - width) * 0.5
             })
-            .when(bottom, |el| {
-                el.bottom(bottom_inset - px(frame.target().y_px()))
-            })
-            .when(!bottom, |el| el.top(px(46. + frame.target().y_px())))
+            .when(bottom, |el| el.bottom(bottom_inset - px(rise)))
+            .when(!bottom, |el| el.top(px(46. + rise)))
             .w(width)
             .max_h(height)
             .when(sidebar, |el| el.h(height))
@@ -986,9 +1067,18 @@ impl PlayerView {
             .when_some(view.notice.as_ref(), |el, message| {
                 el.child(
                     div()
-                        .max_h(px(64.))
-                        .overflow_hidden()
-                        .text_color(palette.accent)
+                        .id("guest-notice")
+                        .max_h(px((f32::from(height) * 0.22).clamp(40., 136.)))
+                        .min_h(px(20.))
+                        .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
+                        .bg(palette.control)
+                        .rounded(px(7.))
+                        .px_2()
+                        .py_1()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(palette.text)
                         .child(message.clone()),
                 )
             })
@@ -1059,6 +1149,23 @@ impl PlayerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poster_columns_never_decrease_as_content_width_grows() {
+        for density in [
+            PosterDensity::Standard,
+            PosterDensity::Compact,
+            PosterDensity::Comfortable,
+        ] {
+            let mut previous = 0;
+            let layout = PageLayout::Posters { density };
+            for width in 120..=2400 {
+                let columns = grid_metrics(width as f32, &layout).0;
+                assert!(columns >= previous, "width={width}");
+                previous = columns;
+            }
+        }
+    }
 
     #[test]
     fn workspace_grid_fits_narrow_sidebars_and_scales_to_desktop() {

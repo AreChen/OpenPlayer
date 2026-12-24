@@ -291,7 +291,7 @@ impl PlayerView {
                 "automation" => self.plan_settings(cx),
                 "ai" => self.ai_settings(cx),
                 "about" => self.about(cx),
-                _ => self.appearance(cx),
+                _ => self.appearance(window, cx),
             }
         };
         let pane = div().id(SharedString::from(format!(
@@ -588,7 +588,7 @@ impl PlayerView {
             )
     }
 
-    fn appearance(&self, cx: &Context<Self>) -> Div {
+    fn appearance(&self, window: &Window, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
         let palette = self.palette;
         let themes = div()
@@ -713,12 +713,7 @@ impl PlayerView {
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(self.draft_field(
-                                EditTarget::Accent,
-                                ui.label("settings.appearance.freePick"),
-                                ui.accent_override.as_deref().unwrap_or(""),
-                                cx,
-                            ))
+                            .child(self.player_field(EditTarget::Accent, window, cx))
                             .child(
                                 text_button(
                                     "apply-accent",
@@ -728,14 +723,20 @@ impl PlayerView {
                                 )
                                 .cursor_pointer()
                                 .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        if matches!(view.edit, Some((EditTarget::Accent, _))) {
-                                            view.commit_edit(cx);
-                                        }
+                                    |view, _, window, cx| {
+                                        view.commit_field(EditTarget::Accent, window, cx);
                                     },
                                 )),
                             ),
-                    ),
+                    )
+                    .when(self.invalid_accent(cx), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(palette.danger)
+                                .child(ui.label("settings.appearance.invalidAccent")),
+                        )
+                    }),
             )
             .child(
                 card(palette)

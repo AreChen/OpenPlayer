@@ -70,6 +70,7 @@ pub(super) struct PluginPanel {
     updates: BTreeMap<String, updates::UpdateStatus>,
     playback_control_popup: Option<PlaybackControlPopup>,
     playback_popup_entrance: Entrance<PlaybackControlPopup>,
+    popup_backdrop: std::rc::Rc<std::cell::Cell<Option<(gpui::Pixels, gpui::Rgba)>>>,
     active_track_plugin: Option<String>,
     track_notice: Option<String>,
     form: forms::Editor,

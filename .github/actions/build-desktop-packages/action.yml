@@ -97,8 +97,11 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw 'libmpv packaging tests failed' }
         cargo test --locked --release --manifest-path tools/windows-thumbnail-provider/Cargo.toml --target-dir target/windows-thumbnail-provider
         if ($LASTEXITCODE -ne 0) { throw 'Explorer thumbnail tests failed' }
+        cargo test --locked --release --manifest-path tools/windows-plugin-preview/Cargo.toml --target-dir target/windows-plugin-preview
+        if ($LASTEXITCODE -ne 0) { throw 'Explorer plugin preview tests failed' }
         ./apps/desktop/scripts/build-windows.ps1
         ./apps/desktop/scripts/test-windows-thumbnails.ps1
+        ./apps/desktop/scripts/test-windows-plugin-shell.ps1
 
         $dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source
         if (-not $dumpbin) {
@@ -109,6 +112,7 @@ runs:
         if (-not $dumpbin) { throw 'Could not locate dumpbin in the Windows build tools' }
 
         $images = @('target/release/openplayer-desktop.exe', 'target/windows-mpv-pack/release/unpack.exe',
+          'target/windows-plugin-preview/release/openplayer_plugin_preview.dll',
           'target/windows-thumbnail-provider/release/openplayer_thumbnail.dll', 'vendor/native/mpv/windows-x64/libmpv-2.dll')
         foreach ($image in $images) {
           $headers = & $dumpbin /nologo /headers $image

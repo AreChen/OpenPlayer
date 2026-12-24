@@ -24,8 +24,14 @@ pub fn core_tools(local_media: bool, plugins: bool) -> Vec<Value> {
         ),
         tool(
             "player_diagnostics",
-            "Player platform, decoder and playback metrics. No paths or credentials.",
+            "Player platform, decoder, dropped frames and live video/audio bitrates in bits per second. No paths or credentials.",
             json!({}),
+            &[],
+        ),
+        tool(
+            "player_monitor",
+            "Show or hide this window's performance monitor (Ctrl+Shift+P). Omit visible to read its state. A video wall or expanded workspace temporarily hides it.",
+            json!({"visible":{"type":"boolean"}}),
             &[],
         ),
         tool(

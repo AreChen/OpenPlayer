@@ -163,24 +163,7 @@ pub(super) fn timestamp(ms: u64) -> String {
     )
 }
 
-fn parse_time(text: &str) -> Option<u64> {
-    let mut parts = text.trim().rsplit(':');
-    let seconds = parts.next()?.parse::<f64>().ok()?;
-    let minutes = parts.next().map(str::parse::<u64>).transpose().ok()?;
-    let hours = parts.next().map(str::parse::<u64>).transpose().ok()?;
-    if parts.next().is_some()
-        || !(0.0..1e9).contains(&seconds)
-        || (minutes.is_some() && seconds >= 60.)
-        || (hours.is_some() && minutes? >= 60)
-    {
-        return None;
-    }
-    hours
-        .unwrap_or_default()
-        .checked_mul(3600000)?
-        .checked_add(minutes.unwrap_or_default().checked_mul(60000)?)?
-        .checked_add((seconds * 1000.).round() as u64)
-}
+use openplayer_plugin_sdk::parse_timecode as parse_time;
 
 fn fit_preview(width: f32, height: f32, image: [f32; 2]) -> (f32, f32) {
     let scale = (width.max(1.) / image[0]).min(height.max(1.) / image[1]);

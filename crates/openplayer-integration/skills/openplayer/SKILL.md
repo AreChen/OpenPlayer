@@ -24,7 +24,9 @@ Use the OpenPlayer MCP server and the actual tool names exposed by the client. R
 ## Examples with a connected player
 
 - For a pause request call `player_state`, then `playback` with `{"action":"pause","mediaGeneration":7}` if the current generation is 7 and playback is active. Read state again to confirm. Use `queue_list` for ordered titles and `track_select` with the returned track ID and current generation for track changes.
-- For a volume request check `player_state` and, use `setting_set` with `{"key":"volume","value":0.4}` for 40%. For a playback problem, read `player_diagnostics` before recommending a setting change.
+- For a volume request check `player_state` and use `setting_set` with `{"key":"volume","value":0.4}` for 40%.
+- For the performance monitor or debug overlay (Ctrl+Shift+P), call `player_monitor` with the target `instanceId` and `visible` set to true or false. Omit `visible` to check both `enabled` and `visible`. A video wall or expanded workspace can temporarily hide it. If the tool is missing on an older bridge, refresh the tool list with the desktop running.
+- For playback problems read `player_diagnostics` before recommending changes. It returns recent `videoBitrateBps` and `audioBitrateBps` in bits per second even with the monitor hidden. A null rate is unavailable. Allow video playback to reach the next keyframe before checking again.
 - For a local video, start at `media_roots` and `media_scan`. Use the returned path with `media_probe`. After content consent, match a track from `subtitle_tracks` to `subtitle_read` and follow its pagination. Use `frame_read` only with separately approved timestamps in milliseconds.
 - For a four-channel wall, inspect `plugin_list` for both capabilities. Use `capability_call` with `{"capability":"iptv.search-many","input":{"queries":["News","Sports","Music","Weather"]}}`. Pass the four returned stream references in order to `wall.open` with `audioIndex` 0. Stop if any channel is unavailable. These opaque references belong to this player session.
 

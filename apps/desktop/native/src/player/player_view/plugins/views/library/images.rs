@@ -209,23 +209,7 @@ impl Session {
         let Some(catalog) = self.catalog.clone() else {
             return;
         };
-        let mut ids = Vec::new();
-        for c in &self.components {
-            let items = match c {
-                Component::Page { page } => page.items.as_slice(),
-                Component::Shelf { items, .. } => items.as_slice(),
-                Component::Spotlight { item, .. } => std::slice::from_ref(item),
-                _ => continue,
-            };
-            for item in items {
-                if let Some(id) = &item.image
-                    && !ids.contains(id)
-                    && ids.len() < 64
-                {
-                    ids.push(id.clone());
-                }
-            }
-        }
+        let mut ids = card_images(&self.components, 64);
         self.covers.retain(|id, image| {
             if ids.contains(id) {
                 return true;

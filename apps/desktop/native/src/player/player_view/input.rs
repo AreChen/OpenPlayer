@@ -294,12 +294,40 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke.key;
+        if self.package_review_open() {
+            cx.stop_propagation();
+            if key == "escape" {
+                self.close_package_review(cx);
+            }
+            return;
+        }
         if self.media_properties.is_some() {
             cx.stop_propagation();
             if key == "escape" {
                 self.close_media_properties(cx);
             }
             return;
+        }
+        if self.quick_open.is_none() && self.ui.context.is_none() {
+            if self.player_field_key(event, window, cx)
+                || (self.ui.stream.is_none()
+                    && self.ui.settings.is_none()
+                    && self.has_inline_guest()
+                    && self.guest_field_key(event, window, cx))
+            {
+                cx.stop_propagation();
+                return;
+            }
+            if key == "tab" && self.ui.settings.is_some() && self.ui.recording_shortcut.is_none() {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
         // GPUI on Windows calls TranslateMessage only for unhandled keys.
         // Let native text input (including IME, AltGr and key repeat) run without
@@ -319,6 +347,7 @@ impl PlayerView {
             return;
         }
         if key == "escape" && self.clear_search_focus(window, cx) {
+            self.focus.focus(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -370,9 +399,7 @@ impl PlayerView {
             return;
         }
         if key == "escape" {
-            if self.edit.is_some() && self.ui.stream.is_none() {
-                self.edit = None;
-            } else if self.ui.context.is_some() {
+            if self.ui.context.is_some() {
                 self.send("closeContext", Value::Null, cx);
             } else if self.ui.settings.is_some() {
                 self.send("closeSettings", Value::Null, cx);
@@ -385,10 +412,6 @@ impl PlayerView {
             }
             self.activity(cx);
             cx.notify();
-            return;
-        }
-        if self.edit.is_some() {
-            self.edit_key(event, cx);
             return;
         }
         if self.ui.context.is_some() || self.ui.settings.is_some() || self.ui.stream.is_some() {
@@ -440,11 +463,7 @@ impl PlayerView {
             "toggleFrameGeneration" | "toggleNeuralRendering" => {
                 self.toggle_enhancement(&action, cx)
             }
-            #[cfg(windows)]
-            "performanceMonitor" => {
-                self.monitor = !self.monitor;
-                cx.notify();
-            }
+            "performanceMonitor" => self.set_monitor(!self.monitor, cx),
             "fitWindowToVideo" => self.request_window_fit(cx),
             "toggleAlwaysOnTop" => self.toggle_topmost(window, cx),
             "openSettings" => self.send("openSettings", Value::Null, cx),

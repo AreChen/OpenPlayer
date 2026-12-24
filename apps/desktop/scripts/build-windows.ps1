@@ -25,6 +25,7 @@ try {
     $target = if ($env:CARGO_TARGET_DIR) { (New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR).FullName } else { Join-Path $root 'target' }
     $packRoot = Join-Path $target 'windows-mpv-pack'
     $providerRoot = Join-Path $target 'windows-thumbnail-provider'
+    $previewRoot = Join-Path $target 'windows-plugin-preview'
     $rustflags = $env:RUSTFLAGS
     $encodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
     $staticCrt = '-Ctarget-feature=+crt-static'
@@ -48,6 +49,8 @@ try {
         # The test probe and its media files never ship in either Windows package.
         cargo build --locked --release --lib --manifest-path tools/windows-thumbnail-provider/Cargo.toml --target-dir $providerRoot
         if ($LASTEXITCODE -ne 0) { throw "Failed to build the Explorer thumbnail provider" }
+        cargo build --locked --release --lib --manifest-path tools/windows-plugin-preview/Cargo.toml --target-dir $previewRoot
+        if ($LASTEXITCODE -ne 0) { throw "Failed to build the Explorer plugin preview handler" }
     } finally {
         $env:RUSTFLAGS = $rustflags
         $env:CARGO_ENCODED_RUSTFLAGS = $encodedRustflags
@@ -60,6 +63,8 @@ try {
     $bridgeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $mcp).Hash
     $provider = Join-Path $providerRoot 'release/openplayer_thumbnail.dll'
     $providerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $provider).Hash
+    $preview = Join-Path $previewRoot 'release/openplayer_plugin_preview.dll'
+    $previewHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $preview).Hash
     $bundle = (New-Item -ItemType Directory -Force -Path (Join-Path $target 'release/bundle/nsis')).FullName
     $installer = Join-Path $bundle "OpenPlayer_$($version)_x64-setup.exe"
 
@@ -92,6 +97,10 @@ try {
         "/DTHUMBNAIL_DLL=$provider"
         "/DTHUMBNAIL_ID=$($providerHash.Substring(0, 16))"
         "/DTHUMBNAIL_SHA256=$providerHash"
+        "/DPLUGIN_PREVIEW_DLL=$preview"
+        "/DPLUGIN_PREVIEW_ID=$($previewHash.Substring(0, 16))"
+        "/DPLUGIN_PREVIEW_SHA256=$previewHash"
+        "/DPLUGIN_ICON=$(Join-Path $source 'icons/plugin.ico')"
         "/DMPV_ZST=$archive"
         "/DMPV_UNPACK=$(Join-Path $packRoot 'release/unpack.exe')"
         "/DZSTD_LICENSE=$(Join-Path $root 'tools/windows-mpv-pack/ZSTD-LICENSE')"

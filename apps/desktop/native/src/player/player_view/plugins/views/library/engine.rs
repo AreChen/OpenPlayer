@@ -195,7 +195,7 @@ impl Request<'_> {
                         r.manual_title = Some(clean(title, 384));
                     }
                     if summary != r.summary() {
-                        r.manual_notes = Some(clean(summary, 1800));
+                        r.manual_notes = Some(overview(summary));
                     }
                     if series != &r.meta.series
                         || *season != r.meta.season

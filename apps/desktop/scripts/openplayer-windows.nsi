@@ -84,6 +84,7 @@ LangString OpenPlayerMpvError ${LANG_SIMPCHINESE} "无法解压或校验 libmpv�
 !include "openplayer-mpv.nsh"
 !include /CHARSET=UTF8 "openplayer-mcp.nsh"
 !include /CHARSET=UTF8 "openplayer-thumbnails.nsh"
+!include /CHARSET=UTF8 "openplayer-plugin-shell.nsh"
 !insertmacro OpenPlayerProcessFunctions "" 0x40000000
 !insertmacro OpenPlayerProcessFunctions "un." 0x40010000
 
@@ -252,6 +253,7 @@ Section "OpenPlayer" SEC_PLAYER
   WriteRegStr HKCU "${CAPABILITIES}" "ApplicationIcon" "$INSTDIR\openplayer-desktop.exe,0"
   WriteRegStr HKCU "Software\RegisteredApplications" "${REGISTERED_APP_NAME}" "${CAPABILITIES}"
   !insertmacro RegisterMediaExtensions
+  Call InstallPluginPackage
 SectionEnd
 
 Section /o "$(OpenPlayerThumbnails)" SEC_THUMBNAILS
@@ -295,6 +297,7 @@ Section "Uninstall"
   Call un.EnsureOpenPlayerStopped
   Call un.RemoveOpenPlayerMcp
   Call un.RemoveThumbnailProvider
+  Call un.RemovePluginPackage
   Delete "$SMPROGRAMS\OpenPlayer.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${REGISTERED_APP_NAME}"

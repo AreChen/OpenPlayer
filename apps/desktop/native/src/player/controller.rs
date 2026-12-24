@@ -4,6 +4,7 @@ mod preferences;
 #[cfg(test)]
 mod tests;
 mod ui;
+pub(super) use ui::valid_accent;
 
 use std::{
     collections::BTreeMap,
@@ -30,6 +31,10 @@ use crate::{
 };
 
 use self::preferences::{Preferences, storage_directory};
+
+pub(super) fn plugin_open_profile() -> PathBuf {
+    storage_directory().join("plugin-open")
+}
 
 /// Keep the profile occupied from startup through shutdown. The bridge
 /// serializes default launches and may explicitly request a second player.
@@ -578,7 +583,18 @@ impl Controller {
     }
 
     pub(super) fn reset_subtitle_style(&mut self) -> Result<()> {
-        let style = SubtitleStyle::default();
+        self.restore_subtitle_style(SubtitleStyle::default())
+    }
+
+    pub(super) fn reset_subtitle_field(&mut self, id: &str) -> Result<()> {
+        let mut style = self.subtitle_style.clone();
+        if !style.reset_field(id) {
+            return Ok(());
+        }
+        self.restore_subtitle_style(style)
+    }
+
+    fn restore_subtitle_style(&mut self, style: SubtitleStyle) -> Result<()> {
         if style != self.subtitle_style
             && let Some(mpv) = &self.mpv
         {

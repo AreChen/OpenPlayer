@@ -13,12 +13,14 @@ work=$(mktemp -d "$bundle/linux-XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 tree="$work/deb"
 desktop=dev.openplayer.app.desktop
+mime=dev.openplayer.plugin.xml
 icon=apps/desktop/native/icons/128x128.png
 install -Dm755 "$target/release/openplayer-mcp" "$tree/usr/bin/openplayer-mcp"
 install -Dm755 "$target/release/openplayer-desktop" "$tree/usr/bin/openplayer-desktop"
 install -Dm644 "$icon" "$tree/usr/share/icons/hicolor/128x128/apps/openplayer.png"
 install -Dm644 LICENSE "$tree/usr/share/doc/open-player/copyright"
 install -Dm644 "apps/desktop/native/$desktop" "$tree/usr/share/applications/$desktop"
+install -Dm644 "apps/desktop/native/$mime" "$tree/usr/share/mime/packages/$mime"
 desktop-file-validate "$tree/usr/share/applications/$desktop"
 mkdir "$tree/DEBIAN"
 cat > "$tree/DEBIAN/control" <<CONTROL
@@ -40,6 +42,7 @@ chmod +x "$tool"
 export APPIMAGE_EXTRACT_AND_RUN=1
 export OUTPUT="$bundle/appimage/$stem"_amd64.AppImage
 appdir="$work/AppDir"
+install -Dm644 "$tree/usr/share/mime/packages/$mime" "$appdir/usr/share/mime/packages/$mime"
 install -Dm755 "$target/release/openplayer-mcp" "$appdir/usr/bin/openplayer-mcp"
 install -Dm644 "$tree/usr/share/doc/open-player/copyright" "$appdir/usr/share/doc/open-player/copyright"
 cp -R /usr/share/doc/libmpv2 "$appdir/usr/share/doc/"

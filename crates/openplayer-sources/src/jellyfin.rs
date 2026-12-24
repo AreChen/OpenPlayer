@@ -3,15 +3,55 @@ use super::{
     http::{self, Http, number, segment, string},
     page_size,
 };
-use reqwest::Method;
+use flate2::read::MultiGzDecoder;
+use reqwest::{
+    Method,
+    blocking::RequestBuilder,
+    header::{ACCEPT_ENCODING, CONTENT_ENCODING},
+};
 use serde_json::{Value, json};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
     sync::Mutex,
 };
 use url::Url;
 
 const TICKS_PER_MS: u64 = 10_000;
+
+enum Listing<'a> {
+    Children(&'a str),
+    Search(&'a str),
+    Recursive(&'a str),
+}
+
+/// Only Items pages opt into compression. Limit both the original response
+/// and the combined output of all gzip members before parsing the JSON.
+fn items_json(request: RequestBuilder) -> Result<Value> {
+    let response = http::send(request.header(ACCEPT_ENCODING, "gzip"))?;
+    let mut encodings = response.headers().get_all(CONTENT_ENCODING).iter();
+    let gzip = match (encodings.next(), encodings.next()) {
+        (None, _) => false,
+        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"identity") => false,
+        (Some(value), None) if value.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+        _ => return Err(Error::InvalidResponse),
+    };
+    let bytes = http::read(response, http::MAX_RESPONSE)?;
+    let payload = if gzip {
+        let mut decoded = Vec::new();
+        MultiGzDecoder::new(bytes.as_slice())
+            .take(http::MAX_RESPONSE + 1)
+            .read_to_end(&mut decoded)
+            .map_err(|_| Error::InvalidResponse)?;
+        if decoded.len() as u64 > http::MAX_RESPONSE {
+            return Err(Error::TooLarge);
+        }
+        decoded
+    } else {
+        bytes
+    };
+    serde_json::from_slice(&payload).map_err(|_| Error::InvalidResponse)
+}
 
 pub struct Jellyfin {
     http: Http,
@@ -72,15 +112,9 @@ impl Jellyfin {
         Ok(url)
     }
 
-    fn items(
-        &self,
-        parent: &str,
-        query: Option<&str>,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Page> {
+    fn items(&self, listing: Listing<'_>, offset: usize, limit: usize) -> Result<Page> {
         page_size(offset, limit)?;
-        let root = matches!(parent, "" | "/") && query.is_none();
+        let root = matches!(listing, Listing::Children("" | "/"));
         let mut url = self.user_url(if root { "UserViews" } else { "Items" })?;
         if !root {
             let mut params = url.query_pairs_mut();
@@ -91,22 +125,77 @@ impl Jellyfin {
                     "fields",
                     "Overview,ProviderIds,DateCreated,People,Genres,OriginalTitle",
                 )
-                .append_pair("enableUserData", "true")
-                .append_pair("sortBy", "SortName");
-            if let Some(term) = query {
-                params
-                    .append_pair("searchTerm", term)
-                    .append_pair("recursive", "true");
-            } else {
-                params.append_pair("parentId", segment(parent)?);
+                .append_pair("enableUserData", "true");
+            match listing {
+                Listing::Children(parent) => {
+                    params
+                        .append_pair("sortBy", "SortName")
+                        .append_pair("parentId", segment(parent)?);
+                }
+                Listing::Search(term) => {
+                    params
+                        .append_pair("sortBy", "SortName")
+                        .append_pair("searchTerm", term)
+                        .append_pair("recursive", "true");
+                }
+                Listing::Recursive(parent) => {
+                    // Only explicit account roots may omit the parent filter.
+                    // Jellyfin also interprets an empty GUID as no parent.
+                    if !matches!(parent, "" | "/") {
+                        let id = segment(parent.trim())?;
+                        if matches!(
+                            id.trim_matches(['{', '}', '(', ')']),
+                            "00000000000000000000000000000000"
+                                | "00000000-0000-0000-0000-000000000000"
+                        ) {
+                            return Err(Error::InvalidInput);
+                        }
+                        params.append_pair("parentId", id);
+                    }
+                    params
+                        .append_pair("recursive", "true")
+                        .append_pair(
+                            "includeItemTypes",
+                            "Series,Movie,Episode,Video,MusicVideo,Trailer",
+                        )
+                        // Missing episodes are virtual placeholders. They still
+                        // have names and IDs but no playback source.
+                        .append_pair("excludeLocationTypes", "Virtual")
+                        .append_pair("collapseBoxSetItems", "false")
+                        .append_pair("enableImageTypes", "Primary,Backdrop")
+                        .append_pair("imageTypeLimit", "1")
+                        .append_pair("enableTotalRecordCount", "true")
+                        // Use the same server-side tie-breaker on every page,
+                        // independent of changing favorite and playback data.
+                        .append_pair("sortBy", "SortName,DateCreated")
+                        .append_pair("sortOrder", "Ascending,Ascending");
+                }
             }
         }
-        let response = http::json(self.http.request(Method::GET, url)?)?;
+        let request = self.http.request(Method::GET, url)?;
+        let response = if root {
+            http::json(request)?
+        } else {
+            items_json(request)?
+        };
         let values = response["Items"].as_array().ok_or(Error::InvalidResponse)?;
         let total = response["TotalRecordCount"]
             .as_u64()
-            .and_then(|n| n.try_into().ok())
-            .unwrap_or(values.len());
+            .and_then(|n| usize::try_from(n).ok());
+        let total = if matches!(listing, Listing::Recursive(_)) {
+            // An incomplete scan must not turn an entire library into a
+            // single page and mark every title after it as missing.
+            let total = total.ok_or(Error::InvalidResponse)?;
+            if values.len() > limit
+                || values.len() > total.saturating_sub(offset)
+                || (values.is_empty() && offset < total)
+            {
+                return Err(Error::InvalidResponse);
+            }
+            total
+        } else {
+            total.unwrap_or(values.len())
+        };
         let items = values
             .iter()
             .skip(if root { offset } else { 0 })
@@ -175,11 +264,15 @@ impl Jellyfin {
 
 impl Provider for Jellyfin {
     fn list(&self, parent: &str, offset: usize, limit: usize) -> Result<Page> {
-        self.items(parent, None, offset, limit)
+        self.items(Listing::Children(parent), offset, limit)
+    }
+
+    fn list_recursive(&self, parent: &str, offset: usize, limit: usize) -> Result<Page> {
+        self.items(Listing::Recursive(parent), offset, limit)
     }
 
     fn search(&self, query: &str, offset: usize, limit: usize) -> Result<Page> {
-        self.items("", Some(query), offset, limit)
+        self.items(Listing::Search(query), offset, limit)
     }
 
     fn metadata(&self, id: &str) -> Result<Item> {
@@ -341,7 +434,15 @@ fn item(value: &Value) -> Result<Item> {
                 kind,
                 "Series" | "Season" | "CollectionFolder" | "BoxSet" | "Folder"
             ),
-        kind: kind.to_owned(),
+        // Preserve pagination if a server ignores the filter or the caller
+        // is traversing seasons. Only playable types enter the catalog.
+        kind: if kind == "Episode"
+            && (value["LocationType"] == "Virtual" || value["IsMissing"] == true)
+        {
+            "Virtual".to_owned()
+        } else {
+            kind.to_owned()
+        },
         overview: string(&value["Overview"]).to_owned(),
         original_title: string(&value["OriginalTitle"]).to_owned(),
         genres: value["Genres"]

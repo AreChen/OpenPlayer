@@ -29,9 +29,34 @@ Each provider declares a `capability`, interface `version` and local `tool`. A c
 
 The [page model](../../crates/openplayer-plugin-sdk/src/pages.rs) supports a virtual list, a grid with 1–16 requested columns or a responsive poster grid. The host reduces the number of columns in narrow sidebars. Return a single `Component::Page { page }` with `nativeView`. Supply the page ID, title, layout, zero-based offset, total count and up to 256 visible items. Each item has a unique click ID across the view, title and optional detail, image handle and child page ID. An item sends its child page ID in `ViewEvent::Click` if provided, otherwise its own ID. Use ordinary buttons for back, previous and next, and return the requested window. A `PageRequest` specifies the exact window to validate.
 
+### Native forms and actions in SDK 3.5
+
+Declare API 3, `nativeView`, `minimumHostVersion: "3.5.0"` on both the plugin and its `openView` view. Existing views keep their schema. The new components grant no media, network, credential, storage or export access. The host validates the response and checks each resulting command against the existing permissions.
+
+| Component | Behavior |
+| --- | --- |
+| `FormScope { id }` | Change the opaque ID when switching records. Keep it stable across refreshes so a slow response cannot replace a newer edit. Do not use a credential or full path. |
+| `Search { id, label, value, submit, clear }` | Enter or the search button sends a single `Click` with the submit ID. The optional clear ID is a separate action. Do not redeclare either as a button. Typing stays in the host. |
+| `TextArea { id, label, value }` | Use for plain multiline text such as descriptions. Keep addresses single-line. Credentials still belong in a host-managed secret field. |
+| `FieldError { field, message }` | Attach a localized message to a field. A click can return only errors referencing submitted fields, without a command or save. Never echo credentials or signed URLs. |
+| `IconTabs { items, active }` | Two to five tabs with unique click IDs, localized labels and approved theme icons. The active index is zero-based. |
+| `TimeRange { start, end, submit, duration_ms, minimum_ms }` | Reference two existing input IDs and a button or footer action. In JSON use `durationMs` and `minimumMs`. Validation is local. Check the range again when executing an export. |
+| `ActionBar { items }` | One to four actions and at most one primary. Use `disabledReason` for unavailable actions. Keep the primary and cancel controls reachable in short windows. |
+
+The host handles focus, IME and editing. Tab and Shift+Tab move between fields. Escape leaves a field before dismissing its panel. A number can be typed or stepped. Color accepts `#RRGGBB`. Dragging previews locally and commits on release. Avoid network calls from the render path and per-frame guest polling. Use a known percentage only for measured progress. Buttons in a busy view must not retain active feedback.
+
+The [offline UI Gallery](../../tools/plugin-cli/examples/ui-gallery/src/lib.rs) 3.5.1 runs on hosts from 3.5.0. It uses only `nativeView`. The bilingual sample exercises 18 of the 19 component variants, all 11 widgets and the four page layouts (list, grid, posters and landscape). The remaining component, `SessionRow`, needs a real video session. Test it with Multi-stream Wall using the [Windows probes](../architecture/regression-checks.md#35-native-plugin-cards-on-windows). Run the following from the repository root with the Wasm target installed.
+
+```sh
+cargo test --locked --manifest-path tools/plugin-cli/examples/ui-gallery/Cargo.toml
+cargo run --locked -p openplayer-plugin -- package tools/plugin-cli/examples/ui-gallery target/gallery
+```
+
+Install the resulting `example.ui.gallery.opplugin` in a development profile. Open **UI Gallery** from the player menu. Click a cover for details, then double-click it to simulate playback. The demo leaves the real player alone. Change the layout and density, resize the window and test scrolling over a row. Submit an empty description, type during a refresh, enter an out-of-range number, filter the profile list and reverse the range endpoints. Verify both languages and reduced motion. This fixture is excluded from the player installer and plugin catalog.
+
 ### Panel background opacity in 3.1
 
-In-player plugin panels inherit **Settings → Appearance → Background opacity for playback controls and plugin panels** (54% by default). All official plugins must omit the top-level manifest field `panelOpacity` so users can adjust them together.
+In-player plugin panels inherit **Settings → Appearance → Background opacity for playback controls and plugin panels** (70% by default). All official plugins must omit the top-level manifest field `panelOpacity` so users can adjust them together.
 
 Third-party plugins should inherit the setting unless a panel needs a fixed background for readability. For a fixed 75% background, add `"panelOpacity": 0.75` at the manifest root and set `minimumHostVersion` to `"3.1.0"` or later. The [manifest validator](../../crates/openplayer-plugin-sdk/src/manifest.rs) accepts numbers from `0` (transparent) through `1` (opaque), inclusive. The override requires no additional permission.
 
@@ -43,7 +68,13 @@ Declare `nativeView` and set `minimumHostVersion` to `"3.1.0"` in the API 3 mani
 
 Return `PageLayout::Posters { density }` with an explicit `PosterDensity` value, for example `{"type":"posters","density":"standard"}`. Choose `comfortable`, `standard` or `compact` for progressively smaller posters. The [renderer](../../apps/desktop/native/src/player/player_view/plugins/views/panel.rs) calculates the column count from the available width. In an expanded workspace at least 1024 logical pixels wide, `Component::Tabs` appears on the left. Elsewhere the tabs form a row above the content.
 
-Use `Component::Choices` to present up to twelve `ActionChoice` items. Include a localized title, description, click ID and theme icon per choice. The host arranges one to three columns. The [validator](../../crates/openplayer-plugin-sdk/src/view.rs) defines the supported icon names. `Component::Spotlight` presents a featured item. `Component::Shelf` presents up to 24 cards. A card can specify separate `page` and `play` destinations, a short badge and a progress percentage. A single click opens the destination, while a double click or play button requests playback.
+Use `Component::Choices` to present up to twelve `ActionChoice` items. Include a localized title, description, click ID and theme icon per choice. The host arranges one to three columns. The [validator](../../crates/openplayer-plugin-sdk/src/view.rs) defines the supported icon names.
+
+`Component::Spotlight` presents a featured item. `Component::Shelf` presents up to 24 cards. Use a nonblank `PageItem.title`, progress between 0 and 100 and an optional badge of at most 40 UTF-8 bytes. Use an opaque image handle from the host. Omit it for a placeholder with a title initial. With separate `page` and `play` destinations, clicking a cover opens details and double-clicking it or using the play button requests playback.
+
+Vertical scrolling over a shelf moves the containing page. Use horizontal scrolling, Shift with the mouse wheel on Windows, or the row arrows to move one shelf. A nested vertical list passes scrolling back to the page at either end.
+
+Keep `Shelf.id` stable for the same logical row even when rows change order. Keep `FormScope.id` across refreshes and change it on navigation to a different record so the new view starts with fresh scroll and form state. Change `NativePage.page` for a different result set, such as a new search, sort order or season. Keep it for density or layout changes. Use opaque IDs without paths, credentials or raw queries.
 
 For an API 3 catalog use [CatalogRequest](../../crates/openplayer-plugin-sdk/src/catalog.rs) and handle the resulting JSON `CatalogPage` in `ViewEvent::Completed`. Return `Read` on open. The host requires a click or an authorized tool request for mutations. `PlayGroup` plays an indexed series, a season or a collection in order or shuffled. `Inspect` requests technical metadata on demand. Reserve the input ID `catalog-secret` for a masked host credential field. Never place a credential in a regular field, view state or tool input.
 

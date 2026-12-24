@@ -1,3 +1,4 @@
+mod packages;
 use super::{PlayerView, playback_controls, settings::permission_label, updates::UpdateStatus};
 use crate::player::updates::DownloadProgress;
 use crate::{
@@ -38,7 +39,6 @@ impl PlayerView {
             .entries
             .iter()
             .map(|e| &e.manifest)
-            .chain(center.local.iter().map(|p| p.manifest()))
             .find(|m| m.id == id)
             .or_else(|| self.plugins.registry.as_ref()?.plugin(id))
             .map(|m| m.name.get(zh))
@@ -69,6 +69,9 @@ impl PlayerView {
                             return false;
                         };
                         let (bytes, total) = active.bytes();
+                        if total == state.total && state.progress.received() == bytes {
+                            return true;
+                        }
                         if total != state.total {
                             state.total = total;
                             state.progress = DownloadProgress::new(total);
@@ -215,7 +218,7 @@ pub(super) struct Center {
     pub(super) sources: Vec<String>,
     entries: Vec<Listing>,
     confirm: Option<String>,
-    local: Option<catalog::LocalPackage>,
+    local: packages::Queue,
     initialized: bool,
     fetching: bool,
     loading_source: String,
@@ -354,38 +357,6 @@ impl PlayerView {
         })
         .detach();
     }
-    pub(in crate::player::player_view) fn preview_package(
-        &mut self,
-        path: std::path::PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        if self.plugins.busy {
-            return;
-        }
-        self.close_quick_open(cx);
-        self.send("openPlugins", Value::Null, cx);
-        self.plugins.studio.close_panel();
-        self.plugins.center.page = 0;
-        self.plugins.center.local = None;
-        self.plugins.message = None;
-        self.plugins.busy = true;
-        let read = cx
-            .background_executor()
-            .spawn(async move { catalog::LocalPackage::read(&path) });
-        cx.spawn(async move |owner, cx| {
-            let result = read.await;
-            let _ = owner.update(cx, |v, cx| {
-                v.plugins.busy = false;
-                match result {
-                    Ok(package) => v.plugins.center.local = Some(package),
-                    Err(e) => v.plugins.message = Some(format!("{e:#}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
     pub(in crate::player::player_view) fn center_command(
         &mut self,
         value: &Value,
@@ -402,7 +373,6 @@ impl PlayerView {
             state.confirm = None;
         }
         match op {
-            "cancelImport" => state.local = None,
             "sources" => state.show_sources = !state.show_sources,
             "category" => {
                 state.category = CATEGORIES
@@ -472,9 +442,7 @@ impl PlayerView {
             "remove" if state.confirm.as_ref() != Some(&id) => {
                 state.confirm = Some(id);
             }
-            "remove" | "purge" | "import" | "install" | "rollback" | "all"
-                if !self.plugins.busy =>
-            {
+            "remove" | "purge" | "install" | "rollback" | "all" if !self.plugins.busy => {
                 if op == "purge"
                     && (state.confirm.as_ref() != Some(&id) || !can_purge(&registry, &id))
                 {
@@ -511,30 +479,17 @@ impl PlayerView {
                     cx.notify();
                     return;
                 }
-                let local = if op == "import" {
-                    state.local.as_ref()
-                } else {
-                    None
-                };
                 if matches!(op, "remove" | "purge") && self.plugins.studio.id == id {
                     self.plugins.studio.revoke();
                     self.plugins.model_transfer = None;
                 }
-                let target = item
-                    .as_ref()
-                    .map(|i| &i.manifest)
-                    .or_else(|| local.map(|p| p.manifest()));
+                let target = item.as_ref().map(|i| &i.manifest);
                 let fresh = target.is_some_and(|m| registry.plugin(&m.id).is_none());
                 let target_id = target.map(|m| m.id.clone()).unwrap_or_default();
-                let progress = if matches!(op, "install" | "import" | "all") {
+                let progress = if matches!(op, "install" | "all") {
                     self.begin_install(&target_id, cx)
                 } else {
                     Arc::default()
-                };
-                let local = if op == "import" {
-                    self.plugins.center.local.take()
-                } else {
-                    None
                 };
                 let root = self.controller.plugin_directory();
                 let operation = op.to_owned();
@@ -554,12 +509,6 @@ impl PlayerView {
                                         super::models::purge(&root.with_file_name("speech"))?;
                                     }
                                 }
-                            }
-                            "import" => {
-                                let pkg = local.context("Missing package")?;
-                                let id = pkg.manifest().id.clone();
-                                registry.install_local(&root, pkg)?;
-                                return Ok(id);
                             }
                             "rollback" => registry.rollback(&root, &id)?,
                             "install" => {
@@ -660,46 +609,7 @@ impl PlayerView {
         {
             body = body.child(self.install_status(install));
         }
-        if let Some(pkg) = &state.local {
-            let m = pkg.manifest();
-            let perms = m
-                .permissions
-                .iter()
-                .map(|&perm| self.ui.label(permission_label(perm)).to_string())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .bg(p.strong)
-                    .rounded(px(10.))
-                    .child(format!(
-                        "{} · v{}",
-                        m.name.get(
-                            crate::player::locale::resolve_language(&self.ui.language) == "zh-CN"
-                        ),
-                        m.version
-                    ))
-                    .child(div().text_sm().text_color(p.muted).child(m.id.clone()))
-                    .child(div().text_sm().text_color(p.muted).child(compatibility(m)))
-                    .children(self.ai_tool_badge(m))
-                    .child(div().text_sm().child(perms))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(p.muted)
-                            .child(tr("localWarning")),
-                    )
-                    .child(
-                        row()
-                            .child(b("import", "", tr("import"), true, true))
-                            .child(b("cancelImport", "", tr("cancelImport"), false, true)),
-                    ),
-            );
-        } else if state.page == 0 {
+        if state.page == 0 {
             body = body.child(
                 div()
                     .text_size(px(12.))

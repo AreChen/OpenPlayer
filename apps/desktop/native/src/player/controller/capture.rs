@@ -41,6 +41,7 @@ enum Writer {
 }
 
 struct ActiveRecording {
+    started: std::time::Instant,
     plugin: String,
     recording: Writer,
 }
@@ -120,6 +121,28 @@ impl Controller {
         self.capture.active.is_some()
     }
 
+    // Elapsed wall time is intentionally independent from media position,
+    // which can change with seeks or network discontinuities.
+    pub(in crate::player) fn recording_status(&self) -> Option<(&'static str, String)> {
+        self.capture.active.as_ref().map(|active| {
+            let elapsed = active.started.elapsed().as_secs();
+            let source = match &active.recording {
+                Writer::Original(_) => "plugins.captureOriginal",
+                #[cfg(windows)]
+                Writer::Enhanced(_) => "plugins.captureEnhanced",
+            };
+            (
+                source,
+                format!(
+                    "{:02}:{:02}:{:02}",
+                    elapsed / 3600,
+                    elapsed / 60 % 60,
+                    elapsed % 60
+                ),
+            )
+        })
+    }
+
     pub(in crate::player) fn recording_plugin(&self) -> Option<&str> {
         self.capture
             .active
@@ -165,6 +188,7 @@ impl Controller {
         let recording = original()?;
         self.capture.cancel_encoding.store(false, Ordering::Relaxed);
         self.capture.active = Some(ActiveRecording {
+            started: std::time::Instant::now(),
             plugin: plugin.to_owned(),
             recording,
         });

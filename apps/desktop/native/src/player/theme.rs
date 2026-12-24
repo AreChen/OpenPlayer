@@ -105,6 +105,21 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    // Composite the selected tint over the control surface, so an active button
+    // remains legible on bright video without darkening the entire panel.
+    pub(super) fn selected_control(self) -> Rgba {
+        let tint = self.accent_soft;
+        let base = self.control;
+        let a = tint.a + (1. - tint.a) * base.a;
+        let blend = |x, y| (x * tint.a + y * base.a * (1. - tint.a)) / a.max(f32::EPSILON);
+        Rgba {
+            r: blend(tint.r, base.r),
+            g: blend(tint.g, base.g),
+            b: blend(tint.b, base.b),
+            a,
+        }
+    }
+
     pub fn new(
         tokens: Option<&HashMap<String, String>>,
         titlebar_opacity: f64,
@@ -131,8 +146,8 @@ impl Palette {
                 ..strong
             },
             text: color("--text", 0xece7ddff),
-            muted: color("--muted", 0xb9b0a3ff),
-            faint: color("--faint", 0x8f867aff),
+            muted: color("--muted", 0xccc4b8ff),
+            faint: color("--faint", 0xaaa294ff),
             accent,
             accent_soft: Rgba { a: 0.16, ..accent },
             accent_muted: Rgba { a: 0.22, ..accent },

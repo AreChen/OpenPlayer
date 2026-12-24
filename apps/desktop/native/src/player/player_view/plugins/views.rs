@@ -22,11 +22,14 @@ mod clipboard;
 pub(super) mod controls;
 mod editor;
 mod feed;
+mod fields;
 pub(in crate::player::player_view) mod library;
 mod live;
 mod panel;
 #[cfg(all(test, windows))]
 mod probe;
+#[cfg(all(test, windows))]
+mod probe_gallery;
 mod wall;
 mod window;
 #[cfg(all(test, windows))]
@@ -52,6 +55,7 @@ pub(in crate::player::player_view) struct Session {
     components: Vec<Component>,
     controls: controls::Form,
     inputs: BTreeMap<String, Entity<AddressInput>>,
+    drafts: fields::Drafts,
     pending: VecDeque<PlaybackEvent>,
     working: bool,
     job: Option<Arc<Work>>,
@@ -259,6 +263,7 @@ impl PlayerView {
             components: vec![],
             controls: Default::default(),
             inputs: BTreeMap::new(),
+            drafts: Default::default(),
             pending: VecDeque::new(),
             working: false,
             job: None,
@@ -386,22 +391,19 @@ impl PlayerView {
         if view.working || view.job.is_some() {
             return;
         }
-        let mut fields: BTreeMap<_, _> = view
-            .inputs
-            .iter()
-            .filter_map(|(id, field)| {
-                Some((id.clone(), field.read(cx).unmarked_text()?.to_owned()))
-            })
-            .collect();
-        if fields.len() != view.inputs.len() || fields.values().any(|s| s.len() > 4096) {
+        if let Some(scroll) = &view.page_scroll {
+            scroll.take_selection();
+        }
+        if let ViewEvent::Click { id } = &event
+            && view.disabled_action(id, cx)
+        {
+            return;
+        }
+        let Some(mut fields) = view.submit_fields(&event, cx) else {
             view.notice = Some(self.ui.label("plugins.invalidInput").into());
             cx.notify();
             return;
-        }
-        // Passwords enter the native credential vault, never the Wasm request or its state.
-        if view.catalog.is_some() {
-            fields.remove("catalog-secret");
-        }
+        };
         fields.extend(view.controls.values.clone());
         if view.export_options.is_some() {
             fields.insert("videoExport".into(), "true".into());
@@ -517,22 +519,9 @@ impl PlayerView {
         if let Some(ViewCommand::Catalog { request }) = response.command {
             return self.catalog_command(*request, response.state, cx);
         }
-        let mut inputs = BTreeMap::new();
-        for item in &response.components {
-            if let Component::Input { id, value, .. } = item {
-                if id == "catalog-secret" && view.catalog.is_some() {
-                    inputs.insert(id.clone(), AddressInput::password(cx));
-                    continue;
-                }
-                let input = view
-                    .inputs
-                    .remove(id)
-                    .filter(|_| fields.get(id) == Some(value))
-                    .unwrap_or_else(|| AddressInput::inline(value.clone(), cx));
-                inputs.insert(id.clone(), input);
-            }
+        if view.refresh_inputs(&response.components, cx) {
+            return Ok(());
         }
-        view.inputs = inputs;
         view.controls.refresh(&response.components);
         #[cfg(windows)]
         let scan = response.components.iter().any(|c|matches!(c, Component::Control(control) if matches!(control.widget,openplayer_plugin_sdk::Widget::DevicePicker{..})));

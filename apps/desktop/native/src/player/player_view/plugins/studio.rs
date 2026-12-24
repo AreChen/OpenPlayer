@@ -233,8 +233,20 @@ impl Studio {
             self.cuda
         }
     }
+    fn missing_dependency(&self) -> Option<&'static str> {
+        if !self.runtime_ready() {
+            return Some(if self.needs_msvc {
+                "needVc"
+            } else if self.runtime() == Asset::Cpu {
+                "missingCpu"
+            } else {
+                "missingCuda"
+            });
+        }
+        (!self.models.contains(&self.config.weights)).then_some("missingWeights")
+    }
     fn local_ready(&self) -> bool {
-        self.runtime_ready() && self.models.contains(&self.config.weights)
+        self.missing_dependency().is_none()
     }
     pub(super) fn stop(&mut self, clear: bool) {
         self.serial = self.serial.wrapping_add(1);
@@ -1031,7 +1043,9 @@ impl PlayerView {
                 "{}",
                 self.ui.label("studio.speechSource")
             );
-            ensure!(s.local_ready(), "{}", self.ui.label("studio.missingModel"));
+            if let Some(reason) = s.missing_dependency() {
+                anyhow::bail!("{}", self.ui.label(&format!("studio.{reason}")));
+            }
         } else {
             ensure!(
                 perms.contains(&Permission::SubtitleRead) && track.1 > 0,
@@ -1790,8 +1804,10 @@ impl PlayerView {
                 s.cues.len(),
                 tr("cues")
             )
-        } else if cfg.speech && !s.local_ready() {
-            tr("missingModel")
+        } else if cfg.speech
+            && let Some(reason) = s.missing_dependency()
+        {
+            tr(reason)
         } else if cfg.target != "off" && cfg.endpoint.is_empty() {
             tr("required")
         } else {
@@ -1827,6 +1843,67 @@ impl PlayerView {
                 ),
             );
         if cfg.speech {
+            let runtime = if s.runtime() == Asset::Cpu {
+                "CPU"
+            } else {
+                "CUDA"
+            };
+            let model_ready = s.models.contains(&cfg.weights);
+            let status = crate::player::widgets::status_line;
+            panel = panel
+                .child(status(
+                    p,
+                    tr("engine"),
+                    format!(
+                        "{runtime} · {}",
+                        tr(if s.runtime_ready() {
+                            "ready"
+                        } else {
+                            "unconfigured"
+                        })
+                    ),
+                    !s.runtime_ready(),
+                ))
+                .child(crate::player::widgets::status_line(
+                    p,
+                    tr("weights"),
+                    if model_ready {
+                        model_label(&cfg.weights)
+                    } else {
+                        tr("missingWeights")
+                    },
+                    !model_ready,
+                ));
+            #[cfg(windows)]
+            if !live {
+                if let Some(t) = self.plugins.model_transfer.as_ref() {
+                    panel = panel.child(crate::player::widgets::download_progress(&t.progress, p));
+                    if t.progress.fraction() < 1. {
+                        panel = panel.child(b("cancelModel", "", tr("cancel"), false));
+                    }
+                } else if !s.runtime_ready() {
+                    panel = panel.child(
+                        row()
+                            .child(if s.needs_msvc {
+                                b("msvc", "", tr("getVc"), true)
+                            } else {
+                                b(
+                                    "runtime",
+                                    "",
+                                    tr(if s.runtime() == Asset::Cpu {
+                                        "installCpu"
+                                    } else {
+                                        "installCuda"
+                                    }),
+                                    true,
+                                )
+                            })
+                            .when(s.runtime() != Asset::Cpu && s.cpu, |r| {
+                                r.child(b("device", "cpu", tr("useCpu"), false))
+                            }),
+                    );
+                }
+            }
             panel =
                 panel.child(
                     row()
@@ -2514,10 +2591,12 @@ pub(in crate::player::player_view) async fn probe_studio(
         let Some(package) = std::env::var_os(var) else {
             continue;
         };
-        window.update(cx, |v, _, cx| v.preview_package(package.into(), cx))?;
+        window.update(cx, |v, _, cx| {
+            v.preview_plugin_files(vec![package.into()], cx)
+        })?;
         for action in ["preview", "import"] {
             let t = Instant::now();
-            while window.update(cx, |v, _, _| v.plugins.busy)? {
+            while window.update(cx, |v, _, _| v.plugins.busy || v.checking_packages())? {
                 delay(cx).await;
                 ensure!(t.elapsed() < Duration::from_secs(10), "Package timeout");
             }
@@ -2529,13 +2608,14 @@ pub(in crate::player::player_view) async fn probe_studio(
                 );
                 if action == "preview" {
                     ensure!(reg.plugin(id).is_none(), "Preview installed a plugin");
-                    v.send("center", json!(["import", ""]), cx);
+                    v.install_reviewed_packages(cx);
                 } else {
                     ensure!(
                         reg.plugin(id).is_some(),
                         "Package failed {:?}",
                         v.plugins.message
                     );
+                    v.close_package_review(cx);
                 }
                 Ok(())
             })??;
@@ -3419,12 +3499,14 @@ mod tests {
     fn model_and_device_require_independent_downloads() {
         let mut s = Studio::default();
         assert!(!s.local_ready());
+        assert_eq!(s.missing_dependency(), Some("missingCpu"));
         s.models.push(TINY.into());
         assert!(!s.local_ready());
         s.cpu = true;
         assert!(s.local_ready());
         s.config.device = "first-gpu".into();
         assert!(!s.local_ready());
+        assert_eq!(s.missing_dependency(), Some("missingCuda"));
         s.cuda = true;
         s.cpu = false;
         assert!(s.local_ready());
@@ -3433,6 +3515,7 @@ mod tests {
         s.config.weights = "ggml-large-v3.bin".into();
         assert!(!s.local_ready());
         assert!(s.runtime_ready());
+        assert_eq!(s.missing_dependency(), Some("missingWeights"));
     }
 
     #[test]

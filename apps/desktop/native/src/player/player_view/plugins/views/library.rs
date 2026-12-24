@@ -174,6 +174,25 @@ fn media_id(path: &Path) -> String {
     )
 }
 
+// Keep display order so the first visible card is served first. Each backend
+// resolves these opaque handles against its own grants and image budget.
+fn card_images(components: &[Component], limit: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    components
+        .iter()
+        .flat_map(|component| match component {
+            Component::Page { page } => page.items.as_slice(),
+            Component::Shelf { items, .. } => items.as_slice(),
+            Component::Spotlight { item, .. } => std::slice::from_ref(item),
+            _ => &[],
+        })
+        .filter_map(|item| item.image.as_ref())
+        .filter(|id| seen.insert(*id))
+        .take(limit)
+        .cloned()
+        .collect()
+}
+
 impl Session {
     pub(super) fn request_posters(
         &mut self,
@@ -183,21 +202,12 @@ impl Session {
         let Some(library) = self.library.as_ref() else {
             return;
         };
-        let ids = self
-            .components
-            .iter()
-            .find_map(|c| match c {
-                Component::Page { page } => Some(
-                    page.items
-                        .iter()
-                        .filter_map(|v| v.image.as_ref())
-                        .collect::<Vec<_>>(),
-                ),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let ids = card_images(
+            &self.components,
+            openplayer_plugin_sdk::MAX_PAGE_ITEMS.into(),
+        );
         self.covers.retain(|id, image| {
-            if ids.contains(&id) {
+            if ids.contains(id) {
                 return true;
             }
             let image = image.clone();
@@ -208,8 +218,8 @@ impl Session {
         self.cover_batch = batch.clone();
         let pending = ids
             .into_iter()
-            .filter(|id| !self.covers.contains_key(*id))
-            .filter_map(|id| library.paths.get(id).map(|path| (id.clone(), path.clone())))
+            .filter(|id| !self.covers.contains_key(id))
+            .filter_map(|id| library.paths.get(&id).map(|path| (id, path.clone())))
             .collect::<Vec<_>>();
         if pending.is_empty() {
             return;
@@ -519,6 +529,38 @@ pub(in crate::player::player_view) fn scan_fixture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_images_include_every_layout_once_in_display_order() {
+        let card = |name: &str, image: &str| {
+            serde_json::from_value(json!({"id": name, "title": name, "image": image})).unwrap()
+        };
+        let components = [
+            Component::Spotlight {
+                item: card("hero", "a"),
+                summary: String::new(),
+                action: String::new(),
+            },
+            Component::Shelf {
+                id: "recent".into(),
+                title: "Recent".into(),
+                landscape: true,
+                items: vec![card("first", "a"), card("second", "b")],
+            },
+            Component::Page {
+                page: openplayer_plugin_sdk::NativePage {
+                    page: "titles".into(),
+                    title: "All".into(),
+                    layout: openplayer_plugin_sdk::PageLayout::List {},
+                    offset: 0,
+                    total: 1,
+                    items: vec![card("third", "c")],
+                },
+            },
+        ];
+        assert_eq!(card_images(&components, 2), ["a", "b"]);
+        assert_eq!(card_images(&components, 64), ["a", "b", "c"]);
+    }
 
     #[test]
     #[ignore = "set OPENPLAYER_TEST_LIBRARY to the independent media library .opplugin"]

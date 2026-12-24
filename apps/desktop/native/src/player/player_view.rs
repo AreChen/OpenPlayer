@@ -2,6 +2,7 @@
 mod cadence_probe;
 mod control;
 mod decode;
+mod fields;
 mod filmstrip;
 mod input;
 mod opening;
@@ -9,6 +10,7 @@ mod power;
 pub(super) use opening::FileRequest;
 mod media_properties;
 mod mini_player;
+mod monitor;
 mod plugins;
 mod quick_open;
 mod search_box;
@@ -27,9 +29,9 @@ use std::{
 use gpui::WindowControlArea;
 use gpui::{
     AnyWindowHandle, App, Context, DispatchPhase, Div, ExternalPaths, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    PathPromptOptions, Pixels, Platform, Point, Render, SharedString, Stateful, Styled, Task,
-    Window, canvas, deferred, div, prelude::*, px, rgb, transparent_black,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, Platform, Point, Render, SharedString, Stateful, Styled, Task, Window, canvas,
+    deferred, div, prelude::*, px, rgb, transparent_black,
 };
 use gpui_ce_motion::{Motion, MotionState, Spring, Target, Transition};
 use openplayer_core::PlaybackCommand;
@@ -79,17 +81,11 @@ const SETTLE_TIME: Duration = Duration::from_millis(450);
 const AUDIO_BAR_CYCLE: f64 = 2.6;
 const AUDIO_BAR_HEIGHTS: [f32; 12] = [24., 42., 31., 54., 72., 58., 79., 48., 32., 54., 38., 24.];
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum EditTarget {
-    Stream,
-    Accent,
-}
+pub(super) use fields::EditTarget;
 
 pub(super) struct PlayerView {
-    #[cfg(windows)]
     monitor: bool,
-    #[cfg(windows)]
-    decode_stats: Option<(Instant, String, i64)>,
+    decode_stats: Option<monitor::DecodeStats>,
     renderer: Option<VideoRenderer>,
     #[cfg(windows)]
     retry_paint: Option<Task<()>>,
@@ -104,6 +100,7 @@ pub(super) struct PlayerView {
     pub(super) control: control::Control,
     plans: control::plans::Plans,
     plugins: plugins::PluginPanel,
+    package_drag: Option<Vec<std::path::PathBuf>>,
     mini: mini_player::MiniPlayer,
     #[cfg(windows)]
     pub(super) plugin_settings_scroll: gpui::ScrollHandle,
@@ -168,7 +165,7 @@ pub(super) struct PlayerView {
     guest_surfaces: std::collections::BTreeMap<u32, super::video::ViewportSurface>,
     guest_frames: std::collections::BTreeMap<u32, std::sync::Arc<gpui::RenderImage>>,
     video_error: Option<String>,
-    pub(super) edit: Option<(EditTarget, String)>,
+    fields: fields::PlayerFields,
     pub(super) show_history: bool,
     pub(super) update_status: UpdateStatus,
     pub(super) major_upgrade: Option<crate::updater::Update>,
@@ -272,9 +269,7 @@ impl PlayerView {
         let ui = controller.snapshot();
         let now = Instant::now();
         let mut view = Self {
-            #[cfg(windows)]
             monitor: false,
-            #[cfg(windows)]
             decode_stats: None,
             renderer: None,
             #[cfg(windows)]
@@ -290,10 +285,12 @@ impl PlayerView {
             control: control::Control::load(controller.control_profile(), mcp_request),
             controller,
             plugins: plugins::PluginPanel::default(),
+            package_drag: None,
             mini: Default::default(),
             #[cfg(windows)]
             plugin_settings_scroll: gpui::ScrollHandle::new(),
             platform,
+            fields: fields::PlayerFields::new(&ui, cx),
             palette: palette_for(&ui),
             playback_clock: PlaybackClock::new(&ui),
             ui,
@@ -357,7 +354,6 @@ impl PlayerView {
             guest_surfaces: Default::default(),
             guest_frames: Default::default(),
             video_error: None,
-            edit: None,
             show_history: false,
             update_status: UpdateStatus::default(),
             major_upgrade: None,
@@ -496,7 +492,6 @@ impl PlayerView {
         }
         #[cfg(windows)]
         let plain_frame = self.ui.loaded
-            && !self.monitor
             && !self.ui.audio_only
             && !self.controller.subtitle_style().needs_overlay()
             && !self.guest_blocks_player()
@@ -541,12 +536,14 @@ impl PlayerView {
 
     fn draw_video(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> anyhow::Result<()> {
         #[cfg(windows)]
+        let monitor = self.ui.loaded && !self.ui.audio_only && self.monitor_visible();
+        #[cfg(windows)]
         if let Some(renderer) = &mut self.renderer {
+            renderer.monitor(monitor);
             if renderer.preview_hidden() {
                 self.controller.release_startup_clock();
                 return renderer.drain_hidden();
             }
-            renderer.monitor(self.monitor);
             if renderer.sync_color(window, self.controller.picture.sdr_only) {
                 self.plugins.reset_enhancement_support();
             }
@@ -629,13 +626,7 @@ impl PlayerView {
             || self.ui.playing != state.playing
             || self.ui.advancing != state.advancing
             || self.ui.error != state.error;
-        if self.ui.stream.is_none() && state.stream.is_some() {
-            self.edit = Some((EditTarget::Stream, String::new()));
-        } else if (self.ui.stream.is_some() && state.stream.is_none())
-            || (self.ui.settings.is_some() && state.settings.is_none() && self.ui.stream.is_none())
-        {
-            self.edit = None;
-        }
+        self.sync_fields(&state, cx);
         if self.ui.appearance != state.appearance
             || self.ui.titlebar_opacity != state.titlebar_opacity
             || self.ui.transport_opacity != state.transport_opacity
@@ -650,8 +641,8 @@ impl PlayerView {
                 self.plugins.reset_enhancement_support();
                 if let Some(renderer) = &mut self.renderer {
                     renderer.invalidate_color();
+                    renderer.monitor(false);
                 }
-                self.decode_stats = None;
             }
             if (!state.loaded && !state.loading && (self.ui.loaded || self.ui.loading))
                 || (!self.ui.audio_only && state.audio_only)
@@ -660,6 +651,7 @@ impl PlayerView {
             }
         }
         let aspect_changed = self.ui.video_aspect_ratio != state.video_aspect_ratio;
+        let refresh_monitor = self.update_monitor(&state, transition);
         self.playback_clock.update(&state);
         let view_events = self.guest_events(&state);
         if self.ui.incognito != state.incognito {
@@ -701,7 +693,12 @@ impl PlayerView {
             self.fit_pending = self.ui.video_aspect_ratio.is_some();
             self.schedule_window_fit(cx);
         }
-        if from_command || transition || self.chrome_visible || self.ui.audio_only {
+        if from_command
+            || transition
+            || refresh_monitor
+            || self.chrome_visible
+            || self.ui.audio_only
+        {
             cx.notify();
         }
     }
@@ -800,15 +797,11 @@ impl PlayerView {
     }
 
     fn drop_paths(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
-        if self.media_properties.is_some() {
+        if paths.0.iter().any(|p| super::plugin_open::is_package(p)) {
+            self.preview_plugin_files(paths.0.to_vec(), cx);
             return;
         }
-        if let [path] = paths.0.as_slice()
-            && path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("opplugin"))
-        {
-            self.preview_package(path.clone(), cx);
+        if self.media_properties.is_some() || self.package_review_open() {
             return;
         }
         if self.drop_export_files(&paths.0, cx) || self.drop_wall_files(&paths.0, cx) {
@@ -1298,51 +1291,6 @@ impl PlayerView {
         self.show_indicator(self.volume_glyph(), self.volume_text().into(), cx);
     }
 
-    fn edit_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Some((_, draft)) = self.edit.as_mut() else {
-            return;
-        };
-        cx.stop_propagation();
-        let stroke = &event.keystroke;
-        match stroke.key.as_str() {
-            "enter" => self.commit_edit(cx),
-            "backspace" => {
-                draft.pop();
-            }
-            "delete" => draft.clear(),
-            "a" if stroke.modifiers.control => draft.clear(),
-            "v" if stroke.modifiers.control => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    draft.push_str(text.trim());
-                }
-            }
-            _ => {
-                if let Some(text) = stroke
-                    .key_char
-                    .as_ref()
-                    .filter(|_| !stroke.modifiers.control)
-                {
-                    draft.push_str(text);
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn commit_edit(&mut self, cx: &mut Context<Self>) {
-        if let Some((target, text)) = self.edit.take() {
-            match target {
-                EditTarget::Stream => {
-                    self.send("submitStream", json!(text), cx);
-                    if self.ui.stream.is_some() {
-                        self.edit = Some((EditTarget::Stream, text));
-                    }
-                }
-                EditTarget::Accent => self.send("accent", json!(text), cx),
-            }
-        }
-    }
-
     pub(super) fn timeline(&self) -> (f64, String, String) {
         let position = self.seek_preview.unwrap_or_else(|| {
             self.playback_clock
@@ -1521,6 +1469,7 @@ impl Render for PlayerView {
         if std::mem::take(&mut self.restore_quick_focus) {
             self.focus.focus(window, cx);
         }
+        self.focus_pending_stream(window, cx);
         self.sync_playback_core(window, cx);
         self.sync_playback_power(cx);
         let mini = self.mini_layout(window);
@@ -1552,7 +1501,10 @@ impl Render for PlayerView {
             || self.ui.context.is_some()
             || self.quick_open.is_some()
             || self.media_properties.is_some();
-        let modal = body_modal || self.picker_open;
+        let modal = body_modal
+            || self.picker_open
+            || self.package_review_open()
+            || self.package_drag.is_some();
         let empty_overflow = self.playback_overflow_open()
             && !self
                 .playback_toolbar_layout(window.viewport_size().width)
@@ -1614,27 +1566,17 @@ impl Render for PlayerView {
         if hovered && !show_chrome && self.platform.is_cursor_visible() {
             self.platform.hide_cursor_until_mouse_moves();
         }
-        let chrome = self.chrome_motion.sample(
-            chrome_transition(show_chrome, self.reduced_motion),
-            self.clock.elapsed(),
-            false,
-        );
-        if chrome.is_animating() {
-            window.request_animation_frame();
-        }
+        let reduced = self.reduced_motion || cx.reduce_motion();
+        let now = self.clock.elapsed();
+        let chrome = self
+            .chrome_motion
+            .sample(chrome_transition(show_chrome, reduced), now, false);
+        super::motion::request_frame(chrome, window);
         #[cfg(all(windows, test))]
         {
             self.chrome_alpha = chrome.target().alpha();
         }
-        let panel = motion(
-            &mut self.panel_motion,
-            self.clock,
-            has_panel,
-            self.reduced_motion,
-            window,
-        );
-        let now = self.clock.elapsed();
-        let reduced = self.reduced_motion || cx.reduce_motion();
+        let panel = motion(&mut self.panel_motion, now, has_panel, reduced, window);
         let section_motion =
             self.settings_entrance
                 .frame(self.ui.settings.as_ref(), now, reduced, window);
@@ -1652,10 +1594,27 @@ impl Render for PlayerView {
 
         let view = cx.weak_entity();
         let release_view = view.clone();
+        let file_exit = view.clone();
         let exit_view = view.clone();
         let pointer_activity = canvas(
             |_, _, _| (),
             move |_, _, window, _| {
+                window.on_mouse_event(
+                    move |event: &gpui::FileDropEvent, phase, _, cx: &mut App| {
+                        if phase == DispatchPhase::Capture
+                            && matches!(
+                                event,
+                                gpui::FileDropEvent::Exited | gpui::FileDropEvent::Ended
+                            )
+                        {
+                            let _ = file_exit.update(cx, |view, cx| {
+                                if view.package_drag.take().is_some() {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    },
+                );
                 // A modal can disappear between the last move and the exit.
                 // Invalidate the player itself even when the stage never saw a hover.
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx: &mut App| {
@@ -1701,6 +1660,16 @@ impl Render for PlayerView {
                         #[cfg(windows)]
                         input::track_leave_after_click(_window);
                         let _ = release_view.update(cx, |view, cx| {
+                            // GPUI turns an external drop into a left mouse-up.
+                            // Intercept it before the modal or the video stage can consume it.
+                            if let Some(paths) = view.package_drag.take() {
+                                if cx.stop_active_drag(_window) {
+                                    cx.stop_propagation();
+                                    view.preview_plugin_files(paths, cx);
+                                    return;
+                                }
+                                cx.notify();
+                            }
                             view.drag_origin = None;
                             if view.finish_mini(event.position, cx) {
                                 cx.stop_propagation();
@@ -1735,6 +1704,17 @@ impl Render for PlayerView {
             .text_color(palette.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keyboard))
+            .on_drag_move(
+                cx.listener(|v, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+                    if v.package_drag.is_none() {
+                        let paths = &event.drag(cx).0;
+                        if paths.iter().any(|p| super::plugin_open::is_package(p)) {
+                            v.package_drag = Some(paths.to_vec());
+                            cx.notify();
+                        }
+                    }
+                }),
+            )
             .on_drop(cx.listener(Self::drop_paths))
             .child(pointer_activity);
         let mut overlay = div().absolute().inset_0();
@@ -1757,88 +1737,8 @@ impl Render for PlayerView {
                 .child(self.stage(window, cx))
                 .children(self.service_caption(show_chrome));
         }
-        #[cfg(windows)]
-        if self.monitor && !wall_open {
-            if self
-                .decode_stats
-                .as_ref()
-                .is_none_or(|(t, _, _)| t.elapsed() >= Duration::from_millis(800))
-            {
-                self.decode_stats = self.controller.plugin_media().map(|(mpv, _)| {
-                    let hw = mpv
-                        .get_property::<String>("hwdec-current")
-                        .unwrap_or_default();
-                    let hw = if hw == "no" || hw.is_empty() {
-                        "CPU".to_string()
-                    } else {
-                        hw.to_uppercase()
-                    };
-                    let drops = mpv.get_property::<i64>("frame-drop-count").unwrap_or(0)
-                        + mpv
-                            .get_property::<i64>("decoder-frame-drop-count")
-                            .unwrap_or(0);
-                    (Instant::now(), hw, drops)
-                });
-            }
-            let zh = super::locale::resolve_language(&self.ui.language) == "zh-CN";
-            let mut meter = div()
-                .absolute()
-                .left(px(16.))
-                .top(px(51.))
-                .max_w_full()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .rounded(px(11.))
-                .bg(palette.transport)
-                .p_3()
-                .text_color(palette.text)
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.accent)
-                        .child(format!(
-                            "{}   ·   {:.2} fps",
-                            if zh { "片源" } else { "Source" },
-                            self.ui.fps.unwrap_or_default()
-                        )),
-                );
-            if let Some((_, hw, drops)) = &self.decode_stats {
-                meter = meter.child(format!(
-                    "{hw}   ·   {} {drops}",
-                    self.ui.label("plugins.drops")
-                ));
-            }
-            if let Some(r) = &self.renderer {
-                if let Some(source) = r.source_label() {
-                    meter = meter.child(source);
-                }
-                if let Some(output) = r.output_label() {
-                    meter = meter.child(format!(
-                        "{}   ·   {output}",
-                        self.ui.label("settings.picture.output")
-                    ));
-                }
-            }
-            if self.ui.advancing
-                && let Some(report) = self.renderer.as_ref().and_then(VideoRenderer::report)
-            {
-                meter = meter.children(report.lines(zh));
-            } else {
-                meter = meter.child(if !self.ui.advancing {
-                    if zh {
-                        "等待播放"
-                    } else {
-                        "Waiting for playback"
-                    }
-                } else if zh {
-                    "采样中…"
-                } else {
-                    "Sampling…"
-                });
-            }
-            overlay = overlay.child(meter);
+        if self.monitor && !wall_open && !expanded {
+            overlay = overlay.child(self.performance_monitor(window));
         }
 
         if chrome.is_mounted() {
@@ -1910,6 +1810,34 @@ impl Render for PlayerView {
             .when_some(self.ui.context.as_ref(), |el, menu| {
                 el.child(self.context_menu(menu, context_motion, window, cx))
             })
+            .when(
+                {
+                    #[cfg(windows)]
+                    {
+                        self.showing_original() && self.ui.loaded
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        false
+                    }
+                },
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(50.))
+                            .left(px(24.))
+                            .rounded(px(7.))
+                            .bg(palette.control)
+                            .px_2()
+                            .py_1()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text)
+                            .child(self.ui.label("plugins.nrOriginal")),
+                    )
+                },
+            )
             .when_some(self.indicator.as_ref(), |el, (glyph, value)| {
                 el.child(
                     div()
@@ -1997,6 +1925,9 @@ impl Render for PlayerView {
         if self.media_properties.is_some() {
             overlay = overlay.child(self.media_properties_view(window, cx));
         }
+        if let Some(panel) = self.package_overlay(window, cx) {
+            overlay = overlay.child(panel);
+        }
         root.child(deferred(overlay).priority(1))
     }
 }
@@ -2076,7 +2007,7 @@ fn chrome_fades_on_exit_and_can_reverse_before_unmounting() {
 
 fn motion(
     state: &mut MotionState,
-    start: Instant,
+    now: Duration,
     present: bool,
     reduced: bool,
     window: &mut Window,
@@ -2087,11 +2018,7 @@ fn motion(
         .exit(hidden)
         .present(present)
         .transition(Transition::Spring(Spring::default()));
-    let frame = state.sample(transition, start.elapsed(), reduced);
-    if frame.is_animating() {
-        window.request_animation_frame();
-    }
-    frame
+    super::motion::request_frame(state.sample(transition, now, reduced), window)
 }
 
 fn caption_strip(palette: Palette, top: f32) -> Div {

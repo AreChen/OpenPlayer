@@ -155,7 +155,9 @@ impl PlayerView {
         if let Some(factor) = choice.factor() {
             name.push_str(&format!(" · {}×", factor.multiplier()));
         }
-        if !panel.running() {
+        if panel.failed() {
+            name.push_str(" !");
+        } else if !panel.running() {
             name.push_str(" …");
         }
         Some(name)
@@ -261,15 +263,36 @@ impl PlayerView {
                     }))
                 }),
             ));
-            if current.is_some_and(|p| p.plugin != panel.plugin)
+            if let Some(active) = current
                 && let Some(summary) = self.engine_summary(effect)
             {
-                content = content.child(
-                    div()
-                        .text_sm()
-                        .text_color(self.palette.accent)
-                        .child(summary),
-                );
+                let status = if active.failed() {
+                    "plugins.effectFailed"
+                } else if active.running() {
+                    "plugins.effectRunning"
+                } else {
+                    "plugins.effectPending"
+                };
+                content = content.child(crate::player::widgets::status_line(
+                    self.palette,
+                    self.ui.label(status),
+                    summary,
+                    active.failed(),
+                ));
+                if active.plugin != panel.plugin
+                    && let Some(viewed) = self
+                        .plugins
+                        .registry
+                        .as_ref()
+                        .and_then(|r| r.plugin(&panel.plugin))
+                {
+                    content = content.child(crate::player::widgets::status_line(
+                        self.palette,
+                        self.ui.label("plugins.effectBrowsing"),
+                        viewed.name.get(chinese).to_string(),
+                        false,
+                    ));
+                }
             }
         }
         content.child(self.video_effect_fields(effect, panel, cx))
@@ -396,18 +419,18 @@ impl PlayerView {
                     visible,
                     self.palette,
                 );
-                let button = if !enabled {
-                    tooltip(button, self.ui.label("plugins.disabled"), self.palette)
-                } else {
-                    button
-                };
-                Some(command(
+                let button = command(
                     button,
                     "togglePluginPlaybackControl",
                     json!(plugin.id),
                     !self.plugins.busy && enabled,
                     cx,
-                ))
+                );
+                Some(if !enabled {
+                    tooltip(button, self.ui.label("plugins.disabled"), self.palette)
+                } else {
+                    button
+                })
             })
             .collect()
     }
@@ -626,7 +649,8 @@ impl PlayerView {
                 let (button, label) = if recording {
                     (
                         icon_button_box(id, palette, true).child(icon("record", palette.danger, 17.)),
-                        self.ui.label("plugins.captureRecording"),
+                        self.controller.recording_status().map_or_else(||self.ui.label("plugins.captureRecording"),
+                        |(source,elapsed)|format!("{} · {} · {elapsed}", self.ui.label("plugins.captureRecording"), self.ui.label(source)).into()),
                     )
                 } else {
                     (
@@ -670,7 +694,7 @@ impl PlayerView {
                             view.send_in_window("contextItem", json!(control.action()), window, cx);
                         }))
                 })
-                .when(!enabled, |el| el.opacity(0.42))
+                .when(!enabled, crate::player::widgets::disabled)
             }))
             .children(
                 self.toolbar_plugins()
@@ -712,7 +736,7 @@ impl PlayerView {
         reduced: bool,
         window: &mut Window,
     ) -> Frame {
-        self.plugins.playback_popup_entrance.frame(
+        self.plugins.playback_popup_entrance.popover(
             self.plugins.playback_control_popup.as_ref(),
             now,
             reduced,
@@ -726,13 +750,30 @@ impl PlayerView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let popup = self.plugins.playback_control_popup.as_ref()?;
+        if !motion.is_mounted() {
+            self.plugins.popup_backdrop.set(None);
+            return None;
+        }
         let palette = self.palette;
         let viewport = window.viewport_size();
         let compact = viewport.width < COMPACT_WIDTH;
         let side = px(if compact { 10. } else { 24. });
         let bottom = px(if compact { 94. } else { 114. });
-        let height = (viewport.height - bottom - px(18.)).max(px(100.));
+        let height = (viewport.height - bottom - px(18.)).max(px(32.));
+        let shell = div()
+            .absolute()
+            .right(side)
+            .bottom(bottom - px(motion.target().y_px()))
+            .opacity(motion.target().alpha())
+            .w((viewport.width - side * 2.).min(px(400.)))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(palette.line);
+        let Some(popup) = self.plugins.playback_control_popup.as_ref() else {
+            let (last_height, color) = self.plugins.popup_backdrop.get()?;
+            // No handlers, children, text or occlusion after logical close.
+            return Some(shell.bg(color).h(last_height.min(height)));
+        };
         let chinese = locale::resolve_language(&self.ui.language) == "zh-CN";
         let close = command(
             tooltip(
@@ -811,20 +852,23 @@ impl PlayerView {
                 (title, content)
             }
         };
+        let color = match popup {
+            PlaybackControlPopup::Overflow => palette.transport,
+            PlaybackControlPopup::Plugin { id, .. } => self.plugin_panel_background(id),
+        };
+        let backdrop = self.plugins.popup_backdrop.clone();
         Some(
-            div()
-                .absolute()
-                .right(side)
-                .bottom(bottom - px(motion.target().y_px()))
-                .opacity(motion.target().alpha())
-                .w((viewport.width - side * 2.).min(px(400.)))
-                .rounded(px(14.))
-                .border_1()
-                .border_color(palette.line)
-                .bg(match popup {
-                    PlaybackControlPopup::Overflow => palette.transport,
-                    PlaybackControlPopup::Plugin { id, .. } => self.plugin_panel_background(id),
-                })
+            shell
+                .bg(color)
+                .child(
+                    gpui::canvas(
+                        move |rect, _, _| backdrop.set(Some((rect.size.height, color))),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
                 .shadow_md()
                 .occlude()
                 .child(

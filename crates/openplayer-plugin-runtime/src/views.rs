@@ -360,6 +360,18 @@ impl PluginRegistry {
         if response
             .components
             .iter()
+            .any(openplayer_plugin_sdk::Component::requires_host_35)
+        {
+            ensure!(
+                manifest.api_version == openplayer_plugin_sdk::API_VERSION_3
+                    && semver::Version::parse(&view.minimum_host_version)?
+                        >= semver::Version::new(3, 5, 0),
+                "form and navigation components require API 3 and a 3.5 view"
+            );
+        }
+        if response
+            .components
+            .iter()
             .any(|component| matches!(component, openplayer_plugin_sdk::Component::Page { .. }))
         {
             ensure!(

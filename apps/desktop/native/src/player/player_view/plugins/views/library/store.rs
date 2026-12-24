@@ -30,9 +30,23 @@ pub(super) fn key(prefix: char, parts: &[&str]) -> String {
 }
 
 pub(super) fn clean(text: &str, max: usize) -> String {
+    clean_text(text, max, false)
+}
+
+pub(super) fn overview(text: &str) -> String {
+    clean_text(text, 1800, true)
+}
+
+fn clean_text(text: &str, max: usize, multiline: bool) -> String {
     text[..text.floor_char_boundary(max)]
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() && !(multiline && c == '\n') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .trim()
         .to_owned()

@@ -902,7 +902,7 @@ fn reveal_item(media: &Path) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-fn valid_accent(text: &str) -> Option<String> {
+pub(in crate::player) fn valid_accent(text: &str) -> Option<String> {
     let text = text.trim();
     let value = text.strip_prefix('#').unwrap_or(text);
     (matches!(value.len(), 3 | 6) && value.bytes().all(|digit| digit.is_ascii_hexdigit())).then(

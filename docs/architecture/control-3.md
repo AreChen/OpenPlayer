@@ -20,7 +20,15 @@ Starting with 3.4.1, regular Windows installations use Explorer to open an indep
 3. Pass `instanceId` as a top-level tool argument. Multiple instances require an explicit choice. Expired IDs are rejected. Read `mediaGeneration` using `player_state` on that instance before calling `playback` with `pause`, `play` or `stop`.
 4. Use `player_close` to exit the target instance. Optionally include `mediaGeneration` to guard against a changed video. Active recordings, recording finalization and pending exports block closure. A `closed: true` reply confirms the control session has exited. Preferences, history and installed plugins remain shared within the profile.
 
+### Performance monitor
+
+In 3.5.0, `player_monitor` controls the same overlay as **Ctrl+Shift+P** on Windows, macOS and Linux. Pass the chosen `instanceId` and `"visible":true` to show it or `"visible":false` to hide it. Repeating a request is safe. Omit `visible` to query `enabled` and `visible`. The video wall and expanded plugin workspaces temporarily hide an enabled monitor. `player_state.monitorVisible` reports the effective visibility.
+
+`player_diagnostics` reads `videoBitrateBps` and `audioBitrateBps` without opening the overlay. These are recent packet rates from libmpv in bits per second. Video updates depend on keyframe spacing. Unavailable measurements return `null` and display as **—**. The overlay adds presentation and decoder drops together. MCP reports them separately as `droppedFrames` and `decoderDroppedFrames`. Windows also shows D3D11 output and presentation data when available.
+
 Upgrades within a profile refresh managed MCP registrations and Skills. Starting with 3.4.0, enabling AI access in the regular desktop also checks for clients registered by an OpenPlayer test profile under the same user data directory. A transfer requires a matching receipt, command, configuration paths and Skill hashes. It updates plugin guides for the current profile and preserves disabled clients and unrelated settings. Deleted registrations stay deleted. Edited commands and Skills are left untouched.
+
+OpenPlayer 3.5.0 ships bridge 3.4.3 to list `player_monitor` even while the desktop is closed. With older bridges, start the desktop and refresh the tool list first.
 
 Routine Windows upgrades preserve verified, compatible bridge binaries and their connections. Migration from legacy builds, bridge updates and repairs can disconnect clients using that installation. Reconnect OpenPlayer MCP if your client does not reconnect automatically.
 

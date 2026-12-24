@@ -22,6 +22,14 @@
 3. 将 `instanceId` 放在工具参数的最外层。多个实例同时运行时必须明确指定目标。过期 ID 会返回错误。播放前用 `player_state` 读取当前实例的 `mediaGeneration`，再用 `playback` 的 `pause`、`play` 或 `stop` 暂停、恢复或停止媒体。
 4. `player_close` 关闭指定播放器，可附带 `mediaGeneration` 避免误关已切换的视频。录制、录制收尾或导出未完成时拒绝关闭。返回 `closed: true` 表示该实例的控制会话已退出。共享的设置、历史和插件安装仍属于同一个用户配置目录。
 
+### 性能监视器
+
+从 3.5.0 起，Windows、macOS 和 Linux 上的 `player_monitor` 与 **Ctrl+Shift+P** 控制同一个面板。传入目标窗口的 `instanceId` 和 `"visible":true` 显示面板，传入 `"visible":false` 隐藏。重复请求不会反转开关。省略 `visible` 可查询开关状态 `enabled` 和实际显示状态 `visible`。多路播放墙和展开的插件工作区会暂时隐藏面板。`player_state.monitorVisible` 也能查询实际显示状态。
+
+无需打开面板，就能通过 `player_diagnostics` 读取 `videoBitrateBps` 和 `audioBitrateBps`。两项均为 libmpv 根据近期媒体包估算的码率，单位是比特每秒。视频码率的更新频率取决于关键帧间隔。暂无数据时返回 `null`，面板显示 **—**。面板合计显示呈现和解码丢帧，MCP 分别以 `droppedFrames` 和 `decoderDroppedFrames` 返回。Windows 还会在数据可用时显示 D3D11 输出和呈现指标。
+
+3.5.0 随附桥接程序 3.4.3，在桌面未运行时也会列出 `player_monitor`。旧版桥接需先启动桌面，再刷新工具列表。
+
 Windows 常规升级保留已校验且版本兼容的桥接程序和连接。首次从旧版迁移、桥接程序本身更新或文件损坏时，安装器可能需要断开本安装目录下的连接。届时若客户端没有自动恢复，重新连接 OpenPlayer MCP 即可。
 
 ## 三个试用场景

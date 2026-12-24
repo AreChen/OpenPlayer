@@ -74,6 +74,20 @@ pub struct PageItem {
     pub play: Option<String>,
 }
 
+impl PageItem {
+    // A full page allows longer descriptions than a shelf or spotlight.
+    pub(crate) fn valid(&self, detail_limit: usize) -> bool {
+        identifier(&self.id)
+            && human_text(&self.title, 512)
+            && (self.detail.is_empty() || human_text(&self.detail, detail_limit))
+            && self.progress <= 100
+            && (self.badge.is_empty() || human_text(&self.badge, 40))
+            && [&self.image, &self.page, &self.play]
+                .into_iter()
+                .all(|id| id.as_deref().is_none_or(identifier))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NativePage {
@@ -126,16 +140,7 @@ impl NativePage {
         }
         let mut ids = HashSet::new();
         for item in &self.items {
-            if !identifier(&item.id)
-                || !ids.insert(&item.id)
-                || !human_text(&item.title, 512)
-                || item.progress > 100
-                || (!item.badge.is_empty() && !human_text(&item.badge, 40))
-                || item.play.as_deref().is_some_and(|v| !identifier(v))
-                || (!item.detail.is_empty() && !human_text(&item.detail, 2048))
-                || item.image.as_deref().is_some_and(|id| !identifier(id))
-                || item.page.as_deref().is_some_and(|id| !identifier(id))
-            {
+            if !item.valid(2048) || !ids.insert(&item.id) {
                 return Err("invalid or duplicate page item".into());
             }
         }

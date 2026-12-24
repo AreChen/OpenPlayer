@@ -33,7 +33,7 @@ fn module_limit(runtime: Option<Runtime>) -> usize {
     }
 }
 const MAX_WASM: usize = 1024 * 1024;
-const MAX_USER_PACKAGES: usize = 64;
+pub const MAX_USER_PACKAGES: usize = 64;
 
 pub type Builtin = (&'static [u8], Option<&'static [u8]>);
 
@@ -119,6 +119,25 @@ struct Package {
 }
 
 impl Package {
+    fn identity(
+        manifest: &PluginManifest,
+        module: Option<&[u8]>,
+        skill: Option<&str>,
+    ) -> Result<String, String> {
+        let mut digest = Sha256::new();
+        digest.update(manifest.to_json()?.as_bytes());
+        digest.update([0]);
+        digest.update(module.unwrap_or_default());
+        if let Some(text) = skill {
+            digest.update(Sha256::digest(text.as_bytes()));
+        }
+        Ok(format!(
+            "{}@{}",
+            manifest.id,
+            hex::encode(digest.finalize())
+        ))
+    }
+
     fn new(
         manifest: PluginManifest,
         wasm: Option<Vec<u8>>,
@@ -132,14 +151,7 @@ impl Package {
         let approval_key = if bundled {
             manifest.id.clone()
         } else {
-            let mut digest = Sha256::new();
-            digest.update(manifest.to_json()?.as_bytes());
-            digest.update([0]);
-            digest.update(wasm.as_deref().unwrap_or_default());
-            if let Some(text) = &skill {
-                digest.update(Sha256::digest(text.as_bytes()));
-            }
-            format!("{}@{}", manifest.id, hex::encode(digest.finalize()))
+            Self::identity(&manifest, wasm.as_deref(), skill.as_deref())?
         };
         let view = views::check_host(&manifest)?;
         let mut wasm = wasm;

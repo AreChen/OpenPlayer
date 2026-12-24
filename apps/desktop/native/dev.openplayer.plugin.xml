@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-openplayer-plugin">
+    <comment>OpenPlayer plugin package</comment>
+    <comment xml:lang="zh-CN">OpenPlayer 插件包</comment>
+    <glob pattern="*.opplugin"/>
+  </mime-type>
+</mime-info>

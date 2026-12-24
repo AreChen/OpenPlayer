@@ -125,79 +125,55 @@ impl Metrics {
     }
 }
 
+type Row = [(&'static str, String); 2];
+
 impl Report {
-    pub(in crate::player) fn lines(&self, zh: bool) -> [String; 5] {
+    pub(in crate::player) fn rows(&self) -> [Row; 7] {
         let d = self.data;
-        let rate = |x: u32| x as f64 / self.seconds;
-        let number = |n: Option<f64>| n.map_or_else(|| "—".into(), |x| format!("{x:.1}"));
+        let rate = |x: u32| format!("{:.1} fps", f64::from(x) / self.seconds);
+        let ms = |value: Option<f64>| value.map_or_else(|| "—".into(), |t| format!("{t:.2} ms"));
         let [w, h] = self.extent;
-        let labels = if zh {
-            [
-                "输入",
-                "生成",
-                "提交",
-                "限帧",
-                "跳过",
-                "迟到",
-                "队列受阻",
-                "次",
-                "拷贝",
-                "呈现队列",
-            ]
-        } else {
-            [
-                "Input",
-                "Generated",
-                "Submit",
-                "Capped",
-                "Skipped",
-                "Late",
-                "Backpressure",
-                "polls",
-                "Copy",
-                "Present queue",
-            ]
-        };
-        let [
-            input,
-            generated,
-            submit,
-            cap,
-            skip,
-            late,
-            wait,
-            polls,
-            copy,
-            queue,
-        ] = labels;
+        let cpu_ms = d.present.as_secs_f64() * 1000. / f64::from(d.submissions.max(1));
         [
-            format!(
-                "{w}×{h}   {input} {:.1}   NR {:.1}   {generated} +{:.1} fps",
-                rate(d.source),
-                rate(d.nr),
-                rate(d.generated)
-            ),
-            format!(
-                "{submit} {:.1}   DXGI {} fps   CPU {:.2} ms",
-                rate(d.submissions),
-                number(self.dxgi),
-                d.present.as_secs_f64() * 1000. / f64::from(d.submissions.max(1))
-            ),
-            format!(
-                "GPU · {copy} {}   NR {}   {queue} {} ms",
-                number(self.times.transfer),
-                number(self.times.nr),
-                number(self.times.presentation)
-            ),
-            format!(
-                "{wait} {} {polls} · {:.1} ms",
-                d.blocked,
-                d.backpressure.as_secs_f64() * 1000.
-            ),
-            format!(
-                "{cap} {}   {skip} {}   {late} {}   · {:.1} s",
-                d.limited, d.skipped, d.late, self.seconds
-            ),
+            [
+                ("monitor.input", rate(d.source)),
+                ("monitor.target", format!("{w}×{h}")),
+            ],
+            [
+                ("monitor.submitted", rate(d.submissions)),
+                (
+                    "monitor.dxgi",
+                    self.dxgi
+                        .map_or_else(|| "—".into(), |v| format!("{v:.1} fps")),
+                ),
+            ],
+            [
+                ("monitor.nr", rate(d.nr)),
+                ("monitor.generated", format!("+{}", rate(d.generated))),
+            ],
+            [
+                ("monitor.cpu", ms(Some(cpu_ms))),
+                ("monitor.gpu", ms(self.times.presentation)),
+            ],
+            [
+                ("monitor.copy", ms(self.times.transfer)),
+                ("monitor.nrTime", ms(self.times.nr)),
+            ],
+            [
+                (
+                    "monitor.blocked",
+                    format!(
+                        "{} · {:.1} ms",
+                        d.blocked,
+                        d.backpressure.as_secs_f64() * 1000.
+                    ),
+                ),
+                ("monitor.window", format!("{:.1} s", self.seconds)),
+            ],
+            [
+                ("monitor.capped", d.limited.to_string()),
+                ("monitor.skippedLate", format!("{} / {}", d.skipped, d.late)),
+            ],
         ]
     }
 }

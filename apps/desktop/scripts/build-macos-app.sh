@@ -30,6 +30,21 @@ cat > "$contents/Info.plist" <<PLIST
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSHandlerRank</key><string>Alternate</string>
 <key>LSItemContentTypes</key><array><string>public.movie</string><string>public.audio</string><string>public.audiovisual-content</string><string>org.matroska.mkv</string></array>
+</dict><dict>
+<key>CFBundleTypeName</key><string>OpenPlayer plugin package</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>CFBundleTypeIconFile</key><string>OpenPlayer.icns</string>
+<key>LSHandlerRank</key><string>Owner</string>
+<key>LSItemContentTypes</key><array><string>dev.openplayer.plugin</string></array>
+</dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>dev.openplayer.plugin</string>
+<key>UTTypeDescription</key><string>OpenPlayer plugin package</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+<key>UTTypeTagSpecification</key><dict>
+<key>public.filename-extension</key><array><string>opplugin</string></array>
+<key>public.mime-type</key><string>application/x-openplayer-plugin</string>
+</dict>
 </dict></array>
 </dict></plist>
 PLIST

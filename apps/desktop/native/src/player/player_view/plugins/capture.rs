@@ -82,10 +82,38 @@ impl PlayerView {
         } else {
             "plugins.captureTakeScreenshot"
         };
+        #[cfg(windows)]
+        let enhanced = self.enhancement_config().is_some();
+        #[cfg(not(windows))]
+        let enhanced = false;
+        let unavailable = options.output.source == CaptureSource::Enhanced && !enhanced;
         div()
             .flex()
             .flex_col()
             .gap_2()
+            .when_some(
+                self.controller.recording_status(),
+                |d, (source, elapsed)| {
+                    d.child(crate::player::widgets::status_line(
+                        palette,
+                        self.ui.label("plugins.captureRecording"),
+                        format!(
+                            "{} · {} · {elapsed}",
+                            self.ui.label(source),
+                            options.recording_format.extension().to_ascii_uppercase()
+                        ),
+                        false,
+                    ))
+                },
+            )
+            .when(!recording && !finalizing && unavailable, |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(palette.danger)
+                        .child(self.ui.label("plugins.captureEnhancementNeeded")),
+                )
+            })
             .child(
                 div()
                     .text_size(px(12.))

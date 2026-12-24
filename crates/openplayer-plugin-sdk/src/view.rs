@@ -130,6 +130,45 @@ pub struct ViewRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Component {
+    /// SDK 3.5. Change this opaque key when switching records within one view.
+    FormScope {
+        id: String,
+    },
+    /// Submit and optional clear send one Click. Typing never calls Wasm.
+    Search {
+        id: String,
+        label: String,
+        value: String,
+        submit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clear: Option<String>,
+    },
+    TextArea {
+        id: String,
+        label: String,
+        value: String,
+    },
+    FieldError {
+        field: String,
+        message: String,
+    },
+    /// Up to four actions in the host footer.
+    ActionBar {
+        items: Vec<ViewAction>,
+    },
+    IconTabs {
+        items: Vec<ViewTab>,
+        active: usize,
+    },
+    /// References two single-line input IDs and one button or footer action.
+    #[serde(rename_all = "camelCase")]
+    TimeRange {
+        start: String,
+        end: String,
+        submit: String,
+        duration_ms: u64,
+        minimum_ms: u64,
+    },
     /// A responsive set of labeled actions with native theme icons.
     Choices {
         title: String,
@@ -281,6 +320,9 @@ pub struct ActionChoice {
     pub icon: String,
 }
 
+mod forms;
+pub use forms::*;
+
 impl ViewResponse {
     pub fn label(&mut self, text: impl Into<String>) {
         self.components.push(Component::Label { text: text.into() });
@@ -320,33 +362,148 @@ impl ViewResponse {
         let mut inputs = 0;
         let mut has_tabs = false;
         let mut has_page = false;
+        let mut has_scope = false;
+        let mut has_bar = false;
+        let mut has_range = false;
+        let mut field_errors = HashSet::new();
+        let errors_only = !self.components.is_empty()
+            && self
+                .components
+                .iter()
+                .all(|c| matches!(c, Component::FieldError { .. }));
+        if errors_only
+            && (self.command.is_some()
+                || self.save.is_some()
+                || !matches!(request.event, ViewEvent::Click { .. }))
+        {
+            return Err("field errors require a click without commands".into());
+        }
         for component in &self.components {
             let (id, label) = match component {
+                Component::FormScope { id } => {
+                    if std::mem::replace(&mut has_scope, true) || !valid(id) || id.trim().is_empty()
+                    {
+                        return Err("invalid form scope".into());
+                    }
+                    continue;
+                }
+                Component::IconTabs { items, active } => {
+                    if std::mem::replace(&mut has_tabs, true)
+                        || !(2..=5).contains(&items.len())
+                        || *active >= items.len()
+                        || items.iter().any(|tab| {
+                            !crate::manifest::identifier(&tab.id)
+                                || !ids.insert(&tab.id)
+                                || !valid(&tab.label)
+                                || tab.label.trim().is_empty()
+                                || tab.label.chars().count() > 32
+                                || !forms::view_icon(&tab.icon)
+                        })
+                    {
+                        return Err("invalid icon tabs".into());
+                    }
+                    continue;
+                }
+                Component::ActionBar { items } => {
+                    if std::mem::replace(&mut has_bar, true)
+                        || !(1..=4).contains(&items.len())
+                        || items.iter().filter(|a| a.primary).count() > 1
+                        || items.iter().any(|a| {
+                            !crate::manifest::identifier(&a.id)
+                                || !ids.insert(&a.id)
+                                || !valid(&a.label)
+                                || a.label.trim().is_empty()
+                                || a.label.chars().count() > 48
+                                || a.disabled_reason
+                                    .as_deref()
+                                    .is_some_and(|s| !valid(s) || s.trim().is_empty())
+                        })
+                    {
+                        return Err("invalid action bar".into());
+                    }
+                    continue;
+                }
+                Component::TimeRange {
+                    start,
+                    end,
+                    submit,
+                    duration_ms,
+                    minimum_ms,
+                } => {
+                    if std::mem::replace(&mut has_range, true)
+                        || start == end
+                        || *minimum_ms == 0
+                        || *duration_ms == 0
+                        || [start, end].into_iter().any(|key| {
+                            !self
+                                .components
+                                .iter()
+                                .any(|c| matches!(c,Component::Input{id,..} if id==key))
+                        })
+                        || !self.components.iter().any(|c| match c {
+                            Component::Button { id, .. } => id == submit,
+                            Component::ActionBar { items } => items.iter().any(|a| &a.id == submit),
+                            _ => false,
+                        })
+                    {
+                        return Err("invalid time range".into());
+                    }
+                    continue;
+                }
+                Component::FieldError { field, message } => {
+                    if !valid(message)
+                        || message.trim().is_empty()
+                        || !field_errors.insert(field)
+                        || !crate::manifest::identifier(field)
+                        || if errors_only {
+                            !request.fields.contains_key(field)
+                        } else {
+                            !self
+                                .components
+                                .iter()
+                                .any(|c| c.input().is_some_and(|(id, _)| id == field))
+                        }
+                    {
+                        return Err("invalid field error".into());
+                    }
+                    continue;
+                }
+                Component::Search {
+                    id,
+                    label,
+                    value,
+                    submit,
+                    clear,
+                } if value.len() <= 4096 && !value.chars().any(char::is_control) => {
+                    if std::iter::once(submit)
+                        .chain(clear)
+                        .any(|key| !crate::manifest::identifier(key) || !ids.insert(key))
+                    {
+                        return Err("invalid search action".into());
+                    }
+                    inputs += 1;
+                    (id, label)
+                }
+                Component::TextArea { id, label, value }
+                    if value.len() <= 4096
+                        && !value
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\t')) =>
+                {
+                    inputs += 1;
+                    (id, label)
+                }
                 Component::Spotlight {
                     item,
                     summary,
                     action,
                 } => {
                     require(Permission::NativeView)?;
-                    if !crate::manifest::identifier(&item.id)
+                    if !item.valid(512)
                         || !ids.insert(&item.id)
-                        || !valid(&item.title)
-                        || !valid(&item.detail)
                         || !valid(action)
                         || summary.len() > 2048
-                        || summary.chars().any(char::is_control)
-                        || item
-                            .image
-                            .as_deref()
-                            .is_some_and(|i| !crate::manifest::identifier(i))
-                        || item
-                            .play
-                            .as_deref()
-                            .is_some_and(|i| !crate::manifest::identifier(i))
-                        || item
-                            .page
-                            .as_deref()
-                            .is_some_and(|i| !crate::manifest::identifier(i))
+                        || summary.chars().any(|c| c.is_control() && c != '\n')
                     {
                         return Err("invalid spotlight".into());
                     }
@@ -357,20 +514,9 @@ impl ViewResponse {
                 } => {
                     require(Permission::NativeView)?;
                     if items.len() > 24
-                        || items.iter().any(|item| {
-                            !crate::manifest::identifier(&item.id)
-                                || !ids.insert(&item.id)
-                                || !valid(&item.title)
-                                || !valid(&item.detail)
-                                || item.progress > 100
-                                || !valid(&item.badge)
-                                || [&item.image, &item.page, &item.play]
-                                    .into_iter()
-                                    .any(|key| {
-                                        key.as_deref()
-                                            .is_some_and(|v| !crate::manifest::identifier(v))
-                                    })
-                        })
+                        || items
+                            .iter()
+                            .any(|item| !item.valid(512) || !ids.insert(&item.id))
                     {
                         return Err("invalid shelf".into());
                     }
@@ -401,21 +547,7 @@ impl ViewResponse {
                                 || item.title.trim().is_empty()
                                 || !valid(&item.title)
                                 || !valid(&item.description)
-                                || !matches!(
-                                    item.icon.as_str(),
-                                    "folder"
-                                        | "drive"
-                                        | "tv"
-                                        | "stream"
-                                        | "frames"
-                                        | "play"
-                                        | "settings"
-                                        | "category"
-                                        | "bookmark"
-                                        | "search"
-                                        | "home"
-                                        | "plugin"
-                                )
+                                || !forms::view_icon(&item.icon)
                         })
                     {
                         return Err("invalid choices".into());
@@ -684,6 +816,61 @@ pub fn dispatch_view(bytes: &[u8], handle: fn(ViewRequest) -> ViewResponse) -> V
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn card_validity(item: serde_json::Value) -> [bool; 3] {
+        [
+            json!({"type":"spotlight", "item":item, "summary":"第一行\n第二行", "action":"播放"}),
+            json!({"type":"shelf", "id":"shelf-0", "title":"继续观看", "landscape":true, "items":[item]}),
+            json!({"type":"page", "page":{"page":"titles", "title":"浏览", "layout":{"type":"list"},
+                "offset":0, "total":1, "items":[item]}}),
+        ]
+        .map(|component| {
+            ViewResponse {
+                components: vec![serde_json::from_value(component).unwrap()],
+                ..Default::default()
+            }
+            .validate(&ViewRequest::default(), &[Permission::NativeView])
+            .is_ok()
+        })
+    }
+
+    #[test]
+    fn media_cards_validate_the_same_progress_badges_and_ids() {
+        let mut item = json!({"id":"item-0", "title":"剧集"});
+        assert_eq!(card_validity(item.clone()), [true; 3]);
+        item["progress"] = json!(100);
+        item["badge"] = json!("✓".repeat(13) + "!");
+        item["image"] = json!("poster-1");
+        item["page"] = json!("open.m1");
+        item["play"] = json!("play.m1");
+        assert_eq!(card_validity(item.clone()), [true; 3]);
+        for (key, value) in [
+            ("progress", json!(101)),
+            ("badge", json!("✓".repeat(14))),
+            ("badge", json!("a\nb")),
+            ("badge", json!(" ")),
+            ("title", json!(" ")),
+            ("detail", json!("a\tb")),
+            ("id", json!("")),
+            ("image", json!("../poster")),
+            ("page", json!("open..m1")),
+            ("play", json!("play 1")),
+        ] {
+            let mut invalid = item.clone();
+            invalid[key] = value;
+            assert_eq!(card_validity(invalid), [false; 3], "{key}");
+        }
+    }
+
+    #[test]
+    fn media_card_detail_limits_remain_specific_to_each_layout() {
+        let check =
+            |n| card_validity(json!({"id":"item-0", "title":"Film", "detail":"a".repeat(n)}));
+        assert_eq!(check(512), [true; 3]);
+        assert_eq!(check(513), [false, false, true]);
+        assert_eq!(check(2048), [false, false, true]);
+        assert_eq!(check(2049), [false; 3]);
+    }
 
     #[test]
     fn stream_save_is_click_scoped_and_bounded_even_without_duration() {

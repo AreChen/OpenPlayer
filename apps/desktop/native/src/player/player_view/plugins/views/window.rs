@@ -117,13 +117,32 @@ impl Render for GuestWindow {
                 if !player.matches_guest(&self.identity) {
                     return None;
                 }
-                player.guest_panel(Duration::ZERO, true, window, cx)
+                player.guest_panel(
+                    player.clock.elapsed(),
+                    player.reduced_motion || cx.reduce_motion(),
+                    window,
+                    cx,
+                )
             })
             .ok()
             .flatten();
         if body.is_none() {
             window.remove_window();
         }
-        div().size_full().children(body)
+        div()
+            .size_full()
+            .on_key_down(cx.listener(|root, e: &gpui::KeyDownEvent, window, cx| {
+                if root
+                    .owner
+                    .update(cx, |player, cx| {
+                        player.matches_guest(&root.identity)
+                            && player.guest_field_key(e, window, cx)
+                    })
+                    .unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(body)
     }
 }

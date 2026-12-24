@@ -72,6 +72,10 @@ impl DownloadProgress {
             / now.duration_since(start).as_secs_f64().max(0.001);
     }
 
+    pub(super) fn received(&self) -> u64 {
+        self.received
+    }
+
     pub(super) fn fraction(&self) -> f32 {
         self.received as f32 / self.total.max(1) as f32
     }

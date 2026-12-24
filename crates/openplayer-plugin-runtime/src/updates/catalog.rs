@@ -34,7 +34,7 @@ impl InstallProgress {
     }
 }
 
-/// Validated package, held in memory between preview and approval.
+/// Validated local package. Only the reviewed bytes may be installed.
 pub struct LocalPackage {
     pub(crate) manifest: PluginManifest,
     pub(crate) module: Option<Vec<u8>>,
@@ -75,6 +75,17 @@ impl LocalPackage {
         Self::read(staged.path())?;
         staged.persist_noclobber(destination)?;
         Ok(())
+    }
+
+    /// Retain the manifest and content identity instead of every decoded
+    /// module when a user drops several packages at once.
+    pub fn review(&self) -> Result<String> {
+        crate::Package::identity(
+            &self.manifest,
+            self.module.as_deref(),
+            self.skill.as_deref(),
+        )
+        .map_err(anyhow::Error::msg)
     }
 
     pub fn manifest(&self) -> &PluginManifest {
@@ -383,6 +394,13 @@ impl PluginRegistry {
         let skill = download_skill(m, &item.tag, item.skill.as_ref(), progress)?;
         self.install_files(directory, m, item.download(progress)?, skill)
     }
+    pub fn check_local_update(&self, candidate: &PluginManifest) -> Result<()> {
+        if let Some(current) = self.plugin(&candidate.id) {
+            verify_manifest(current, candidate)?;
+        }
+        Ok(())
+    }
+
     pub fn install_local(&self, directory: &Path, package: LocalPackage) -> Result<()> {
         let LocalPackage {
             manifest,
@@ -567,11 +585,16 @@ mod tests {
         let path = root.path().join("plugins");
         fs::create_dir(&path)?;
         assert!(pack(&m, true).is_err());
-        PluginRegistry::load(&path, &[]).install_local(&path, pack(&m, false)?)?;
+        let package = pack(&m, false)?;
+        let reviewed = package.review()?;
+        PluginRegistry::load(&path, &[]).install_local(&path, package)?;
         let current = PluginRegistry::load(&path, &[]);
+        assert_eq!(current.approval_key(&m.id), Some(reviewed.as_str()));
         assert!(current.install_local(&path, pack(&m, false)?).is_err());
         m.version = "2.9.0".into();
-        current.install_local(&path, pack(&m, false)?)?;
+        let replacement = pack(&m, false)?;
+        assert_ne!(reviewed, replacement.review()?);
+        current.install_local(&path, replacement)?;
         let next = PluginRegistry::load(&path, &[]);
         assert_eq!(next.plugin(&m.id).unwrap().version, "2.9.0");
         assert_ne!(next.approval_key(&m.id), current.approval_key(&m.id));

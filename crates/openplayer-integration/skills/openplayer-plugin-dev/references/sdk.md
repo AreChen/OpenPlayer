@@ -1,5 +1,11 @@
 # OpenPlayer Rust SDK 3 offline guide
 
+## Native UI in 3.5
+
+Set the plugin and view minimum host versions to `3.5.0` with API 3 and `nativeView` when using these additions. Use `Search` with dedicated submit and optional clear click IDs, `TextArea` for paragraphs, `FormScope` for a stable record ID and `FieldError` for recoverable validation. Use `IconTabs` for two to five sections. Pin at most four actions in `ActionBar`, with one primary and a reason for each unavailable action. `TimeRange` references two input IDs and a submit action. Supply duration and minimum in milliseconds and recheck before export. None of these components grants new access.
+
+Keep typing, slider previews and validation local. Only submit a committed edit, let the host handle IME and keyboard focus, and never expose secret fields to a guest. Leave `panelOpacity` unset to follow the global setting (default 70%). Test an empty form, a delayed reply while typing, Unicode credentials in the host, a short window and a cancelled task. The repository includes an offline example in `tools/plugin-cli/examples/ui-gallery`. Build it separately with the plugin CLI.
+
 ## Start with a manifest
 
 Use [Smart capture](examples/smart-capture-v3.opplugin.json) as a complete API 3 example. Copy it into a new project as `manifest.json` and place [the matching guide](examples/smart-capture-skill.md) at `skills/smart-capture/SKILL.md` inside that project. Its one command saves the current screenshot using the player's capture settings. The tool example uses an empty input object and a boolean `saved` result. Only report success after checking the real outcome.

@@ -600,6 +600,18 @@ impl PlayerView {
         }
     }
 
+    pub(in crate::player::player_view) fn showing_original(&self) -> bool {
+        self.plugins
+            .video_effect_panel(VideoEffect::NeuralRendering)
+            .is_some_and(|panel| {
+                panel.running()
+                    && matches!(
+                        panel.frame,
+                        Some(EnhancementFrame::NeuralRendering { original: true })
+                    )
+            })
+    }
+
     pub(super) fn last_provider(
         &self,
         effect: VideoEffect,
@@ -666,7 +678,11 @@ impl PlayerView {
                     .into_iter()
                     .flat_map(|m| m.interpolation_factors().iter().copied())
                     .map(|factor| {
-                        let label = format!("{}×", factor.multiplier());
+                        let label = if other_active {
+                            format!("{} {}×", ui.label("plugins.switchTo"), factor.multiplier())
+                        } else {
+                            format!("{}×", factor.multiplier())
+                        };
                         command(
                             text_button(
                                 format!("frame-generation-{}", factor.multiplier()),
@@ -792,7 +808,11 @@ impl PlayerView {
             })
             .when_some(timing, |el, (source, target, refresh_hz)| {
                 let description = ui
-                    .label("plugins.xefgTarget")
+                    .label(if panel.frame.is_some() {
+                        "plugins.xefgTarget"
+                    } else {
+                        "plugins.xefgEstimate"
+                    })
                     .replace("{source}", &format!("{source:.1}"))
                     .replace("{target}", &format!("{target:.1}"));
                 el.child(div().text_sm().text_color(palette.muted).child(description))
