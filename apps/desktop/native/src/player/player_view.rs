@@ -76,6 +76,10 @@ use super::{
     video::VideoEffect,
 };
 
+/// How far the pointer may drift from the click that hid the controls before a move shows them
+/// again: a hand nudges the mouse a pixel or two while clicking.
+const CLICK_HIDE_SLOP: f32 = 8.;
+
 const FEEDBACK_TIME: Duration = Duration::from_millis(1100);
 const SETTLE_TIME: Duration = Duration::from_millis(450);
 const AUDIO_BAR_CYCLE: f64 = 2.6;
@@ -119,6 +123,16 @@ pub(super) struct PlayerView {
     power: power::PlaybackPower,
     last_activity: Instant,
     last_pointer: Option<Point<Pixels>>,
+    /// A click hid the controls here; they stay hidden, whatever the hide delay and wherever the
+    /// pointer rests, until a click or a move farther than [`CLICK_HIDE_SLOP`] from it.
+    hidden_by_click: Option<Point<Pixels>>,
+    /// The controls were shown when the stage was pressed: its click hides them.
+    press_hides: bool,
+    /// Commands run so far ([`Self::send_in_window`]): a press on the control bar that ran none
+    /// was on its empty background.
+    pub(super) commands_sent: u64,
+    /// A press on the control bar, with [`Self::commands_sent`] at that moment.
+    pub(super) bar_press: Option<u64>,
     was_hovered: bool,
     pointer_exited: bool,
     chrome_visible: bool,
@@ -307,6 +321,10 @@ impl PlayerView {
             power: Default::default(),
             last_activity: now,
             last_pointer: None,
+            hidden_by_click: None,
+            press_hides: false,
+            commands_sent: 0,
+            bar_press: None,
             was_hovered: false,
             pointer_exited: false,
             chrome_visible: false,
@@ -1162,6 +1180,7 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commands_sent = self.commands_sent.wrapping_add(1);
         if kind != "contextItem" {
             self.send(kind, value, cx);
             return;
@@ -1253,11 +1272,35 @@ impl PlayerView {
     }
 
     fn activity(&mut self, cx: &mut Context<Self>) {
-        if self.controls_idle() || !self.chrome_visible {
+        if self.hidden_by_click.take().is_some() || self.controls_idle() || !self.chrome_visible {
             cx.notify();
         }
         self.last_activity = Instant::now();
         self.arm_idle(cx);
+    }
+
+    /// Hides the shown controls after a click at `at`, with their fade: the next click, or a
+    /// move farther than [`CLICK_HIDE_SLOP`] from it, shows them again.
+    pub(super) fn hide_by_click(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.hidden_by_click = Some(at);
+        cx.notify();
+    }
+
+    /// A press on the control bar ([`Self::bar_press`]) ends at `at`. Once every handler of the
+    /// click has run, one that ran no command (the bar's empty background, not a button, the
+    /// seek bar or a time label) hides the controls as a click on the video does.
+    pub(super) fn bar_release(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(sent) = self.bar_press.take() else {
+            return;
+        };
+        let view = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                if view.commands_sent == sent && view.chrome_visible {
+                    view.hide_by_click(at, cx);
+                }
+            });
+        });
     }
 
     fn arm_idle(&mut self, cx: &Context<Self>) {
@@ -1551,12 +1594,13 @@ impl Render for PlayerView {
         self.was_hovered = hovered;
         let idle = self.controls_idle();
         let show_chrome = pinned
-            || self.ui.hide_delay == 0
-            || (hovered
-                && (!idle
-                    || self.over_controls.contains(&true)
-                    || self.volume_control.hovered()
-                    || self.filmstrip.is_some()));
+            || (self.hidden_by_click.is_none()
+                && (self.ui.hide_delay == 0
+                    || (hovered
+                        && (!idle
+                            || self.over_controls.contains(&true)
+                            || self.volume_control.hovered()
+                            || self.filmstrip.is_some()))));
         if self.chrome_visible != show_chrome {
             self.transport_tick = None;
             self.chrome_visible = show_chrome;
@@ -1665,7 +1709,14 @@ impl Render for PlayerView {
                                 }
                                 if view.last_pointer != Some(event.position) {
                                     view.last_pointer = Some(event.position);
-                                    view.activity(cx);
+                                    // A nudge while clicking leaves controls a click hid hidden.
+                                    let nudged = view.hidden_by_click.is_some_and(|at| {
+                                        let d = event.position - at;
+                                        f32::from(d.x).hypot(f32::from(d.y)) < CLICK_HIDE_SLOP
+                                    });
+                                    if !nudged {
+                                        view.activity(cx);
+                                    }
                                     view.track_filmstrip(event.position, cx);
                                 }
                                 if !view.move_mini(event, cx) {
@@ -1796,7 +1847,10 @@ impl Render for PlayerView {
                         el.child(self.titlebar(window, cx).id("player-titlebar").on_hover(
                             cx.listener(|view, over, _, cx| {
                                 view.over_controls[0] = *over;
-                                view.activity(cx);
+                                // A bar fading out after a click isn't the pointer coming or going.
+                                if view.hidden_by_click.is_none() {
+                                    view.activity(cx);
+                                }
                             }),
                         ))
                     })
@@ -1806,7 +1860,10 @@ impl Render for PlayerView {
                                 .id("player-transport")
                                 .on_hover(cx.listener(|view, over, _, cx| {
                                     view.over_controls[1] = *over;
-                                    view.activity(cx);
+                                    // A bar fading out after a click isn't the pointer coming or going.
+                                    if view.hidden_by_click.is_none() {
+                                        view.activity(cx);
+                                    }
                                 })),
                         )
                     });

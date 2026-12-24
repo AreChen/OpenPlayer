@@ -55,6 +55,8 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Shown before this press: its click hides them (see `pointer_up`).
+        self.press_hides = self.chrome_visible;
         self.activity(cx);
         self.stage_press = None;
         if self.picker_open {
@@ -111,7 +113,13 @@ impl PlayerView {
             now.duration_since(at) <= interval
                 && f32::from(delta.x).hypot(f32::from(delta.y)) <= DOUBLE_CLICK_RADIUS
         });
-        if paired && (self.ui.media.is_none() || double != MouseAction::Off) {
+        // A single click toggles the controls: shown at the press, it hides them with their fade;
+        // hidden, the press brought them back. A double-click runs its action instead.
+        let as_double = paired && (self.ui.media.is_none() || double != MouseAction::Off);
+        if !as_double && std::mem::take(&mut self.press_hides) {
+            self.hide_by_click(position, cx);
+        }
+        if as_double {
             self.single_click = None;
             if self.ui.media.is_none() {
                 self.show_quick_open(QuickOpenMode::Open, cx);

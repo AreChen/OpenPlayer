@@ -1,4 +1,7 @@
-use gpui::{AnyElement, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseUpEvent, Stateful,
+    Window, div, prelude::*, px,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -140,6 +143,19 @@ impl PlayerView {
             .py(px(if compact { 8. } else { 12. }))
             .bg(palette.transport)
             .occlude()
+            // Its empty background dismisses the controls like the video; buttons don't.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, _| {
+                    view.bar_press = Some(view.commands_sent);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                    view.bar_release(event.position, cx);
+                }),
+            )
             .child(timeline)
             .child(
                 div()
