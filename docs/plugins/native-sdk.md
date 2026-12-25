@@ -289,7 +289,7 @@ The [Inspector manifest](../../tools/plugin-cli/examples/inspector/manifest.json
 | Slot | Behavior |
 | --- | --- |
 | `titlebar` | A button in windowed mode. The tooltip includes the plugin name and localized action. |
-| `playerMenu` | A player context menu item. A configured shortcut appears at the right. |
+| `playerMenu` | An optional player action. Users enable individual entries in Settings → Context menu. Hiding an entry leaves shortcuts and file browser actions intact. A configured shortcut appears at the right. |
 | `browserMedia`, `browserFolder` | A context menu item for playable files or folders. Requires the `browserSelection` permission and a Wasm view requiring 2.2.0 or later. |
 | `shortcuts` | An unbound row in Settings → Shortcuts. The user picks the chord. Binding IDs use the plugin ID and action ID. Disabling the plugin removes the entry and stops dispatch. |
 | `tracks` | Existing track panel contributions remain supported. |
@@ -591,3 +591,36 @@ The official catalog emits `dlssnr.opplugin.json` with package ID `dev.openplaye
 The Windows implementation calls NGX API `0x15`, feature ID `18` from Rust. Rendering and presentation share GPU resources on the playback adapter. A paused RTX 3080 Ti test measured changes in 6,644 of the 20,566 sampled pixels after enabling NR at the same timestamp and output size.
 
 For old packages and their JavaScript API, see the [SDK 1.6 reference](README.md).
+
+## Static themes and icon packs (3.7)
+
+Open **Settings → Appearance** to create a copy of an installed theme or select light and dark themes. Export a copy as an installable ZIP with exactly two root files, `plugin.opplugin.json` and `plugin.optheme`. The first contains the [SDK manifest](../../crates/openplayer-plugin-sdk/src/manifest.rs).
+
+```json
+{
+  "apiVersion": 3, "runtime": "theme", "ai": {"supported": false},
+  "minimumHostVersion": "3.7.0", "version": "1.0.0",
+  "id": "dev.example.slate", "name": {"en": "Slate", "zhCn": "岩灰"},
+  "permissions": [], "actions": []
+}
+```
+
+The second is a ZIP with UTF-8 `theme.json`, referenced artwork directly under `icons/` or `logos/` and optional `LICENSE` and `preview.webp`. No program, Skill, external fonts or network fetches run when applying a theme.
+
+```json
+{
+  "schemaVersion": 1, "kind": "complete", "appearance": "dark",
+  "colors": {"surface": "#151920", "text": "#edf3ff", "accent": "#6cd3e8"},
+  "controls": {"radius": 10, "panelOpacity": 0.88},
+  "icons": {"play": "icons/play.svg", "plugin:dev.example.notes:toolbar": "icons/pen.png"},
+  "multicolor": ["plugin:dev.example.notes:toolbar"], "license": "MIT"
+}
+```
+
+For a source project, place the manifest in `manifest.json` beside `theme.json`, `icons/`, `logos/` and any license notice. Run `cargo run --locked -p openplayer-plugin -- package <project> <output-directory>` from the workspace root. The CLI validates the project and builds the two-file package without a Rust guest or Skill.
+
+Include both named files when using this example. A palette can omit artwork. Use `colors` for a palette only, `icons` for artwork only, `complete` or `mixed` for a combined design. The [theme types](../../crates/openplayer-plugin-sdk/src/theme.rs) define the exact color tokens and metric ranges. Colors accept #RGB, #RRGGBB and #RRGGBBAA. A separate icon pack takes precedence over the same slots in the active theme. For plugin buttons the host looks up `plugin:<id>:toolbar`, then `plugin:<id>:icon`, then the plugin's 24×24 SVG path or built-in fallback. List slots with MCP `theme_list`. The host tints alpha masks except for keys in `multicolor`. Global plugin panel opacity applies unless a plugin declares its own value.
+
+Use SVG, PNG or WebP. Keep ordinary SVG files within 512 KiB and logo SVG files within 2 MiB. Raster assets are limited to 4 MiB each and 32 megapixels combined (32 × 1024² pixels). The host checks file contents, XML structure, local references, cycles and drawing complexity before rendering. Script, external URLs, DTD and nested images are rejected. Keep the theme description within 256 KiB, the payload within 16 MiB compressed, 64 MiB expanded and 512 resource files. See [the validator](../../crates/openplayer-plugin-runtime/src/theme.rs) and [SVG checks](../../crates/openplayer-plugin-runtime/src/theme/vector.rs). Respect the original asset licenses when sharing.
+
+Use the existing `Widget::ColorPicker { rgb }` in a guest form for the native color picker. A completed gesture returns a six-digit hex value with a leading #. No permission is needed for the widget. Publish static themes in catalog v5 with a matching `.optheme` asset and verified digest. Catalog v4 remains available to 3.6 hosts.

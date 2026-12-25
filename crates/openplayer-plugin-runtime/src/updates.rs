@@ -384,7 +384,12 @@ fn verify_manifest(current: &PluginManifest, candidate: &PluginManifest) -> Resu
         "The release belongs to a different plugin"
     );
     ensure!(
-        same_repository(current, candidate),
+        (current.runtime == Some(openplayer_plugin_sdk::Runtime::Theme))
+            == (candidate.runtime == Some(openplayer_plugin_sdk::Runtime::Theme))
+            && (same_repository(current, candidate)
+                || (current.runtime == Some(openplayer_plugin_sdk::Runtime::Theme)
+                    && current.repository.is_none()
+                    && candidate.repository.is_none())),
         "The plugin repository or release filename changed"
     );
     ensure!(
@@ -413,7 +418,9 @@ fn update_path(directory: &Path, id: &str) -> PathBuf {
 }
 
 pub(super) fn load(directory: &Path, current: &Package) -> Result<Option<Package>> {
-    if current.manifest.repository.is_none() {
+    if current.manifest.repository.is_none()
+        && current.manifest.runtime != Some(openplayer_plugin_sdk::Runtime::Theme)
+    {
         return Ok(None);
     }
     let path = update_path(directory, &current.manifest.id);

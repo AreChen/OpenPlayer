@@ -239,7 +239,10 @@ Section "OpenPlayer" SEC_PLAYER
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  CreateShortcut "$SMPROGRAMS\OpenPlayer.lnk" "$INSTDIR\openplayer-desktop.exe"
+  SetOverwrite off
+  File /oname=openplayer-shortcut.ico "${APP_ICON}"
+  SetOverwrite on
+  CreateShortcut "$SMPROGRAMS\OpenPlayer.lnk" "$INSTDIR\openplayer-desktop.exe" "" "$INSTDIR\openplayer-shortcut.ico" 0
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "OpenPlayer"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\openplayer-desktop.exe"
@@ -316,6 +319,7 @@ Section "Uninstall"
   Delete "$INSTDIR\licenses\zstd-LICENSE.txt"
   RMDir "$INSTDIR\licenses"
   Delete "$INSTDIR\libmpv-2.dll"
+  Delete "$INSTDIR\openplayer-shortcut.ico"
   Delete "$INSTDIR\openplayer-desktop.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

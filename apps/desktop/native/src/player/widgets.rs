@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent, Pixels, Render,
-    Rgba, SharedString, Stateful, Window, canvas, div, prelude::*, px, relative, transparent_black,
+    SharedString, Stateful, Window, canvas, div, prelude::*, px, relative, transparent_black,
 };
 use openplayer_core::PlaybackCommand;
 use serde_json::Value;
@@ -72,13 +72,10 @@ impl Render for Tooltip {
         div()
             .max_w(px(470.))
             .rounded(px(7.))
-            .bg(Rgba {
-                a: 1.,
-                ..self.palette.surface
-            })
-            .border_1()
+            .bg(self.palette.tooltip)
+            .border(px(self.palette.border))
             .border_color(self.palette.line)
-            .shadow_md()
+            .shadow(self.palette.elevation())
             .px_2()
             .py_1()
             .text_color(self.palette.text)
@@ -139,7 +136,7 @@ pub(super) fn status_line(
         .child(
             div()
                 .min_w_0()
-                .text_color(if warning { p.danger } else { p.text })
+                .text_color(if warning { p.warning } else { p.text })
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(detail.into()),
         )
@@ -168,8 +165,8 @@ pub(super) fn icon_button_box(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(9.))
-            .border_1()
+            .rounded(px(palette.radius))
+            .border(px(palette.border))
             .border_color(transparent_black())
             .when(active, |el| el.bg(palette.accent_muted)),
         palette,
@@ -177,22 +174,8 @@ pub(super) fn icon_button_box(
 }
 
 pub(super) fn button_feedback(el: Stateful<Div>, palette: Palette) -> Stateful<Div> {
-    el.hover(move |style| {
-        style
-            .bg(Rgba {
-                a: 0.26,
-                ..palette.accent
-            })
-            .border_color(palette.accent_border)
-    })
-    .active(move |style| {
-        style
-            .bg(Rgba {
-                a: 0.38,
-                ..palette.accent
-            })
-            .border_color(palette.accent)
-    })
+    el.hover(move |style| style.bg(palette.hover).border_color(palette.accent_border))
+        .active(move |style| style.bg(palette.pressed).border_color(palette.accent))
 }
 
 pub(super) fn text_button(
@@ -217,7 +200,7 @@ pub(super) fn text_button_content(
             .min_h(px(30.))
             .px_3()
             .py_1()
-            .rounded(px(9.))
+            .rounded(px(palette.radius))
             .flex()
             .items_center()
             .justify_center()
@@ -228,7 +211,7 @@ pub(super) fn text_button_content(
             } else {
                 palette.control
             })
-            .border_1()
+            .border(px(palette.border))
             .border_color(if active {
                 palette.accent_border
             } else {
@@ -250,7 +233,7 @@ pub(super) fn row(id: impl Into<ElementId>, palette: Palette, active: bool) -> S
             .min_h(px(32.))
             .px_3()
             .py_1()
-            .rounded(px(9.))
+            .rounded(px(palette.radius))
             .when(active, |el| {
                 el.bg(palette.accent_soft).text_color(palette.accent)
             }),
@@ -272,47 +255,48 @@ pub(super) fn slider(
     };
     let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
     let measured = bounds.clone();
-    let el = div()
-        .id(kind)
-        .relative()
-        .min_w(px(20.))
-        .h(px(18.))
-        .flex_1()
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .h(px(4.))
-                .rounded_full()
-                .bg(palette.line)
-                .child(
-                    div()
-                        .w(relative(ratio))
-                        .h_full()
-                        .rounded_full()
-                        .bg(palette.accent),
-                )
-                .when(max > 0., |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(px(-3.))
-                            .left(relative(ratio))
-                            .ml(px(-5.))
-                            .size(px(10.))
-                            .rounded_full()
-                            .bg(palette.accent),
-                    )
-                }),
-        )
-        .child(
-            canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-                .absolute()
-                .inset_0()
-                .size_full(),
-        );
+    let el =
+        div()
+            .id(kind)
+            .relative()
+            .min_w(px(20.))
+            .h(px(18.))
+            .flex_1()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(palette.track))
+                    .rounded_full()
+                    .bg(palette.line)
+                    .child(div().w(relative(ratio)).h_full().rounded_full().bg(
+                        if kind == "volume" {
+                            palette.volume
+                        } else {
+                            palette.progress
+                        },
+                    ))
+                    .when(max > 0., |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px((palette.track - palette.knob) / 2.))
+                                .left(relative(ratio))
+                                .ml(px(-palette.knob / 2.))
+                                .size(px(palette.knob))
+                                .rounded_full()
+                                .bg(palette.thumb),
+                        )
+                    }),
+            )
+            .child(
+                canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            );
     if max <= 0. {
         return el;
     }

@@ -14,6 +14,16 @@ pub(super) fn panel_bottom(width: Pixels, regular: f32) -> Pixels {
     px(if width < COMPACT_WIDTH { 98. } else { regular })
 }
 
+fn menu_divider(p: super::theme::Palette) -> gpui::AnyElement {
+    div()
+        .h(px(1.))
+        .my_1()
+        .mx_2()
+        .flex_none()
+        .bg(p.line)
+        .into_any_element()
+}
+
 impl PlayerView {
     pub(super) fn panels(
         &self,
@@ -50,14 +60,18 @@ impl PlayerView {
         let palette = self.palette;
         let viewport = window.viewport_size();
         let extra = self.plugin_menu_rows(None, cx);
-        let height = px((((menu.items.len() + extra.len()) as f32) * 32. + 18.).min(520.))
+        let height = px((((menu.items.len() + extra.len()) as f32) * 32. + 30.).min(520.))
             .min((viewport.height - px(16.)).max(px(20.)));
         // Keep extension actions near the top, between the open and playback groups.
         let split = menu
             .items
             .iter()
-            .position(|item| item.divider)
-            .unwrap_or(menu.items.len());
+            .take_while(|item| {
+                super::menu::ITEMS
+                    .iter()
+                    .any(|def| def.group == 0 && def.action == item.id)
+            })
+            .count();
         let MenuPosition::Pointer { x, y } = menu.position;
         let x = px(x).max(px(8.)).min(viewport.width - px(258.));
         let y = px(y).max(px(8.)).min(viewport.height - height - px(8.));
@@ -71,7 +85,7 @@ impl PlayerView {
             .rounded(px(12.))
             .border_1()
             .border_color(palette.line)
-            .bg(palette.strong)
+            .bg(palette.menu)
             .p_1()
             .occlude()
             .child(
@@ -82,12 +96,7 @@ impl PlayerView {
                     .children({
                         let mut rows = menu.items.iter().map(|item| {
                             if item.divider {
-                                return div()
-                                    .h(px(1.))
-                                    .my_1()
-                                    .mx_2()
-                                    .bg(palette.line)
-                                    .into_any_element();
+                                return menu_divider(palette);
                             }
                             let mut entry = row(item_id("context-item", &item.id), palette, false)
                                 .gap_2()
@@ -117,7 +126,15 @@ impl PlayerView {
                                 .into_any_element()
                         });
                         let mut entries = rows.by_ref().take(split).collect::<Vec<_>>();
-                        entries.extend(extra);
+                        if !extra.is_empty() {
+                            if split > 0 {
+                                entries.push(menu_divider(palette));
+                            }
+                            entries.extend(extra);
+                            if split == 0 {
+                                entries.push(menu_divider(palette));
+                            }
+                        }
                         entries.extend(rows);
                         entries
                     }),

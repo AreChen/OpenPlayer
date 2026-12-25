@@ -39,7 +39,9 @@ const REPOSITORY: &str = "https://github.com/AreChen/OpenPlayer";
 const RELEASES: &str = "https://github.com/AreChen/OpenPlayer/releases";
 const CONTRIBUTORS: &str = "https://github.com/AreChen/OpenPlayer/graphs/contributors";
 const LICENSE: &str = "https://github.com/AreChen/OpenPlayer/blob/main/LICENSE";
-const DEFAULT_THEME: &str = "studio-dark";
+use super::preferences::{APPEARANCE, LAYOUT};
+use crate::player::theme::catalog;
+use crate::player::window_layout::placement::Layout;
 
 impl Controller {
     pub(super) fn version(&mut self) {
@@ -69,6 +71,14 @@ impl Controller {
                 .filter(|value| value.is_finite())
                 .map_or(default, |value| value.clamp(0., 1.))
         };
+        self.ui.layout = stored
+            .get(LAYOUT)
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
+        self.ui.opacity_custom = [
+            stored.contains_key(TITLEBAR_OPACITY),
+            stored.contains_key(TRANSPORT_OPACITY),
+        ];
         self.ui.titlebar_opacity = opacity(TITLEBAR_OPACITY, DEFAULT_TITLEBAR_OPACITY);
         self.ui.transport_opacity = opacity(TRANSPORT_OPACITY, DEFAULT_TRANSPORT_OPACITY);
         self.ui.language = stored
@@ -119,6 +129,9 @@ impl Controller {
             .get(PLUGIN_PLAYBACK_CONTROLS)
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
+        self.ui.menu = super::super::menu::Preferences::restore(
+            stored.get(super::preferences::MENU).map(String::as_str),
+        );
         self.hidden_native_playback_controls = stored
             .get(NATIVE_PLAYBACK_CONTROLS)
             .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
@@ -164,12 +177,11 @@ impl Controller {
         ]
         .map(str::to_owned)
         .into();
-        self.ui.theme_id = Some(DEFAULT_THEME.into());
-        self.ui.themes = Arc::new([Theme {
-            id: DEFAULT_THEME.into(),
-            name: "Studio Dark".into(),
-            accent: "#caa05d".into(),
-        }]);
+        self.ui.themes = catalog::builtins().into();
+        self.ui.choice = stored
+            .get(APPEARANCE)
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
         self.refresh_appearance();
     }
 
@@ -219,12 +231,96 @@ impl Controller {
         Ok(())
     }
 
+    pub(in crate::player) fn set_layout(&mut self, layout: Layout) {
+        if self.ui.layout == layout {
+            return;
+        }
+        if let Ok(value) = serde_json::to_string(&layout) {
+            self.preferences.set(LAYOUT, Some(value));
+            self.ui.layout = layout;
+            self.schedule_settings();
+        }
+    }
+
+    pub(in crate::player) fn replace_themes(&mut self, installed: Vec<Theme>) {
+        let mut themes = catalog::builtins();
+        themes.extend(installed);
+        self.ui.themes = themes.into();
+        self.refresh_appearance();
+    }
+
+    pub(in crate::player) fn system_theme(&mut self, appearance: gpui::WindowAppearance) {
+        let light = matches!(
+            appearance,
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+        );
+        if self.ui.system_light != light {
+            self.ui.system_light = light;
+            if self.ui.choice.selected == "system" {
+                self.refresh_appearance();
+            }
+        }
+    }
+
+    pub(in crate::player) fn preview_theme(
+        &mut self,
+        preview: Option<Arc<openplayer_plugin_runtime::theme::ThemeBundle>>,
+    ) {
+        self.ui.preview_theme = preview;
+        self.refresh_appearance();
+    }
+
     fn refresh_appearance(&mut self) {
-        self.ui.appearance = self.ui.accent_override.as_ref().map(|accent| {
-            [("--accent".to_string(), accent.clone())]
+        let Some(active) = self.ui.choice.active(self.ui.system_light, &self.ui.themes) else {
+            return;
+        };
+        self.ui.theme_id = Some(active.id.clone());
+        let mut tokens = catalog::tokens(self.ui.preview_theme.as_ref().unwrap_or(&active.bundle));
+        if self.ui.preview_theme.is_none() {
+            for (flag, key) in self
+                .ui
+                .opacity_custom
                 .into_iter()
-                .collect()
-        });
+                .zip(["titlebarOpacity", "transportOpacity"])
+            {
+                if flag {
+                    tokens.remove(key);
+                }
+            }
+            if let Some(accent) = self.ui.accent_override.as_ref() {
+                tokens.insert("--accent".into(), accent.clone());
+            }
+            if let Some(alpha) = self.ui.choice.panel_opacity {
+                tokens.insert("panelOpacity".into(), alpha.to_string());
+            }
+        }
+        self.ui.appearance = Some(Arc::new(tokens));
+        self.ui.appearance_generation = self.ui.appearance_generation.wrapping_add(1);
+    }
+
+    pub(in crate::player) fn change_theme(&mut self, choice: catalog::Choice) -> Result<()> {
+        if choice
+            .panel_opacity
+            .is_some_and(|v| !(0.0..=1.0).contains(&v))
+            || [&choice.dark, &choice.light, &choice.selected]
+                .into_iter()
+                .chain(choice.icons.iter())
+                .any(|s| s.len() > 96 || s.is_empty())
+        {
+            return Err(anyhow!("Invalid theme settings"));
+        }
+        let selected = choice.selected != self.ui.choice.selected;
+        self.preferences
+            .set(APPEARANCE, Some(serde_json::to_string(&choice)?));
+        self.ui.choice = choice;
+        self.ui.preview_theme = None;
+        if selected {
+            self.ui.accent_override = None;
+            self.preferences.set(ACCENT, None);
+        }
+        self.refresh_appearance();
+        self.schedule_settings();
+        Ok(())
     }
 
     fn set_accent(&mut self, color: Option<&str>) -> Result<()> {
@@ -248,6 +344,8 @@ impl Controller {
             self.ui.transport_opacity = opacity;
         }
         self.preferences.set(key, Some(opacity.to_string()));
+        self.ui.opacity_custom[usize::from(key != TITLEBAR_OPACITY)] = true;
+        self.refresh_appearance();
         self.schedule_settings();
     }
 
@@ -273,149 +371,31 @@ impl Controller {
     }
 
     fn context_menu(&mut self, position: MenuPosition) {
-        struct Row<'a> {
-            action: &'a str,
-            label: &'a str,
-            icon: &'a str,
-            shortcut: Option<&'a str>,
-            enabled: bool,
-        }
-
-        let loaded = self.ui.loaded;
-        let fit_window = self.ui.video_aspect_ratio.map(|_| Row {
-            action: "fitWindowToVideo",
-            label: "fitWindowToVideo",
-            icon: "restore",
-            shortcut: Some("fitWindowToVideo"),
-            enabled: true,
-        });
-        let mut items = Vec::with_capacity(18);
-        let groups = [
-            vec![
-                Row {
-                    action: "openMedia",
-                    label: "openMedia",
-                    icon: "folder",
-                    shortcut: Some("openMedia"),
-                    enabled: true,
-                },
-                Row {
-                    action: "appendFiles",
-                    label: "appendFiles",
-                    icon: "folderAdd",
-                    shortcut: None,
-                    enabled: true,
-                },
-                Row {
-                    action: "appendFolder",
-                    label: "appendFolder",
-                    icon: "folderAdd",
-                    shortcut: None,
-                    enabled: true,
-                },
-                Row {
-                    action: "openNetworkStream",
-                    label: "openNetworkStream",
-                    icon: "stream",
-                    shortcut: None,
-                    enabled: true,
-                },
-            ],
-            vec![
-                Row {
-                    action: "togglePlayback",
-                    label: if self.ui.playing { "pause" } else { "play" },
-                    icon: if self.ui.playing { "pause" } else { "play" },
-                    shortcut: Some("togglePlayback"),
-                    enabled: true,
-                },
-                Row {
-                    action: "stopPlayback",
-                    label: "stop",
-                    icon: "stop",
-                    shortcut: None,
-                    enabled: loaded,
-                },
-                Row {
-                    action: "restartPlayback",
-                    label: "restart",
-                    icon: "restart",
-                    shortcut: Some("restart"),
-                    enabled: loaded,
-                },
-                Row {
-                    action: "toggleTracks",
-                    label: "tracksSubtitles",
-                    icon: "mediaTracks",
-                    shortcut: None,
-                    enabled: true,
-                },
-                Row {
-                    action: "togglePlaylist",
-                    label: "playlist",
-                    icon: "list",
-                    shortcut: Some("togglePlaylist"),
-                    enabled: true,
-                },
-                Row {
-                    action: "openFileLocation",
-                    label: "openFileLocation",
-                    icon: "folder",
-                    shortcut: None,
-                    enabled: self.current.as_ref().is_some_and(|media| !media.network),
-                },
-                Row {
-                    action: "mediaProperties",
-                    label: "mediaProperties",
-                    icon: "info",
-                    shortcut: None,
-                    enabled: loaded,
-                },
-            ]
-            .into_iter()
-            .chain(fit_window)
-            .collect(),
-            vec![
-                Row {
-                    action: "toggleFullscreen",
-                    label: "fullscreen",
-                    icon: "fullscreen",
-                    shortcut: Some("toggleFullscreen"),
-                    enabled: true,
-                },
-                Row {
-                    action: "toggleAlwaysOnTop",
-                    label: "alwaysOnTop",
-                    icon: "pin",
-                    shortcut: Some("toggleAlwaysOnTop"),
-                    enabled: !cfg!(target_os = "linux")
-                        || std::env::var_os("WAYLAND_DISPLAY").is_none(),
-                },
-                Row {
-                    action: "openPlugins",
-                    label: "plugins",
-                    icon: "plugin",
-                    shortcut: None,
-                    enabled: true,
-                },
-                Row {
-                    action: "openSettings",
-                    label: "settings",
-                    icon: "settings",
-                    shortcut: Some("openSettings"),
-                    enabled: true,
-                },
-                Row {
-                    action: "closeWindow",
-                    label: "closeWindow",
-                    icon: "close",
-                    shortcut: None,
-                    enabled: true,
-                },
-            ],
-        ];
-        for (index, group) in groups.into_iter().enumerate() {
-            if index != 0 {
+        let mut items = Vec::new();
+        let mut previous = None;
+        for row in super::super::menu::ITEMS {
+            if !self.ui.menu.visible(row.action) {
+                continue;
+            }
+            let enabled = match row.action {
+                "openFileLocation" => self.current.as_ref().is_some_and(|media| !media.network),
+                "stopPlayback" | "restartPlayback" | "mediaProperties" => self.ui.loaded,
+                "fitWindowToVideo" => self.ui.video_aspect_ratio.is_some(),
+                "toggleAlwaysOnTop" => {
+                    !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none()
+                }
+                _ => true,
+            };
+            if !enabled
+                && matches!(
+                    row.action,
+                    "openFileLocation" | "mediaProperties" | "fitWindowToVideo"
+                )
+            {
+                continue;
+            }
+            let index = row.group;
+            if previous.replace(index).is_some_and(|last| last != index) {
                 items.push(MenuItem {
                     id: format!("divider-{index}"),
                     label: None,
@@ -425,21 +405,23 @@ impl Controller {
                     divider: true,
                 });
             }
-            items.extend(group.into_iter().map(|row| {
-                MenuItem {
-                    id: row.action.into(),
-                    label: Some(
-                        locale::label(&self.ui.language, &format!("contextMenu.{}", row.label))
-                            .into(),
-                    ),
-                    icon: Some(row.icon.into()),
-                    shortcut: row
-                        .shortcut
-                        .and_then(|action| self.ui.shortcut_bindings.get(action).cloned()),
-                    disabled: !row.enabled,
-                    divider: false,
-                }
-            }));
+            let (label, icon) = if row.action == "togglePlayback" && self.ui.playing {
+                ("pause", "pause")
+            } else {
+                (row.label, row.icon)
+            };
+            items.push(MenuItem {
+                id: row.action.into(),
+                label: Some(
+                    locale::label(&self.ui.language, &format!("contextMenu.{label}")).into(),
+                ),
+                icon: Some(icon.into()),
+                shortcut: row
+                    .shortcut
+                    .and_then(|action| self.ui.shortcut_bindings.get(action).cloned()),
+                disabled: !enabled,
+                divider: false,
+            });
         }
         self.ui.context = Some(ContextMenu { position, items });
     }
@@ -656,6 +638,16 @@ impl Controller {
                 self.ui.settings = value.as_str().map(str::to_owned);
                 self.ui.recording_shortcut = None;
             }
+            "toggleMenuItem" | "resetMenu" => {
+                if kind == "resetMenu" {
+                    self.ui.menu = Default::default();
+                } else if let Some(key) = value.as_str() {
+                    self.ui.menu.toggle(key);
+                }
+                self.preferences
+                    .set(super::preferences::MENU, self.ui.menu.save()?);
+                self.schedule_settings();
+            }
             "toggleNativePlaybackControl" => {
                 if let Some(control) = value.as_str().and_then(NativePlaybackControl::from_action) {
                     self.toggle_native_playback_control(control)?;
@@ -668,8 +660,38 @@ impl Controller {
                 self.preferences.set(PLUGIN_PLAYBACK_CONTROLS, None);
                 self.schedule_settings();
             }
-            "theme" => self.refresh_appearance(),
+            "theme" => {
+                let id = value.as_str().ok_or_else(|| anyhow!("Missing theme ID"))?;
+                let mut choice = self.ui.choice.clone();
+                if id == "system" {
+                    choice.selected = id.into();
+                } else {
+                    let theme = self
+                        .ui
+                        .themes
+                        .iter()
+                        .find(|t| t.id == id)
+                        .ok_or_else(|| anyhow!("Unknown theme"))?;
+                    if theme.bundle.theme.kind == openplayer_plugin_sdk::theme::ThemeKind::Icons {
+                        choice.icons = Some(id.into());
+                    } else {
+                        choice.selected = id.into();
+                    }
+                }
+                self.change_theme(choice)?;
+            }
+            "themeChoice" => self.change_theme(serde_json::from_value(value)?)?,
             "accent" => self.set_accent(value.as_str())?,
+            "rememberLayout" => self.set_layout(Layout {
+                enabled: value.as_bool().unwrap_or(false),
+                ..self.ui.layout.clone()
+            }),
+            "resetLayout" => self.set_layout(Layout::default()),
+            "panelOpacity" => {
+                let mut choice = self.ui.choice.clone();
+                choice.panel_opacity = value.as_f64().map(|v| v as f32);
+                self.change_theme(choice)?;
+            }
             "titlebarOpacity" | "transportOpacity" => {
                 if let Some(opacity) = value.as_f64() {
                     let key = if kind == TITLEBAR_OPACITY {
@@ -691,9 +713,14 @@ impl Controller {
                 }
             }
             "resetAppearance" => {
+                self.change_theme(Default::default())?;
                 self.set_accent(None)?;
                 self.set_opacity(TITLEBAR_OPACITY, DEFAULT_TITLEBAR_OPACITY);
                 self.set_opacity(TRANSPORT_OPACITY, DEFAULT_TRANSPORT_OPACITY);
+                self.ui.opacity_custom = [false; 2];
+                self.preferences.set(TITLEBAR_OPACITY, None);
+                self.preferences.set(TRANSPORT_OPACITY, None);
+                self.refresh_appearance();
             }
             "incognito" | "quietKeyboard" | "timelinePreview" => {
                 if let Some(enabled) = value.as_bool() {
@@ -847,35 +874,10 @@ fn open_parent_directory(media: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn reveal_item(media: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::{
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
-        UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
-    };
-    let name: Vec<_> = media.as_os_str().encode_wide().chain(once(0)).collect();
-    let mut item = ptr::null_mut();
-    // A zero child count selects the absolute item itself in its parent.
-    // Keep the Shell call and PIDL lifetime inside this worker's COM apartment.
-    unsafe {
-        if CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-            return false;
-        }
-        let parsed = SHParseDisplayName(
-            name.as_ptr(),
-            ptr::null_mut(),
-            &mut item,
-            0,
-            ptr::null_mut(),
-        );
-        let selected = parsed >= 0
-            && !item.is_null()
-            && SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0) >= 0;
-        CoTaskMemFree(item.cast());
-        CoUninitialize();
-        selected
-    }
-}
+#[path = "reveal_windows.rs"]
+mod reveal_windows;
+#[cfg(windows)]
+use reveal_windows::reveal_item;
 
 #[cfg(target_os = "macos")]
 fn reveal_item(media: &Path) -> bool {
@@ -912,6 +914,9 @@ fn reveal_item(media: &Path) -> bool {
 
 pub(in crate::player) fn valid_accent(text: &str) -> Option<String> {
     let text = text.trim();
+    if let Some(c) = crate::player::theme::picker::exact(text) {
+        return Some(crate::player::theme::picker::hex(c, false));
+    }
     let value = text.strip_prefix('#').unwrap_or(text);
     (matches!(value.len(), 3 | 6) && value.bytes().all(|digit| digit.is_ascii_hexdigit())).then(
         || {

@@ -2,6 +2,7 @@
 mod extensions;
 mod media;
 pub(super) mod plans;
+mod themes;
 mod tools;
 use super::PlayerView;
 use gpui::Context;
@@ -56,6 +57,8 @@ pub(in crate::player) struct Control {
     deferred_sync: bool,
     generation: Arc<AtomicBool>,
     blocked: bool,
+    draft: Option<themes::Draft>,
+    theme_busy: bool,
     media_busy: bool,
     streams: BTreeMap<String, String>,
     jobs: Vec<std::sync::Weak<AtomicBool>>,
@@ -81,6 +84,8 @@ impl Control {
             message: None,
             generation: Default::default(),
             blocked: false,
+            draft: None,
+            theme_busy: false,
             media_busy: false,
             streams: Default::default(),
             jobs: vec![],
@@ -110,11 +115,20 @@ impl Control {
         }
     }
 
+    pub(super) fn has_theme_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(super) fn editing_theme(&self) -> bool {
+        self.theme_busy
+    }
+
     fn invalidate(&mut self) {
         if let Some(server) = &self.server {
             server.tools_changed();
         }
         self.streams.clear();
+        self.draft = None;
         for job in self.jobs.drain(..).filter_map(|job| job.upgrade()) {
             job.store(true, Ordering::Release)
         }
@@ -216,6 +230,13 @@ impl PlayerView {
             Request::Call { name, arguments } => {
                 if !arguments.is_object() {
                     Err("Expected tool input object".into())
+                } else if name == "theme_design" {
+                    let task = self.design_tool(arguments, cx);
+                    cx.spawn(async move |_, _| {
+                        let _ = response.send(task.await);
+                    })
+                    .detach();
+                    return;
                 } else if name == "player_close" {
                     let Some(delivered) = delivered else { return };
                     if let Err(error) = self.check_control_close(&arguments) {

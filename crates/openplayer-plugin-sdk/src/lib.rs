@@ -11,6 +11,8 @@ pub use export::*;
 #[cfg(feature = "manifest")]
 pub use manifest::*;
 #[cfg(feature = "manifest")]
+pub mod theme;
+#[cfg(feature = "manifest")]
 pub use media::*;
 
 #[cfg(feature = "manifest")]

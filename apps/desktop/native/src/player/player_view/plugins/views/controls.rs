@@ -558,19 +558,28 @@ impl Controls<'_> {
                             .child(div().size(px(18.)).rounded(px(5.)).bg(gpui::rgb(*rgb))),
                     ),
                 );
-                for shift in [16, 8, 0] {
-                    column = column.child(
-                        div().flex().px_1().child(
-                            Range {
-                                min: 0,
-                                max: 255,
-                                step: 1,
-                                value: ((rgb >> shift) & 255) as i32,
-                                channel: Some((*rgb, shift)),
+                if !busy {
+                    let key = format!("guest-{id}");
+
+                    let picker = PlayerView::color_picker(
+                        &key,
+                        gpui::rgb(*rgb),
+                        false,
+                        false,
+                        p,
+                        cx,
+                        move |v, color, done, cx| {
+                            if done {
+                                v.change_control(
+                                    target,
+                                    id.clone(),
+                                    crate::player::theme::picker::hex(color, false),
+                                    cx,
+                                );
                             }
-                            .slider(target, id.clone(), busy, p, cx),
-                        ),
+                        },
                     );
+                    column = column.child(picker);
                 }
                 column
             }

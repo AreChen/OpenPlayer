@@ -505,7 +505,7 @@ impl PlayerView {
                         .items_center()
                         .w_full()
                         .rounded(px(10.))
-                        .bg(palette.control)
+                        .bg(palette.sidebar)
                         .p(px(3.))
                         .gap(px(3.))
                         .when(vertical, |e| e.flex_col().w(px(NAV_WIDTH)).items_start());

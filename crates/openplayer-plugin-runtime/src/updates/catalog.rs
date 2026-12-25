@@ -83,6 +83,40 @@ impl LocalPackage {
         Ok(())
     }
 
+    /// An independent, validated local archive. No guest code or external files.
+    pub fn export_theme(
+        manifest: &PluginManifest,
+        theme: &crate::theme::ThemeBundle,
+        path: &Path,
+    ) -> Result<()> {
+        ensure!(
+            manifest.runtime == Some(Runtime::Theme),
+            "Expected a theme manifest"
+        );
+        let data = theme.encode()?;
+        let mut file =
+            tempfile::NamedTempFile::new_in(path.parent().context("Missing destination folder")?)?;
+        let mut zip = zip::ZipWriter::new(file.as_file_mut());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("plugin.opplugin.json", opts)?;
+        zip.write_all(&manifest_bytes(manifest)?)?;
+        zip.start_file("plugin.optheme", opts)?;
+        zip.write_all(&data)?;
+        zip.finish()?.sync_all()?;
+        Self::read(file.path())?;
+        file.persist_noclobber(path)?;
+        Ok(())
+    }
+
+    pub fn theme(&self) -> Result<Option<crate::theme::ThemeBundle>> {
+        if self.manifest.runtime != Some(Runtime::Theme) {
+            return Ok(None);
+        }
+        crate::theme::ThemeBundle::decode(self.module.as_deref().context("Missing theme")?)
+            .map(Some)
+    }
+
     /// Retain the manifest and content identity instead of every decoded
     /// module when a user drops several packages at once.
     pub fn review(&self) -> Result<String> {

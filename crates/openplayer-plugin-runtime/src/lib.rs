@@ -1,6 +1,7 @@
 //! API 2 and 3 package discovery and permission-checked action dispatch.
 pub mod network;
 pub mod service;
+pub mod theme;
 mod tools;
 mod updates;
 mod views;
@@ -26,7 +27,7 @@ const MAX_MANIFEST: usize = 64 * 1024;
 const MAX_SKILL: usize = 64 * 1024;
 const MAX_SERVICE: usize = 16 * 1024 * 1024;
 fn module_limit(runtime: Option<Runtime>) -> usize {
-    if runtime == Some(Runtime::Service) {
+    if matches!(runtime, Some(Runtime::Service | Runtime::Theme)) {
         MAX_SERVICE
     } else {
         MAX_WASM
@@ -114,6 +115,7 @@ struct Package {
     skill: Option<String>,
     guest: Option<Guest>,
     native: Option<Arc<[u8]>>,
+    theme: Option<Arc<theme::ThemeBundle>>,
     bundled: bool,
     approval_key: String,
 }
@@ -155,6 +157,14 @@ impl Package {
         };
         let view = views::check_host(&manifest)?;
         let mut wasm = wasm;
+        let theme = if manifest.runtime == Some(Runtime::Theme) {
+            let bytes = wasm.take().ok_or("Missing theme assets")?;
+            Some(Arc::new(
+                theme::ThemeBundle::decode(&bytes).map_err(|e| format!("{e:#}"))?,
+            ))
+        } else {
+            None
+        };
         let native = if matches!(manifest.runtime, Some(Runtime::Native | Runtime::Service)) {
             let code = wasm.take().ok_or("missing native module")?;
             check_module(&manifest, &code)?;
@@ -171,6 +181,7 @@ impl Package {
             manifest,
             skill,
             native,
+            theme,
             guest,
             bundled,
             approval_key,
@@ -194,6 +205,10 @@ pub struct PluginRegistry {
 }
 
 impl PluginRegistry {
+    pub fn theme(&self, id: &str) -> Option<Arc<theme::ThemeBundle>> {
+        self.packages.get(id)?.theme.clone()
+    }
+
     /// Load packaged plugins and take a snapshot of the user directory. Editors
     /// may replace its contents while OpenPlayer is running; a rescan picks up
     /// changes without modifying a previously approved snapshot.
@@ -540,6 +555,9 @@ fn check_native(code: &[u8]) -> Result<(), String> {
 
 fn check_module(manifest: &PluginManifest, code: &[u8]) -> Result<(), String> {
     match manifest.runtime {
+        Some(Runtime::Theme) => theme::ThemeBundle::decode(code)
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}")),
         Some(Runtime::Native) => check_native(code),
         Some(Runtime::Service) => service::validate(code),
         Some(Runtime::Wasm) => {

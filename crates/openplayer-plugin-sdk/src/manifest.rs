@@ -342,11 +342,14 @@ pub enum Runtime {
     Wasm,
     Native,
     Service,
+    /// Passive resource payload. Never passed to a guest loader.
+    Theme,
 }
 
 impl Runtime {
     pub const fn extension(self) -> &'static str {
         match self {
+            Self::Theme => "optheme",
             Self::Wasm => "wasm",
             Self::Native => "dll",
             Self::Service => {
@@ -576,7 +579,10 @@ impl PluginManifest {
         {
             return Err("expected distinct, supported plugin platforms".into());
         }
-        if !self.name.valid() || !(1..=32).contains(&self.actions.len()) {
+        if !self.name.valid()
+            || self.actions.len() > 32
+            || (self.actions.is_empty() != (self.runtime == Some(Runtime::Theme)))
+        {
             return Err("expected a localized plugin name and 1–32 actions".into());
         }
         if self
@@ -601,6 +607,32 @@ impl PluginManifest {
             return Err(
                 "expected a GitHub owner, repository and .opplugin.json release asset".into(),
             );
+        }
+        if self.runtime == Some(Runtime::Theme) {
+            self.validate_extensions()?;
+            if self.api_version != crate::API_VERSION_3
+                || self.minimum_host_version.as_deref().is_none_or(|v| {
+                    !semver::Version::parse(v).is_ok_and(|v| v >= semver::Version::new(3, 7, 0))
+                })
+                || self.ai.as_ref().is_some_and(|ai| ai.supported)
+                || !self.permissions.is_empty()
+                || !self.tools.is_empty()
+                || !self.provides.is_empty()
+                || !self.requires.is_empty()
+                || !self.settings.is_empty()
+                || !self.video_settings.is_empty()
+                || !self.media_sources.is_empty()
+                || !self.frame_generation_factors.is_empty()
+                || self.playback_control.is_some()
+                || !self.panel_contributions.is_empty()
+                || self.panel_opacity.is_some()
+                || self.icon_path.is_some()
+            {
+                return Err(
+                    "Themes require API 3, host >= 3.7.0 and no executable contributions".into(),
+                );
+            }
+            return Ok(());
         }
         crate::settings::validate(self)?;
         let service = self.runtime == Some(Runtime::Service);

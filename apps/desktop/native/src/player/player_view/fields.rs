@@ -98,7 +98,7 @@ impl PlayerView {
                 el.w_full().flex_none()
             })
             .h(px(34.))
-            .bg(p.control)
+            .bg(p.input)
             .border_1()
             .border_color(if invalid {
                 p.danger
@@ -108,7 +108,7 @@ impl PlayerView {
                 p.line
             })
             .rounded_md()
-            .hover(move |s| s.border_color(p.accent))
+            .hover(move |s| s.border_color(p.focus))
             .child(input_field(input, Some(self.ui.label(placeholder)), p, cx))
     }
 

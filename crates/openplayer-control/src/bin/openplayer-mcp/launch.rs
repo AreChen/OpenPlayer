@@ -75,7 +75,7 @@ pub async fn tools(profile: &Path) -> Value {
     tools.push(json!({"name":INSTANCES,"description":"List controllable instances, IDs and playback summaries without launching a player.",
         "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
     tools.push(json!({"name":NAME,"description":"Start OpenPlayer or reuse the only instance. Set newInstance=true for another independent player. Use the returned instanceId on subsequent calls.",
-        "inputSchema":{"type":"object","properties":{"newInstance":{"type":"boolean","default":false}},"additionalProperties":false}}));
+        "inputSchema":{"type":"object","properties":{"newInstance":{"type":"boolean","default":false},"window":{"type":"object","properties":catalog::window_properties(),"additionalProperties":false}},"additionalProperties":false}}));
     Value::Array(tools)
 }
 
@@ -136,8 +136,25 @@ pub async fn route(profile: &Path, name: &str, mut arguments: Value) -> Reply {
 
 pub async fn call(profile: &Path, arguments: &Value) -> Reply {
     let args = arguments.as_object().ok_or("Expected an object")?;
-    if args.keys().any(|k| k != "newInstance") {
-        return Err("Only newInstance is supported".into());
+    if args
+        .keys()
+        .any(|k| !matches!(k.as_str(), "newInstance" | "window"))
+    {
+        return Err("Expected newInstance or window".into());
+    }
+    if let Some(window) = args.get("window") {
+        let props = catalog::window_properties();
+        if !window.as_object().is_some_and(|o| {
+            o.iter().all(|(k, v)| match k.as_str() {
+                "displayId" => v.is_string(),
+                "state" => props[k]["enum"].as_array().unwrap().contains(v),
+                "width" | "height" => v.as_f64().is_some_and(|v| v > 0.),
+                "x" | "y" => v.is_number(),
+                _ => false,
+            })
+        }) {
+            return Err("Invalid window layout".into());
+        }
     }
     let new_instance = match args.get("newInstance") {
         None => false,
@@ -147,9 +164,17 @@ pub async fn call(profile: &Path, arguments: &Value) -> Reply {
     if !launch_enabled(profile) {
         return Err(DISABLED.into());
     }
-    timeout(Duration::from_secs(20), start(profile,new_instance))
+    let mut result=timeout(Duration::from_secs(20), start(profile,new_instance))
         .await
-        .map_err(|_| "OpenPlayer did not become ready within 20 seconds. Check the desktop before retrying.")?
+        .map_err(|_| "OpenPlayer did not become ready within 20 seconds. Check the desktop before retrying.")??;
+    if let Some(mut placement) = args.get("window").cloned() {
+        placement["instanceId"] = result["instanceId"].clone();
+        match route(profile, "window_set", placement).await {
+            Ok(window) => result["window"] = window,
+            Err(e) => result["windowError"] = json!(e),
+        }
+    }
+    Ok(result)
 }
 
 async fn launch_lock(profile: &Path) -> io::Result<File> {

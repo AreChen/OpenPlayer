@@ -3,7 +3,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use anyhow::{Context, Result, bail};
 #[cfg(windows)]
 use gpui::Window;
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, TitlebarOptions, WindowOptions};
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -14,6 +14,7 @@ mod frame_read;
 mod interaction;
 mod locale;
 mod media_info;
+mod menu;
 mod motion;
 mod panels;
 #[cfg(windows)]
@@ -38,6 +39,8 @@ mod video;
 #[path = "video_unix.rs"]
 mod video;
 mod widgets;
+#[cfg(windows)]
+mod window_corners;
 mod window_layout;
 
 use self::{controller::Controller, player_view::PlayerView, video::VideoRenderer};
@@ -218,12 +221,18 @@ fn run_player() -> Result<()> {
         rx
     };
     app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
+        let controller = Controller::new(Vec::new());
+        let (bounds, display_id) = window_layout::placement::launch(
+            &controller.snapshot().layout,
+            stream.is_some() || startup_files.is_some(),
+            cx,
+        );
         let window = cx.open_window(
             WindowOptions {
                 // A visible video must retain its presentation cadence after focus changes.
                 inactive_frame_interval: None,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
+                display_id,
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(gpui::WindowDecorations::Client),
                 #[cfg(target_os = "macos")]
@@ -239,6 +248,8 @@ fn run_player() -> Result<()> {
             move |window, cx| {
                 #[cfg(target_os = "macos")]
                 window.set_native_titlebar_visibility(false);
+                #[cfg(windows)]
+                window_corners::attach(window);
                 let main_id = gpui::Window::window_handle(window).window_id();
                 cx.on_window_closed(move |cx, id| {
                     if id == main_id {
@@ -246,7 +257,6 @@ fn run_player() -> Result<()> {
                     }
                 })
                 .detach();
-                let controller = Controller::new(Vec::new());
                 cx.new(|cx| {
                     let mut player = PlayerView::new(
                         options.adapter,

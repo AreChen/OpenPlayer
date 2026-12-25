@@ -55,3 +55,48 @@ fn set_level(handle: RawWindowHandle, above: bool) -> anyhow::Result<()> {
     conn.flush()?;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+pub(super) fn place(window: &Window, x: f32, y: f32, _height: f32) -> anyhow::Result<()> {
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt},
+    };
+    let xid = match HasWindowHandle::window_handle(window)?.as_raw() {
+        RawWindowHandle::Xcb(h) => h.window.get(),
+        RawWindowHandle::Xlib(h) => u32::try_from(h.window)?,
+        _ => return Ok(()),
+    };
+    let (conn, _) = x11rb::connect(None)?;
+    let scale = window.scale_factor();
+    conn.configure_window(
+        xid,
+        &ConfigureWindowAux::new()
+            .x((x * scale).round() as i32)
+            .y((y * scale).round() as i32),
+    )?
+    .check()?;
+    conn.flush()?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn place(window: &Window, x: f32, y: f32, _height: f32) -> anyhow::Result<()> {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use objc2_core_foundation::{CGPoint, CGRect};
+    let RawWindowHandle::AppKit(view) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        anyhow::bail!("Missing AppKit window")
+    };
+    // GPUI's top-left is relative to the primary display, AppKit uses its bottom-left.
+    unsafe {
+        let native: *mut AnyObject = msg_send![view.ns_view.cast::<AnyObject>().as_ref(), window];
+        let window = native
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Missing NSWindow"))?;
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        let primary: *mut AnyObject = msg_send![screens, firstObject];
+        let frame: CGRect = msg_send![primary, frame];
+        let _: () = msg_send![window,setFrameTopLeftPoint:CGPoint::new(x as f64,frame.size.height-y as f64)];
+    }
+    Ok(())
+}

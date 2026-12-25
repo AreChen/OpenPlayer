@@ -134,7 +134,7 @@ impl PlayerView {
 pub(super) const OFFICIAL: &str = "AreChen/openplayer-plugins";
 pub(super) const SOURCES: &str = "center:repositories";
 
-const CATEGORIES: [&str; 7] = [
+const CATEGORIES: [&str; 8] = [
     "all",
     "ai",
     "subtitles",
@@ -142,9 +142,13 @@ const CATEGORIES: [&str; 7] = [
     "capture",
     "stream",
     "tools",
+    "themes",
 ];
 
 fn categories(plugin: &PluginManifest) -> Vec<&'static str> {
+    if plugin.runtime == Some(Runtime::Theme) {
+        return vec!["themes"];
+    }
     use openplayer_plugin_sdk::Permission::*;
     let has = |permission| plugin.permissions.contains(&permission);
     let mut tags = Vec::new();
@@ -387,6 +391,10 @@ impl PlayerView {
             state.confirm = None;
         }
         match op {
+            "useTheme" => {
+                self.send("theme", json!(id), cx);
+                return;
+            }
             "sources" => state.show_sources = !state.show_sources,
             "platforms" => state.show_all_platforms = !state.show_all_platforms,
             "category" => {
@@ -1018,6 +1026,9 @@ impl PlayerView {
                     .text_color(p.muted)
                     .child(compatibility(plugin)),
             )
+            .when(self.ui.themes.iter().any(|t| t.id == *id), |row| {
+                row.child(b("useTheme", "design.apply"))
+            })
             .when(reg.updated(id), |row| {
                 row.child(b("rollback", "center.rollback"))
             })
@@ -1057,6 +1068,7 @@ fn compatibility(m: &PluginManifest) -> String {
         .unwrap_or_else(|_| "—".into());
     let engine = match m.runtime {
         Some(Runtime::Wasm) => "Wasm",
+        Some(Runtime::Theme) => "Theme",
         Some(Runtime::Native) => "Native · Win64",
         Some(Runtime::Service) => "Service",
         None if m.api_version == 3 => "API 3",

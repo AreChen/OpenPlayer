@@ -1,9 +1,17 @@
+pub(super) mod catalog;
+pub(super) mod design;
+pub(super) mod icons;
+mod system_icon;
+pub(super) fn keys() -> Vec<String> {
+    ICON_PATHS.keys().cloned().collect()
+}
+pub(super) mod picker;
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
-use gpui::{AssetSource, Rgba, SharedString, Svg, prelude::*, px, rgba, svg};
+use gpui::{AnyElement, AssetSource, Rgba, SharedString, prelude::*, px, rgba, svg};
 use serde::Deserialize;
 
-const LOGO: &str = "openplayer-logo-transparent.svg";
+pub(super) const LOGO: &str = "openplayer-logo-transparent.svg";
 const LOGO_SVG: &[u8] = include_bytes!("../../icons/openplayer-logo-transparent.svg");
 
 #[derive(Deserialize)]
@@ -74,15 +82,72 @@ impl AssetSource for Assets {
     }
 }
 
-pub(super) fn icon(name: impl Into<SharedString>, color: Rgba, size: f32) -> Svg {
+pub(super) fn icon(name: impl Into<SharedString>, color: Rgba, size: f32) -> AnyElement {
+    let name = name.into();
+    let (key, fallback) = name.split_once('|').unwrap_or((&name, &name));
+    let key = if key == LOGO { "logo" } else { key };
+    let image = icons::lookup(key, color)
+        .or_else(|| {
+            (fallback == LOGO)
+                .then(|| icons::lookup("logo", color))
+                .flatten()
+        })
+        .or_else(|| {
+            key.strip_prefix("plugin:")
+                .and_then(|id| id.split_once(':'))
+                .and_then(|(id, _)| icons::lookup(&format!("plugin:{id}:icon"), color))
+        })
+        .or_else(|| {
+            (fallback != key)
+                .then(|| icons::lookup(fallback, color))
+                .flatten()
+        });
+    if let Some(image) = image {
+        return gpui::img(image)
+            .object_fit(gpui::ObjectFit::Contain)
+            .size(px(size))
+            .flex_none()
+            .into_any_element();
+    }
+    let path = if fallback == name.as_ref() {
+        name
+    } else {
+        SharedString::from(fallback.to_owned())
+    };
     svg()
-        .path(name)
+        .path(path)
         .size(px(size))
         .flex_none()
         .text_color(color)
+        .into_any_element()
 }
 
-pub(super) fn logo(accent: Rgba, size: f32) -> Svg {
+pub(super) fn caret(color: Rgba, angle: f32) -> AnyElement {
+    if icons::lookup("chevronRight", color).is_some() {
+        return icon(
+            if angle > std::f32::consts::FRAC_PI_4 {
+                "chevronDown"
+            } else {
+                "chevronRight"
+            },
+            color,
+            13.,
+        );
+    }
+    svg()
+        .path("chevronRight")
+        .size(px(13.))
+        .flex_none()
+        .text_color(color)
+        .with_transformation(gpui::Transformation::rotate(gpui::radians(angle)))
+        .into_any_element()
+}
+
+pub(super) fn about_logo(accent: Rgba, size: f32) -> AnyElement {
+    icon(format!("aboutLogo|{LOGO}"), accent, size)
+}
+
+pub(super) fn logo(accent: Rgba, size: f32) -> AnyElement {
     icon(LOGO, accent, size)
 }
 
@@ -102,12 +167,51 @@ pub(super) struct Palette {
     pub danger: Rgba,
     pub line: Rgba,
     pub control: Rgba,
+    pub hover: Rgba,
+    pub pressed: Rgba,
+    pub selected: Option<Rgba>,
+    pub disabled: Rgba,
+    pub warning: Rgba,
+    pub success: Rgba,
+    pub progress: Rgba,
+    pub thumb: Rgba,
+    pub volume: Rgba,
+    pub sidebar: Rgba,
+    pub card: Rgba,
+    pub input: Rgba,
+    pub menu: Rgba,
+    pub tooltip: Rgba,
+    pub overlay: Rgba,
+    pub on_accent: Rgba,
+    pub focus: Rgba,
+    pub radius: f32,
+    pub border: f32,
+    pub shadow: f32,
+    pub track: f32,
+    pub knob: f32,
+    pub plugin_panel: Rgba,
 }
 
 impl Palette {
+    pub(super) fn elevation(self) -> Vec<gpui::BoxShadow> {
+        if self.shadow == 0. {
+            return Vec::new();
+        }
+        vec![gpui::BoxShadow {
+            inset: false,
+            offset: gpui::point(px(0.), px(self.shadow * 0.33)),
+            blur_radius: px(self.shadow),
+            spread_radius: px(0.),
+            color: rgba(0x0000004d).into(),
+        }]
+    }
+
     // Composite the selected tint over the control surface, so an active button
     // remains legible on bright video without darkening the entire panel.
     pub(super) fn selected_control(self) -> Rgba {
+        if let Some(c) = self.selected {
+            return c;
+        }
         let tint = self.accent_soft;
         let base = self.control;
         let a = tint.a + (1. - tint.a) * base.a;
@@ -131,20 +235,63 @@ impl Palette {
                 .and_then(|value| parse(value))
                 .unwrap_or_else(|| rgba(fallback))
         };
+        let custom = |k: &str| tokens.and_then(|t| t.get(k)).and_then(|s| parse(s));
+        let metric = |k: &str, v: f32| {
+            tokens
+                .and_then(|t| t.get(k))
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|n| n.is_finite())
+                .unwrap_or(v)
+        };
         let accent = color("--accent", 0xcaa05dff);
         let panel = color("--panel", 0x080a0cb8);
         let strong = color("--panel-strong", 0x080a0ce0);
+        let control = color("--control", 0x121519b8);
+        let surface = color("--surface", 0x050607ff);
+        let transport = Rgba {
+            a: metric("transportOpacity", transport_opacity.clamp(0., 1.) as f32),
+            ..custom("--transport").unwrap_or(strong)
+        };
         Self {
-            surface: color("--surface", 0x050607ff),
+            surface,
+            hover: custom("--hover").unwrap_or(Rgba { a: 0.26, ..accent }),
+            pressed: custom("--pressed").unwrap_or(Rgba { a: 0.38, ..accent }),
+            selected: custom("--selected"),
+            disabled: color("--disabled", 0x999999aa),
+            warning: color("--warning", 0xf8b961ff),
+            success: color("--success", 0x59c79aff),
+            progress: custom("--progress").unwrap_or(accent),
+            thumb: custom("--thumb").unwrap_or(accent),
+            volume: custom("--volume").unwrap_or(accent),
+            sidebar: custom("--sidebar").unwrap_or(surface),
+            card: custom("--card").unwrap_or(control),
+            input: custom("--input").unwrap_or(control),
+            menu: custom("--menu").unwrap_or(strong),
+            tooltip: custom("--tooltip").unwrap_or(Rgba { a: 1., ..surface }),
+            overlay: color("--overlay", 0x0c0e10a3),
+            on_accent: custom("--onAccent").unwrap_or_else(|| {
+                if luminance(accent) > 0.179 {
+                    rgba(0x08090bff)
+                } else {
+                    rgba(0xffffffff)
+                }
+            }),
+            focus: custom("--focus").unwrap_or(accent),
+            radius: metric("radius", 9.),
+            border: metric("borderWidth", 1.),
+            shadow: metric("shadow", 9.),
+            track: metric("trackHeight", 4.),
+            knob: metric("thumbSize", 10.),
+            plugin_panel: Rgba {
+                a: metric("panelOpacity", transport.a),
+                ..transport
+            },
             strong,
             titlebar: Rgba {
-                a: titlebar_opacity.clamp(0., 1.) as f32,
-                ..panel
+                a: metric("titlebarOpacity", titlebar_opacity.clamp(0., 1.) as f32),
+                ..custom("--titlebar").unwrap_or(panel)
             },
-            transport: Rgba {
-                a: transport_opacity.clamp(0., 1.) as f32,
-                ..strong
-            },
+            transport,
             text: color("--text", 0xece7ddff),
             muted: color("--muted", 0xccc4b8ff),
             faint: color("--faint", 0xaaa294ff),
@@ -154,9 +301,20 @@ impl Palette {
             accent_border: Rgba { a: 0.42, ..accent },
             danger: color("--danger", 0xd78372ff),
             line: color("--line", 0xece7dd1f),
-            control: color("--control", 0x121519b8),
+            control,
         }
     }
+}
+
+pub(super) fn luminance(c: Rgba) -> f32 {
+    let linear = |x: f32| {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    linear(c.r) * 0.2126 + linear(c.g) * 0.7152 + linear(c.b) * 0.0722
 }
 
 pub(super) fn parse(value: &str) -> Option<Rgba> {
@@ -170,6 +328,7 @@ pub(super) fn parse(value: &str) -> Option<Rgba> {
                 a: 1.,
             }),
             6 => Some(rgba((number << 8) | 255)),
+            8 => Some(rgba(number)),
             _ => None,
         };
     }

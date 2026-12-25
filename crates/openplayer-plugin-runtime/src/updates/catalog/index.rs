@@ -89,7 +89,7 @@ fn service_asset(
 fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
     let index: Index = serde_json::from_slice(bytes)?;
     ensure!(
-        matches!(schema, 2..=4)
+        matches!(schema, 2..=5)
             && index.schema == schema
             && source.eq_ignore_ascii_case(&index.source)
             && (1..=128).contains(&index.entries.len()),
@@ -124,7 +124,7 @@ fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
                 .strip_suffix(PACKAGE_SUFFIX)
                 .context("Invalid catalog filename")?;
             ensure!(
-                schema == 4 || entry.service_modules.is_empty(),
+                schema >= 4 || entry.service_modules.is_empty(),
                 "Unexpected service variants"
             );
             Some(service_asset(
@@ -218,7 +218,7 @@ fn fetch_snapshot(
     source: &str,
     mut get: impl FnMut(u32) -> Result<Option<Vec<u8>>>,
 ) -> Result<Option<Vec<Listing>>> {
-    for schema in [4, 3, 2] {
+    for schema in [5, 4, 3, 2] {
         if let Some(bytes) = get(schema)? {
             let entries = parse(source, schema, &bytes)?;
             if !entries.is_empty() || schema == 2 {
@@ -319,10 +319,12 @@ mod tests {
         doc["schema"] = json!(4);
         assert_eq!(parse(source, 4, &serde_json::to_vec(&doc)?)?.len(), 1);
         assert!(parse(source, 3, &serde_json::to_vec(&doc)?).is_err());
+        doc["schema"] = json!(5);
+        assert_eq!(parse(source, 5, &serde_json::to_vec(&doc)?)?.len(), 1);
         doc["entries"][0]["skill"]["name"] = json!("../test.SKILL.md");
         assert!(
             fetch_snapshot(source, |schema| {
-                assert_eq!(schema, 4);
+                assert_eq!(schema, 5);
                 Ok(Some(serde_json::to_vec(&doc)?))
             })
             .is_err()

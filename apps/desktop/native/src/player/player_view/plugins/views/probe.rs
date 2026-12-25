@@ -188,9 +188,17 @@ pub(in crate::player::player_view) async fn probe_extensions(
             "missing shortcut"
         );
         ensure!(
-            v.plugin_menu_rows(None, cx).len() >= 3,
+            v.plugin_menu_rows(None, cx).is_empty(),
+            "unexpected default menu entry"
+        );
+        for (key, _, _) in v.menu_choices() {
+            v.send("toggleMenuItem", serde_json::json!(key), cx);
+        }
+        ensure!(
+            v.plugin_menu_rows(None, cx).len() >= 2,
             "missing context menu"
         );
+        v.send("resetMenu", serde_json::Value::Null, cx);
         for folder in [true, false] {
             ensure!(
                 v.plugin_menu_rows(Some((std::path::Path::new("C:/sample"), folder)), cx)

@@ -147,3 +147,20 @@ pub(super) async fn probe_search_boxes(
     eprintln!("CADENCE keyboard market=inspector settings=whms");
     Ok(())
 }
+
+pub(super) fn picker_search(
+    input: &Entity<AddressInput>,
+    placeholder: gpui::SharedString,
+    p: crate::player::theme::Palette,
+    cx: &Context<PlayerView>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(32.))
+        .px_2()
+        .rounded(px(8.))
+        .bg(p.control)
+        .child(icon("search", p.muted, 14.))
+        .child(input_field(input, Some(placeholder), p, cx))
+}

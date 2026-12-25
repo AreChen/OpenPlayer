@@ -202,6 +202,9 @@ fn add_guide(path: &Path) -> Result<()> {
 }
 
 fn guest(root: &Path, test: bool, runtime: openplayer_plugin_sdk::Runtime) -> Result<Vec<u8>> {
+    if runtime == openplayer_plugin_sdk::Runtime::Theme {
+        return openplayer_plugin_runtime::theme::ThemeBundle::from_directory(root)?.encode();
+    }
     let cargo = || {
         let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
         cmd.current_dir(root)
@@ -410,6 +413,26 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn static_theme_packages_without_guest_or_skill() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(
+            root.join("manifest.json"),
+            r#"{"apiVersion":3,"runtime":"theme","ai":{"supported":false},"minimumHostVersion":"3.7.0","version":"1.0.0","id":"dev.example.slate","name":{"en":"Slate"},"permissions":[],"actions":[]}"#,
+        )?;
+        fs::write(
+            root.join("theme.json"),
+            r##"{"schemaVersion":1,"kind":"colors","colors":{"accent":"#def"}}"##,
+        )?;
+        let out = root.join("artifacts");
+        build(root, Some(&out), true)?;
+        let bundle = LocalPackage::read(&out.join("dev.example.slate.opplugin"))?
+            .theme()?
+            .unwrap();
+        assert_eq!(bundle.theme.colors["accent"], "#def");
+        Ok(())
+    }
     #[test]
     fn guide_is_required_and_round_trips_in_opt_in_bundle() -> Result<()> {
         let temp = tempfile::tempdir()?;

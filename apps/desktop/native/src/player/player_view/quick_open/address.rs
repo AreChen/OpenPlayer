@@ -124,6 +124,15 @@ impl AddressInput {
         self.move_selection(range.start, range.end, window, cx);
     }
 
+    pub(in crate::player::player_view) fn clear_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        self.replace(0..self.text.len(), "", window, cx);
+    }
+
     pub(in crate::player::player_view) fn text(&self) -> &str {
         &self.text
     }

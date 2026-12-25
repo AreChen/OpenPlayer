@@ -59,7 +59,7 @@ impl Policy {
         Ok(path)
     }
 
-    fn resolve(&self, raw: &str) -> Result<PathBuf, String> {
+    pub(super) fn resolve(&self, raw: &str) -> Result<PathBuf, String> {
         let path = Path::new(raw);
         // Reject traversal and non-local path prefixes before any filesystem access.
         if !path.is_absolute()

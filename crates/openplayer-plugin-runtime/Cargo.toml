@@ -6,6 +6,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+roxmltree = "0.21"
+resvg = {version="0.49",default-features=false}
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 openplayer-plugin-sdk = { path = "../openplayer-plugin-sdk" }
 openplayer-updater = { path = "../openplayer-updater" }
 wasmi = { version = "2.0.3", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }

@@ -3,6 +3,8 @@ mod legacy_shortcuts;
 
 use std::{collections::BTreeMap, path::PathBuf};
 
+pub(super) const LAYOUT: &str = "emptyWindowLayout";
+pub(super) const APPEARANCE: &str = "nativeThemeChoice";
 pub(super) const ACCENT: &str = "accentOverride";
 pub(super) const LANGUAGE: &str = "languageMode";
 pub(super) const INCOGNITO: &str = "incognitoMode";
@@ -20,6 +22,7 @@ pub(super) const MEDIA_BROWSER_OPTIONS: &str = "mediaBrowserOptions";
 pub(super) const PLUGIN_DATA: &str = "nativePluginPreferences";
 pub(super) const PLUGIN_ENABLEMENT: &str = "nativePluginEnablement";
 pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls";
+pub(super) const MENU: &str = "playerMenuOverrides";
 pub(super) const NATIVE_PLAYBACK_CONTROLS: &str = "hiddenNativePlaybackControls";
 pub(super) const EXPORT_QUEUE: &str = "nativeVideoExportQueue";
 pub(super) const CAPTURE_OPTIONS: &str = "nativeCaptureOptions";
@@ -155,6 +158,8 @@ impl Preferences {
             &self.path,
             [
                 ACCENT,
+                APPEARANCE,
+                LAYOUT,
                 LANGUAGE,
                 INCOGNITO,
                 QUIET_KEYBOARD,
@@ -171,6 +176,7 @@ impl Preferences {
                 PLUGIN_ENABLEMENT,
                 PLUGIN_DATA,
                 PLUGIN_PLAYBACK_CONTROLS,
+                MENU,
                 NATIVE_PLAYBACK_CONTROLS,
                 EXPORT_QUEUE,
                 CAPTURE_OPTIONS,

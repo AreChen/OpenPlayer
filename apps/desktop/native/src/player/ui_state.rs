@@ -11,7 +11,12 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UiState {
     pub(super) labels: Arc<Value>,
-    pub(super) appearance: Option<HashMap<String, String>>,
+    pub(super) appearance: Option<Arc<HashMap<String, String>>>,
+    pub(super) choice: super::theme::catalog::Choice,
+    pub(super) layout: super::window_layout::placement::Layout,
+    pub(super) system_light: bool,
+    pub(super) preview_theme: Option<Arc<openplayer_plugin_runtime::theme::ThemeBundle>>,
+    pub(super) appearance_generation: u64,
     pub(super) media: Option<NamedItem>,
     pub(super) audio_only: bool,
     pub(super) audio_codec: Option<String>,
@@ -45,6 +50,7 @@ pub(crate) struct UiState {
     pub(super) queue_index: Option<usize>,
     pub(super) history: Arc<[HistoryEntry]>,
     pub(super) context: Option<ContextMenu>,
+    pub(super) menu: super::menu::Preferences,
     pub(super) settings: Option<String>,
     pub(super) themes: Arc<[Theme]>,
     pub(super) theme_id: Option<String>,
@@ -57,6 +63,7 @@ pub(crate) struct UiState {
     pub(super) mouse: super::interaction::MouseBindings,
     pub(super) hide_delay: u64,
     pub(super) timeline_preview: bool,
+    pub(super) opacity_custom: [bool; 2],
     pub(super) titlebar_opacity: f64,
     pub(super) transport_opacity: f64,
     pub(super) shortcut_bindings: Arc<BTreeMap<String, String>>,
@@ -119,9 +126,9 @@ pub(super) struct LabeledId {
 
 #[derive(Clone, Debug)]
 pub(super) struct Theme {
+    pub bundle: Arc<openplayer_plugin_runtime::theme::ThemeBundle>,
     pub id: String,
     pub name: String,
-    pub accent: String,
 }
 
 #[derive(Clone, Debug)]

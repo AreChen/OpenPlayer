@@ -25,6 +25,7 @@ pub(super) struct Queue {
     finished: bool,
 }
 struct Entry {
+    sample: Option<Box<(crate::player::theme::Palette, &'static str)>>,
     path: PathBuf,
     plugin: Option<(Box<PluginManifest>, String)>,
     status: Status,
@@ -54,14 +55,30 @@ fn read(path: &Path) -> Result<LocalPackage> {
 }
 impl Entry {
     fn inspect(path: PathBuf) -> Self {
-        let result =
-            read(&path).and_then(|pkg| Ok((Box::new(pkg.manifest().clone()), pkg.review()?)));
+        let mut sample = None;
+        let result = read(&path).and_then(|pkg| {
+            if let Some(bundle) = pkg.theme()? {
+                use openplayer_plugin_sdk::theme::ThemeKind;
+                let label = match bundle.theme.kind {
+                    ThemeKind::Complete => "design.complete",
+                    ThemeKind::Colors => "design.colors",
+                    ThemeKind::Mixed => "design.mixed",
+                    ThemeKind::Icons => "design.icons",
+                };
+                sample = Some(Box::new((
+                    crate::player::theme::design::palette(&bundle),
+                    label,
+                )));
+            }
+            Ok((Box::new(pkg.manifest().clone()), pkg.review()?))
+        });
         let (plugin, status) = match result {
             Ok(p) => (Some(p), Status::Ready),
             Err(e) => (None, Status::Failed(format!("{e:#}"))),
         };
         Self {
             path,
+            sample,
             plugin,
             status,
         }
@@ -280,7 +297,9 @@ impl PlayerView {
                 for (i, id, expected) in installed {
                     if loaded.approval_key(&id) != Some(&expected) {
                         q.rows[i].status = Status::Changed;
-                    } else if registry.plugin(&id).is_none() {
+                    } else if registry.plugin(&id).is_none()
+                        || loaded.theme(&id).is_some() && v.ui.themes.iter().any(|t| t.id == id)
+                    {
                         v.controller.set_plugin_enabled(&expected, true);
                     }
                 }
@@ -413,6 +432,17 @@ impl PlayerView {
                         .truncate()
                         .child(format!("{}   ·   {filename}", m.id)),
                 );
+                if let Some((palette, label)) = e.sample.as_deref() {
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(self.ui.label(label)),
+                    );
+                    if *label != "design.icons" {
+                        card = card.child(crate::player::settings::themes::sample(*palette));
+                    }
+                }
                 if !q.finished {
                     let perms = m
                         .permissions
@@ -611,6 +641,7 @@ mod tests {
                 }),
                 format!("digest:{id}"),
             )),
+            sample: None,
             status: Status::Ready,
         };
         let mut q = Queue::default();

@@ -2,7 +2,9 @@
 
 [OpenPlayer roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [Regression checks](regression-checks.md)
 
-The desktop binary has one GPUI Fast window. The plugin controls use GPUI Kit 1.0's `gpui-base` with the `gpui-fast` feature for switches and progress. Playback controls, settings, the playlist, the file browser and its previews use the same Rust views on each platform. libmpv starts on first playback. Stopping releases the main playback core, and closing the browser releases the preview decoder. [Player sources](../../apps/desktop/native/src/player/)
+The desktop binary uses a GPUI Fast player window with separate native settings and theme designer windows. The plugin controls use GPUI Kit 1.0's `gpui-base` with the `gpui-fast` feature for switches and progress. Playback controls, settings, the playlist, the file browser and its previews use the same Rust views on each platform. libmpv starts on first playback. Stopping releases the main playback core, and closing the browser releases the preview decoder. [Player sources](../../apps/desktop/native/src/player/)
+
+The [theme SDK](../plugins/native-sdk.md#static-themes-and-icon-packs-37) describes passive packages. The plugin runtime validates archives and images before installation. The host resolves user overrides, the selected light or dark design and any separate icon pack. Previews are transient. The [window layout policy](../../apps/desktop/native/src/player/window_layout/placement.rs) records manual changes to an empty window when enabled. Playback sizing and per-instance MCP moves do not update that preference.
 
 | Platform | Video presentation | Installed update |
 | --- | --- | --- |

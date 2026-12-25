@@ -625,45 +625,37 @@ impl PlayerView {
     fn font_picker(&self, key: &str, value: &str, picker: &Picker, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let id = key.to_owned();
-        let search = div()
-            .flex()
-            .items_center()
-            .h(px(32.))
-            .px_2()
-            .rounded(px(8.))
-            .bg(p.control)
-            .child(icon("search", p.muted, 14.))
-            .child(input_field(
-                &picker.search.field,
-                Some(self.ui.label("plugins.fontSearch")),
-                p,
-                cx,
-            ))
-            .on_key_down(cx.listener(move |v, event: &KeyDownEvent, w, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        v.close_form(cx);
-                        v.focus.focus(w, cx);
-                    }
-                    "enter" => {
-                        if let Some(f) = &v.plugins.form.picker
-                            && let Some(input) = f.search.field.read(cx).unmarked_text()
-                            && let Some((owner, key)) = id.split_once(':')
-                        {
-                            let choice = f
-                                .matches
-                                .first()
-                                .map(|&i| v.plugins.form.fonts[i].name.clone())
-                                .unwrap_or_else(|| input.trim().to_owned());
-                            if !choice.is_empty() {
-                                v.commit_form(owner, key, &choice, w, cx);
-                            }
+        let search = super::super::search_box::picker_search(
+            &picker.search.field,
+            self.ui.label("plugins.fontSearch"),
+            p,
+            cx,
+        )
+        .on_key_down(cx.listener(move |v, event: &KeyDownEvent, w, cx| {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    v.close_form(cx);
+                    v.focus.focus(w, cx);
+                }
+                "enter" => {
+                    if let Some(f) = &v.plugins.form.picker
+                        && let Some(input) = f.search.field.read(cx).unmarked_text()
+                        && let Some((owner, key)) = id.split_once(':')
+                    {
+                        let choice = f
+                            .matches
+                            .first()
+                            .map(|&i| v.plugins.form.fonts[i].name.clone())
+                            .unwrap_or_else(|| input.trim().to_owned());
+                        if !choice.is_empty() {
+                            v.commit_form(owner, key, &choice, w, cx);
                         }
                     }
-                    _ => return,
                 }
-                cx.stop_propagation();
-            }));
+                _ => return,
+            }
+            cx.stop_propagation();
+        }));
         let list = div()
             .flex()
             .flex_col()

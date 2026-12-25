@@ -24,7 +24,8 @@ impl PlayerView {
             "position":ui.position,"duration":ui.duration,"volume":ui.volume,"muted":ui.muted,"speed":ui.speed,"loop":ui.loop_mode,
             "tracks":tracks,"queueIndex":ui.queue_index,"queueSize":ui.queue.len(),"subtitleDelay":ui.subtitle_delay,
             "videoFill":ui.video_fill,"softwareDecode":ui.software_decode,"language":ui.language,"quietKeyboard":ui.quiet_keyboard,
-            "titlebarOpacity":ui.titlebar_opacity,"transportOpacity":ui.transport_opacity,
+            "titlebarOpacity":self.palette.titlebar.a,"transportOpacity":self.palette.transport.a,
+            "panelOpacity":self.palette.plugin_panel.a,"rememberLayout":ui.layout.enabled,"theme":ui.theme_id,
             "monitorVisible":self.monitor_visible()})
     }
     pub(super) fn control_command(
@@ -43,6 +44,48 @@ impl PlayerView {
         let mut accepted = false;
         match name {
             "player_state" => return Ok(self.state()),
+            "theme_list" => return Ok(self.themes()),
+            "theme_apply" => return self.apply_theme_input(args, cx),
+            "display_list" => {
+                return Ok(
+                    json!({"displays":crate::player::window_layout::placement::screens(cx)}),
+                );
+            }
+            "window_get" | "window_set" => {
+                use crate::player::window_layout::placement;
+                let handle = self.window_handle;
+                if name == "window_get" {
+                    let mut value = handle
+                        .update(cx, |_, window, cx| placement::query(window, cx))
+                        .map_err(|e| e.to_string())?;
+                    value["layout"] = json!(self.ui.layout);
+                    return Ok(value);
+                }
+                let req: placement::Request =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                self.layout_changed.set(false);
+                #[cfg(unix)]
+                {
+                    self.suppress_layout =
+                        std::time::Instant::now() + std::time::Duration::from_secs(1);
+                }
+                return handle
+                    .update(cx, |_, window, cx| placement::apply(req, window, cx))
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string());
+            }
+            "window_layout" => {
+                let mut layout = self.ui.layout.clone();
+                if args.get("reset").is_some_and(|v| v == true) {
+                    layout.saved = None;
+                }
+                if let Some(enabled) = args.get("enabled") {
+                    layout.enabled = enabled.as_bool().ok_or("Expected enabled boolean")?;
+                }
+                self.controller.set_layout(layout.clone());
+                self.after_command(cx);
+                return Ok(json!(layout));
+            }
             "player_monitor" => {
                 if args
                     .as_object()
@@ -160,10 +203,14 @@ impl PlayerView {
                 let value = &args["value"];
                 let range = |min, max| value.as_f64().is_some_and(|n| (min..=max).contains(&n));
                 let action = match key {
-                    "volume" | "titlebarOpacity" | "transportOpacity" if range(0., 1.) => key,
+                    "volume" | "titlebarOpacity" | "transportOpacity" | "panelOpacity"
+                        if range(0., 1.) =>
+                    {
+                        key
+                    }
                     "speed" if range(0.25, 4.) => key,
                     "subtitleDelay" if ui.loaded && range(-10., 10.) => key,
-                    "videoFill" | "quietKeyboard" if value.is_boolean() => key,
+                    "videoFill" | "quietKeyboard" | "rememberLayout" if value.is_boolean() => key,
                     "muted" if value.is_boolean() => {
                         if *value != ui.muted {
                             "toggleMute"

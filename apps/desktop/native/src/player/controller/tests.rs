@@ -718,3 +718,95 @@ fn control_denies_stopped_private_queue_until_replacement() -> Result<()> {
     assert_ne!(private, controller.media_generation());
     Ok(())
 }
+
+#[test]
+fn context_menu_is_compact_configurable_and_independent_of_playback_bar() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let plugin = "plugin:example.inspector:inspect";
+    let menu = |controller: &mut Controller| -> Result<Vec<String>> {
+        controller.action("context", json!({"x":1,"y":2}))?;
+        let items = &controller.ui.context.as_ref().unwrap().items;
+        assert!(!items.first().unwrap().divider && !items.last().unwrap().divider);
+        assert!(
+            !items
+                .windows(2)
+                .any(|pair| pair[0].divider && pair[1].divider)
+        );
+        Ok(items
+            .iter()
+            .filter(|i| !i.divider)
+            .map(|i| i.id.clone())
+            .collect())
+    };
+    let defaults = menu(&mut c)?;
+    assert_eq!(
+        defaults,
+        [
+            "openMedia",
+            "openNetworkStream",
+            "togglePlaylist",
+            "toggleFullscreen",
+            "toggleAlwaysOnTop",
+            "openSettings"
+        ]
+    );
+    c.current = Some(Media::local("movie.mp4".to_owned()));
+    c.ui.loaded = true;
+    c.ui.video_aspect_ratio = Some(16. / 9.);
+    assert_eq!(
+        menu(&mut c)?,
+        [
+            "openMedia",
+            "openNetworkStream",
+            "togglePlaylist",
+            "openFileLocation",
+            "mediaProperties",
+            "fitWindowToVideo",
+            "toggleFullscreen",
+            "toggleAlwaysOnTop",
+            "openSettings"
+        ]
+    );
+    c.current = None;
+    c.ui.loaded = false;
+    c.ui.video_aspect_ratio = None;
+    c.ui.menu =
+        super::super::menu::Preferences::restore(Some(r#"["togglePlaylist","toggleFullscreen"]"#));
+    assert_eq!(menu(&mut c)?, defaults);
+    assert!(!c.ui.menu.visible(plugin));
+    for id in [
+        "openMedia",
+        "openNetworkStream",
+        "openSettings",
+        "togglePlayback",
+        "togglePlaylist",
+        "toggleFullscreen",
+        plugin,
+    ] {
+        c.action("toggleMenuItem", json!(id))?;
+    }
+    c.ui.playing = true;
+    assert_eq!(
+        menu(&mut c)?,
+        ["togglePlayback", "toggleAlwaysOnTop", "openSettings"]
+    );
+    assert_eq!(
+        c.ui.context.as_ref().unwrap().items[0].icon.as_deref(),
+        Some("pause")
+    );
+    drop(c);
+    let mut restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert!(restored.ui.menu.visible(plugin));
+    assert!(!restored.ui.menu.visible("togglePlaylist"));
+    assert!(!restored.ui.menu.visible("toggleFullscreen"));
+    assert!(restored.ui.menu.visible("togglePlayback"));
+    restored.action("resetPlaybackBar", Value::Null)?;
+    assert!(!restored.ui.menu.visible("openMedia"));
+    restored.action("resetMenu", Value::Null)?;
+    drop(restored);
+    let mut restored = Controller::with_storage(profile.path().to_owned(), Vec::new());
+    assert!(!restored.ui.menu.visible(plugin));
+    assert_eq!(menu(&mut restored)?, defaults);
+    Ok(())
+}

@@ -80,20 +80,22 @@ pub(super) fn plugin_icon(
     plugin: &PluginManifest,
     fallback: PlaybackControlIcon,
 ) -> gpui::SharedString {
-    plugin.icon_path.as_ref().map_or_else(
-        || control_icon(fallback).into(),
-        |path| format!("plugin-icon:{path}").into(),
-    )
+    let path = plugin.icon_path.as_ref().map_or_else(
+        || control_icon(fallback).to_owned(),
+        |path| format!("plugin-icon:{path}"),
+    );
+    format!("plugin:{}:icon|{path}", plugin.id).into()
 }
 
 pub(super) fn playback_icon(plugin: &PluginManifest) -> gpui::SharedString {
-    plugin_icon(
+    let icon = plugin_icon(
         plugin,
         plugin
             .playback_control
             .as_ref()
             .map_or_default(|control| control.icon),
-    )
+    );
+    icon.replacen(":icon|", ":toolbar|", 1).into()
 }
 
 // A toolbar entry with additional commands must keep its own menu.
@@ -870,7 +872,7 @@ impl PlayerView {
         Some(
             shell
                 .bg(color)
-                .shadow_md()
+                .shadow(palette.elevation())
                 .occlude()
                 .child(
                     div()

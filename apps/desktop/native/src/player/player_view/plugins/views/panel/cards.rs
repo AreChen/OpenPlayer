@@ -158,7 +158,7 @@ impl<'a, 'cx> Cards<'a, 'cx> {
             .justify_center()
             .gap_2()
             .bg(p.accent)
-            .text_color(p.surface)
+            .text_color(p.on_accent)
             .font_weight(FontWeight::SEMIBOLD)
             .child(icon("play", p.surface, 15.))
             .when(!self.busy(), |el| {
@@ -204,7 +204,7 @@ impl<'a, 'cx> Cards<'a, 'cx> {
             .text_size(px(11.))
             .line_height(px(15.))
             .font_weight(FontWeight::SEMIBOLD)
-            .bg(p.strong)
+            .bg(p.card)
             .text_color(p.text)
             .child(label.to_owned())
     }

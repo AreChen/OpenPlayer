@@ -3,10 +3,11 @@ mod ai;
 mod explorer;
 #[cfg(windows)]
 mod picture;
+pub(super) mod themes;
 
 use gpui::{
     Context, Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, Window, div,
-    prelude::*, px, rgba,
+    prelude::*, px,
 };
 use gpui_ce_motion::Frame;
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ pub(super) const ASSOCIATIONS: &str = "associations";
 use super::{
     interaction::{Gesture, HIDE_DELAYS},
     player_view::{EditTarget, PlayerView},
-    theme::{Palette, icon, logo, parse},
+    theme::{Palette, icon, parse},
     toolbar::NativePlaybackControl,
     widgets::{
         command, heading, icon_button, item_id, row, slider, text_button, text_button_content,
@@ -77,6 +78,9 @@ impl PlayerView {
                             .child(self.ui.label(&nav)),
                     )
                     .on_click(cx.listener(move |v, _, window, cx| {
+                        if target == "settings.appearance.freePick" {
+                            v.accent_expanded = true;
+                        }
                         v.send("settingsSection", json!(section), cx);
                         if section == "plugins" {
                             v.go_to_plugin_tab(
@@ -101,6 +105,15 @@ impl PlayerView {
                     })),
             );
         };
+        for key in [
+            "design.remember",
+            "design.icons",
+            "design.designer",
+            "design.sync",
+            "design.panelOpacity",
+        ] {
+            add("appearance", key, self.ui.label(key).to_string(), "");
+        }
         for (section, keys) in [
             (
                 "appearance",
@@ -138,6 +151,7 @@ impl PlayerView {
                 ],
             ),
             ("toolbar", &["native", "plugins"]),
+            ("menu", &["description", "plugins"]),
             (
                 "about",
                 &[
@@ -205,6 +219,22 @@ impl PlayerView {
                 "插件市场 marketplace",
             );
         }
+        for item in super::menu::ITEMS {
+            if item.action == "openSettings" {
+                continue;
+            }
+            let key = format!("contextMenu.{}", item.label);
+            add(
+                "menu",
+                &key,
+                format!(
+                    "{} · {}",
+                    self.ui.label("settings.nav.menu"),
+                    self.ui.label(&key)
+                ),
+                item.action,
+            );
+        }
         for control in NativePlaybackControl::ALL {
             let key = control.label();
             add(
@@ -265,6 +295,7 @@ impl PlayerView {
             #[cfg(windows)]
             ("picture", "tracks"),
             ("toolbar", "mediaTracks"),
+            ("menu", "list"),
             ("shortcuts", "settings"),
             ("plugins", "plugin"),
             ("automation", "schedule"),
@@ -273,7 +304,7 @@ impl PlayerView {
         ];
         let size = window.viewport_size();
         let compact = size.width < COMPACT_WIDTH;
-        let width = (size.width - px(if compact { 20. } else { 56. })).min(px(760.));
+        let width = (size.width - px(if compact { 20. } else { 56. })).min(px(1000.));
         let nav_width = px(if compact { 108. } else { 158. });
         let content_padding = px(if compact { 8. } else { 16. });
         let searching = !self.settings_search.query.is_empty();
@@ -293,6 +324,7 @@ impl PlayerView {
                 #[cfg(windows)]
                 "picture" => self.picture_settings(cx),
                 "toolbar" => self.toolbar_settings(cx),
+                "menu" => self.menu_settings(cx),
                 "shortcuts" => self.shortcut_settings(cx),
                 "plugins" => {
                     self.plugin_settings(width - nav_width - content_padding * 2. >= px(430.), cx)
@@ -397,7 +429,7 @@ impl PlayerView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x0c0e10a3))
+            .bg(palette.overlay)
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -523,6 +555,104 @@ impl PlayerView {
             )
     }
 
+    fn menu_settings(&self, cx: &Context<Self>) -> Div {
+        let p = self.palette;
+        let ui = &self.ui;
+        let choice = |id: &str, title: String, glyph: SharedString| {
+            command(
+                toolbar_choice_button(
+                    item_id("menu-choice", id),
+                    title,
+                    glyph,
+                    ui.menu.visible(id),
+                    p,
+                ),
+                "toggleMenuItem",
+                json!(id),
+                true,
+                cx,
+            )
+        };
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(heading(ui.label("settings.nav.menu"), p))
+                    .child(self.setting_button(
+                        "reset-menu",
+                        "common.reset",
+                        "resetMenu",
+                        Value::Null,
+                        true,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .text_color(p.muted)
+                    .child(ui.label("settings.menu.description")),
+            );
+        for (group, title) in [
+            "contextMenu.openMedia",
+            "settings.nav.playback",
+            "settings.menu.window",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let items = super::menu::ITEMS
+                .iter()
+                .filter(|i| i.group == group && i.action != "openSettings");
+            let anchor = items
+                .clone()
+                .find_map(|i| self.search_anchor(&format!("contextMenu.{}", i.label)));
+            page = page.child(
+                card(p)
+                    .id(("menu-group", group))
+                    .anchor_scroll(anchor)
+                    .child(heading(ui.label(title), p))
+                    .child(div().flex().flex_wrap().gap_2().children(items.map(|i| {
+                        let label = if i.action == "togglePlayback" {
+                            format!(
+                                "{} / {}",
+                                ui.label("contextMenu.play"),
+                                ui.label("contextMenu.pause")
+                            )
+                        } else {
+                            ui.label(&format!("contextMenu.{}", i.label)).to_string()
+                        };
+                        choice(i.action, label, i.icon.into())
+                    }))),
+            );
+        }
+        let plugins = self.menu_choices();
+        page.child(
+            card(p)
+                .id("menu-plugins")
+                .anchor_scroll(self.search_anchor("settings.menu.plugins"))
+                .child(heading(ui.label("settings.menu.plugins"), p))
+                .when(plugins.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_color(p.muted)
+                            .child(ui.label("settings.menu.empty")),
+                    )
+                })
+                .child(
+                    div().flex().flex_wrap().gap_2().children(
+                        plugins
+                            .into_iter()
+                            .map(|(id, title, glyph)| choice(&id, title, glyph)),
+                    ),
+                ),
+        )
+    }
+
     fn toolbar_settings(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let plugins = self.plugin_playback_preference_buttons(cx);
@@ -602,34 +732,8 @@ impl PlayerView {
     fn appearance(&self, window: &Window, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
         let palette = self.palette;
-        let themes = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(ui.themes.iter().map(|theme| {
-                command(
-                    row(
-                        item_id("theme", &theme.id),
-                        palette,
-                        ui.theme_id.as_ref() == Some(&theme.id),
-                    )
-                    .border_1()
-                    .border_color(palette.line)
-                    .min_w(px(128.))
-                    .min_h(px(42.))
-                    .child(
-                        div()
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(parse(&theme.accent).unwrap_or(palette.accent)),
-                    )
-                    .child(theme.name.clone()),
-                    "theme",
-                    json!(theme.id),
-                    true,
-                    cx,
-                )
-            }));
+        let themes = self.theme_settings(cx);
+        let two_columns = window.viewport_size().width >= px(1040.);
         let accents = div()
             .flex()
             .items_center()
@@ -708,62 +812,181 @@ impl PlayerView {
                         cx,
                     )),
             )
+            .child(themes)
             .child(
                 div()
-                    .id("find-theme")
-                    .anchor_scroll(self.search_anchor("settings.appearance.builtInTheme"))
-                    .child(themes),
-            )
-            .child(
-                card(palette)
-                    .id("find-accent")
-                    .anchor_scroll(
-                        self.search_anchor("settings.appearance.accent")
-                            .or_else(|| self.search_anchor("settings.appearance.freePick")),
-                    )
-                    .child(heading(
-                        self.display_label("settings.appearance.accent"),
-                        palette,
-                    ))
-                    .child(accents)
+                    .flex()
+                    .gap_4()
+                    .when(!two_columns, |d| d.flex_col())
                     .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(self.player_field(EditTarget::Accent, window, cx))
+                        card(palette)
+                            .min_w_0()
+                            .when(two_columns, |d| d.flex_1())
+                            .id("find-accent")
+                            .anchor_scroll(
+                                self.search_anchor("settings.appearance.accent")
+                                    .or_else(|| self.search_anchor("settings.appearance.freePick")),
+                            )
+                            .child(heading(
+                                self.display_label("settings.appearance.accent"),
+                                palette,
+                            ))
                             .child(
-                                text_button_content(
-                                    "apply-accent",
-                                    self.display_label("common.choose"),
-                                    palette,
-                                    false,
+                                accents.child(
+                                    text_button(
+                                        "show-color-picker",
+                                        ui.label("settings.appearance.custom"),
+                                        palette,
+                                        self.accent_expanded,
+                                    )
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .size(px(14.))
+                                            .rounded_full()
+                                            .bg(palette.accent)
+                                            .border_1()
+                                            .border_color(palette.line),
+                                    )
+                                    .child(icon(
+                                        if self.accent_expanded {
+                                            "chevronDown"
+                                        } else {
+                                            "chevronRight"
+                                        },
+                                        palette.muted,
+                                        13.,
+                                    ))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(
+                                        |view, _, window, cx| {
+                                            view.accent_expanded = !view.accent_expanded;
+                                            if !view.accent_expanded {
+                                                window.blur(cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                            )
+                            .when(self.accent_expanded, |section| {
+                                section.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .w_full()
+                                        .max_w(px(400.))
+                                        .pt_2()
+                                        .child(Self::color_picker(
+                                            "custom-accent",
+                                            palette.accent,
+                                            false,
+                                            true,
+                                            palette,
+                                            cx,
+                                            |player, color, done, cx| {
+                                                if done {
+                                                    player.send(
+                                                        "accent",
+                                                        json!(super::theme::picker::hex(
+                                                            color, false
+                                                        )),
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    let mut preview = player.palette;
+                                                    preview.accent = color;
+                                                    preview.accent_soft =
+                                                        gpui::Rgba { a: 0.16, ..color };
+                                                    preview.accent_muted =
+                                                        gpui::Rgba { a: 0.22, ..color };
+                                                    preview.accent_border =
+                                                        gpui::Rgba { a: 0.42, ..color };
+                                                    player.palette = preview;
+                                                }
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .child(self.player_field(
+                                                    EditTarget::Accent,
+                                                    window,
+                                                    cx,
+                                                ))
+                                                .child(
+                                                    text_button_content(
+                                                        "apply-accent",
+                                                        self.display_label("common.choose"),
+                                                        palette,
+                                                        false,
+                                                    )
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|view, _, window, cx| {
+                                                        view.commit_field(
+                                                            EditTarget::Accent,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })),
+                                                ),
+                                        )
+                                        .when(self.invalid_accent(cx), |el| {
+                                            el.child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(palette.danger)
+                                                    .child(self.display_label(
+                                                        "settings.appearance.invalidAccent",
+                                                    )),
+                                            )
+                                        }),
                                 )
-                                .cursor_pointer()
-                                .on_click(cx.listener(
-                                    |view, _, window, cx| {
-                                        view.commit_field(EditTarget::Accent, window, cx);
-                                    },
-                                )),
-                            ),
+                            }),
                     )
-                    .when(self.invalid_accent(cx), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(palette.danger)
-                                .child(self.display_label("settings.appearance.invalidAccent")),
-                        )
-                    }),
-            )
-            .child(
-                card(palette)
-                    .child(heading(
-                        self.display_label("settings.appearance.chrome"),
-                        palette,
-                    ))
-                    .child(self.opacity_setting("titlebarOpacity", ui.titlebar_opacity, cx))
-                    .child(self.opacity_setting("transportOpacity", ui.transport_opacity, cx)),
+                    .child(
+                        card(palette)
+                            .min_w_0()
+                            .when(two_columns, |d| d.flex_1())
+                            .id("find-chrome")
+                            .anchor_scroll(self.search_anchor("design.panelOpacity"))
+                            .child(heading(
+                                self.display_label("settings.appearance.chrome"),
+                                palette,
+                            ))
+                            .child(self.opacity_setting(
+                                "titlebarOpacity",
+                                palette.titlebar.a as f64,
+                                cx,
+                            ))
+                            .child(self.opacity_setting(
+                                "transportOpacity",
+                                palette.transport.a as f64,
+                                cx,
+                            ))
+                            .child(self.opacity_setting(
+                                "panelOpacity",
+                                palette.plugin_panel.a as f64,
+                                cx,
+                            ))
+                            .when(ui.choice.panel_opacity.is_some(), |el| {
+                                let mut choice = ui.choice.clone();
+                                choice.panel_opacity = None;
+                                el.child(self.setting_button(
+                                    "reset-panel",
+                                    "settings.appearance.followTheme",
+                                    "themeChoice",
+                                    json!(choice),
+                                    true,
+                                    cx,
+                                ))
+                            }),
+                    ),
             )
             .child(
                 card(palette)
@@ -780,6 +1003,46 @@ impl PlayerView {
                     )
                     .child(languages),
             )
+            .child(
+                card(palette)
+                    .id("find-layout")
+                    .anchor_scroll(self.search_anchor("design.remember"))
+                    .child(heading(ui.label("design.windowLayout"), palette))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(command(
+                                text_button(
+                                    "remember-layout",
+                                    ui.label("design.remember"),
+                                    palette,
+                                    ui.layout.enabled,
+                                ),
+                                "rememberLayout",
+                                json!(!ui.layout.enabled),
+                                true,
+                                cx,
+                            ))
+                            .when(ui.layout.saved.is_some(), |d| {
+                                d.child(self.setting_button(
+                                    "reset-layout",
+                                    "design.reset",
+                                    "resetLayout",
+                                    Value::Null,
+                                    true,
+                                    cx,
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.muted)
+                            .child(ui.label("design.rememberHint")),
+                    ),
+            )
     }
 
     fn opacity_setting(
@@ -795,7 +1058,11 @@ impl PlayerView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().child(self.display_label(&format!("settings.appearance.{key}"))))
+            .child(div().child(if key == "panelOpacity" {
+                self.display_label("design.panelOpacity")
+            } else {
+                self.display_label(&format!("settings.appearance.{key}"))
+            }))
             .child(
                 div()
                     .flex()
@@ -1079,7 +1346,7 @@ impl PlayerView {
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .child(logo(palette.accent, 68.))
+                    .child(super::theme::about_logo(palette.accent, 68.))
                     .child(
                         div()
                             .flex_1()
@@ -1373,9 +1640,9 @@ fn card(palette: Palette) -> Div {
         .flex()
         .flex_col()
         .gap_2()
-        .rounded(px(10.))
+        .rounded(px(palette.radius))
         .p_3()
-        .bg(palette.control)
+        .bg(palette.card)
         .border_1()
         .border_color(palette.line)
 }

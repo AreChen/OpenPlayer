@@ -1,3 +1,4 @@
+pub(super) mod placement;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{Pixels, Size, Window, px, size};
@@ -26,10 +27,11 @@ pub(super) fn minimum_size() -> Size<Pixels> {
 }
 
 #[cfg(windows)]
-pub(super) fn observe_manual_resize(window: &Window) -> Rc<Cell<bool>> {
+pub(super) fn observe_manual_resize(window: &Window, changed: Rc<Cell<bool>>) -> Rc<Cell<bool>> {
     let manual = Rc::new(Cell::new(false));
     if let Ok(handle) = hwnd(window) {
-        let data = Rc::into_raw(manual.clone());
+        placement::mark(handle as _);
+        let data = Rc::into_raw(Rc::new((manual.clone(), changed)));
         // The subclass owns one reference until the native window is destroyed.
         if unsafe { SetWindowSubclass(handle as HWND, Some(resize_subclass), 0, data as usize) }
             == 0
@@ -49,10 +51,20 @@ unsafe extern "system" fn resize_subclass(
     id: usize,
     data: usize,
 ) -> LRESULT {
-    let manual = data as *const Cell<bool>;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SC_MAXIMIZE, SC_RESTORE, WM_MOVING, WM_SYSCOMMAND,
+    };
+    let manual = data as *const (Rc<Cell<bool>>, Rc<Cell<bool>>);
     unsafe {
         match message {
-            WM_SIZING => (*manual).set(true),
+            WM_SIZING => {
+                (*manual).0.set(true);
+                (*manual).1.set(true);
+            }
+            WM_MOVING => (*manual).1.set(true),
+            WM_SYSCOMMAND if matches!((wparam & 0xfff0) as u32, SC_MAXIMIZE | SC_RESTORE) => {
+                (*manual).1.set(true)
+            }
             WM_NCDESTROY => {
                 RemoveWindowSubclass(handle, Some(resize_subclass), id);
                 drop(Rc::from_raw(manual));
@@ -171,7 +183,7 @@ fn fit_client(aspect: f64, current_height: i32, min: (i32, i32), max: (i32, i32)
 }
 
 #[cfg(unix)]
-pub(super) fn observe_manual_resize(_: &Window) -> Rc<Cell<bool>> {
+pub(super) fn observe_manual_resize(_: &Window, _: Rc<Cell<bool>>) -> Rc<Cell<bool>> {
     Rc::new(Cell::new(false))
 }
 

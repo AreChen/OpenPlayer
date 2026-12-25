@@ -1,9 +1,6 @@
 use std::{cell::Cell, f32::consts::FRAC_PI_2, rc::Rc, time::Duration};
 
-use gpui::{
-    Context, Div, FontWeight, Pixels, Stateful, Transformation, Window, canvas, div, prelude::*,
-    px, radians,
-};
+use gpui::{Context, Div, FontWeight, Pixels, Stateful, Window, canvas, div, prelude::*, px};
 use gpui_ce_motion::MotionState;
 use openplayer_plugin_sdk::{Permission, PluginManifest};
 use serde_json::{Value, json};
@@ -352,12 +349,10 @@ impl PlayerView {
             palette.muted
         };
         let open = self.plugins.expanded_plugin.as_deref() == Some(plugin.id.as_str());
-        let caret = icon(
-            "chevronRight",
+        let caret = crate::player::theme::caret(
             if open { palette.accent } else { palette.muted },
-            13.,
-        )
-        .with_transformation(Transformation::rotate(radians(FRAC_PI_2 * progress)));
+            FRAC_PI_2 * progress,
+        );
         let header = div()
             .id(item_id("plugin-details", &plugin.id))
             .flex()
