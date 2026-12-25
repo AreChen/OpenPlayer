@@ -388,7 +388,7 @@ impl PlayerView {
                             CatalogEvent::Page(snapshot, items) => {
                                 center.store.snapshot = Some(snapshot);
                                 center.received += items.len();
-                                center.store.cards.extend(items);
+                                center.store.add_cards(items);
                                 if center.store.link.is_some() {
                                     v.follow_market_link(cx);
                                 }
@@ -404,7 +404,7 @@ impl PlayerView {
                                 for item in items {
                                     let id = &item.manifest.id;
                                     if !found.insert(id.clone())
-                                        || center.store.cards.iter().any(|c| &c.id == id)
+                                        || center.store.card(id).is_some()
                                         || center
                                             .store
                                             .snapshot

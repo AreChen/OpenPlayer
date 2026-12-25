@@ -4,7 +4,7 @@
 
 Open Settings → Plugins → Plugin Marketplace, or run the desktop executable with `--market`. An installed Windows build can register `openplayer://market/plugin/org.example.demo`. The link opens a detail view. Installation still requires an action.
 
-Installed shows local packages even when the directory is offline. Filter by category or search, then open a card for its installed version, permissions and management actions. A matching directory entry supplies preview images. Click an image to enlarge it, use thumbnails or the left and right arrows to switch, and press Escape to return. Trying a theme temporarily changes the player until you end the trial, leave the detail view or close the marketplace.
+Installed shows local packages even when the directory is offline. Filter by category or search, then open a card for its installed version, permissions and management actions. A matching directory entry supplies preview images. Wide detail views show a single preview beside the plugin information. With multiple previews, click an adjacent image or a thumbnail to switch. Narrow windows keep the thumbnails below the main image. Click the main image to enlarge it, use the left and right arrow keys to switch, and press Escape to return. Trying a theme temporarily changes the player until you end the trial, leave the detail view or close the marketplace.
 
 Check the repository, author, platform, declared permissions, runtime and AI guide. Third-party code, including native services, can affect local data. Review and scanning cannot guarantee safety. Only install packages from publishers you trust. A custom repository is a separate subscription. It does not receive marketplace review by being added.
 

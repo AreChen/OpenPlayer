@@ -497,7 +497,10 @@ impl PlayerView {
                         .child(description.for_locale(language).to_owned()),
                 )
             })
-            .child(self.ai_tool_details(plugin, enabled, language))
+            .when(
+                plugin.runtime != Some(openplayer_plugin_sdk::Runtime::Theme),
+                |el| el.child(self.ai_tool_details(plugin, enabled, language)),
+            )
             .when(!wide, |el| {
                 el.when_some(plugin.author.as_ref(), |el, author| {
                     el.child(
@@ -508,30 +511,32 @@ impl PlayerView {
                     )
                 })
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(METADATA_LABEL_WIDTH)
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child(ui.label("plugins.permissions")),
-                    )
-                    .children(plugin.permissions.iter().map(|permission| {
-                        div()
-                            .rounded(px(5.))
-                            .bg(palette.control)
-                            .px_2()
-                            .py(px(3.))
-                            .text_size(px(11.))
-                            .child(ui.label(permission_label(*permission)))
-                    })),
-            )
+            .when(!plugin.permissions.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .w(METADATA_LABEL_WIDTH)
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(palette.muted)
+                                .child(ui.label("plugins.permissions")),
+                        )
+                        .children(plugin.permissions.iter().map(|permission| {
+                            div()
+                                .rounded(px(5.))
+                                .bg(palette.control)
+                                .px_2()
+                                .py(px(3.))
+                                .text_size(px(11.))
+                                .child(ui.label(permission_label(*permission)))
+                        })),
+                )
+            })
             .when(trusted_only, |el| {
                 let fingerprint = self
                     .plugins

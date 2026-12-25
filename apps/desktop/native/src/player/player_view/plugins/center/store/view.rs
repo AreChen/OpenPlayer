@@ -119,9 +119,8 @@ impl Store {
     fn installed_card(&self, m: &PluginManifest) -> Option<&Card> {
         let repo = m.repository.as_ref()?;
         let source = format!("{}/{}", repo.owner, repo.name);
-        self.cards
-            .iter()
-            .find(|c| c.id == m.id && c.source.eq_ignore_ascii_case(&source))
+        self.card(&m.id)
+            .filter(|c| c.source.eq_ignore_ascii_case(&source))
     }
 }
 impl PlayerView {
@@ -184,14 +183,9 @@ impl PlayerView {
                     ids.push(GridItem::Catalog(i))
                 }
             }
-            let signed_ids = store
-                .cards
-                .iter()
-                .map(|c| c.id.as_str())
-                .collect::<std::collections::HashSet<_>>();
             for (i, item) in state.entries.iter().enumerate() {
                 let m = &item.manifest;
-                if !signed_ids.contains(m.id.as_str())
+                if store.card(&m.id).is_none()
                     && include(&m.id, kind(m), item.compatible())
                     && (store.category.is_empty()
                         || store.category == "all"
@@ -239,7 +233,7 @@ impl PlayerView {
         b.cursor_pointer()
             .on_click(cx.listener(move |v, _, _, cx| v.market_action(&op, &key, cx)))
     }
-    pub(super) fn market_art(&self, tile: &Tile, height: f32) -> Div {
+    pub(super) fn market_art(&self, tile: &Tile, height: f32, fit: ObjectFit) -> Div {
         let p = self.palette;
         let panel = row()
             .relative()
@@ -255,11 +249,7 @@ impl PlayerView {
             .as_ref()
             .and_then(|k| self.plugins.center.store.images.get(k))
         {
-            return panel.child(img(image.clone()).size_full().object_fit(if height > 160. {
-                ObjectFit::Contain
-            } else {
-                ObjectFit::Cover
-            }));
+            return panel.child(img(image.clone()).size_full().object_fit(fit));
         }
         let (bg, bar, tint) = match tile.id.as_str() {
             "dev.openplayer.theme.midnight.blue" => (0x091323, 0x101f34, 0x66d9eb),
@@ -386,7 +376,7 @@ impl PlayerView {
                         .on_click(
                             cx.listener(move |v, _, _, cx| v.market_action("detail", &key, cx)),
                         )
-                        .child(self.market_art(&tile, 112.))
+                        .child(self.market_art(&tile, 112., ObjectFit::Cover))
                         .child(
                             row()
                                 .pt_1()
@@ -441,7 +431,7 @@ impl PlayerView {
                 if installed {
                     store.installed_card(self.plugins.registry.as_ref()?.plugin(id)?)
                 } else {
-                    store.cards.iter().find(|c| &c.id == id)
+                    store.card(id)
                 }
             })
             .cloned();
@@ -512,7 +502,13 @@ impl PlayerView {
             .child(b("developer", "", "developer", false).px_1().text_xs());
         let mut content = column().min_h_0().flex_1().gap_3();
         if let Some(id) = detail {
-            content = content.child(self.market_detail(&id, card.as_ref(), cx))
+            content = content.child(self.market_detail(
+                &id,
+                card.as_ref(),
+                grid_width,
+                f32::from(w.viewport_size().height),
+                cx,
+            ))
         } else if store.section == "updates" {
             let mut list = column().id("market-manage").overflow_y_scroll();
             list = list.child(

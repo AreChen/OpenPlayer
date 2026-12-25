@@ -15,7 +15,8 @@ pub(super) struct Store {
     window: Option<AnyWindowHandle>,
     pub(super) testing: bool,
     pub(super) snapshot: Option<Snapshot>,
-    pub(super) cards: Vec<Card>,
+    cards: Vec<Card>,
+    card_indices: HashMap<String, usize>,
     pub(super) favorites: BTreeSet<String>,
     section: String,
     category: String,
@@ -57,6 +58,20 @@ fn identity(item: &Listing) -> String {
     )
 }
 impl Store {
+    pub(super) fn add_cards(&mut self, cards: Vec<Card>) {
+        for card in cards {
+            // Keep the first signed listing authoritative across pages.
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.card_indices.entry(card.id.clone())
+            {
+                slot.insert(self.cards.len());
+                self.cards.push(card);
+            }
+        }
+    }
+    pub(super) fn card(&self, id: &str) -> Option<&Card> {
+        self.cards.get(*self.card_indices.get(id)?)
+    }
     fn sync_trial(&mut self, previewing: bool) -> bool {
         self.trial &= previewing;
         self.trial
@@ -65,6 +80,7 @@ impl Store {
         self.generation += 1;
         self.snapshot = None;
         self.cards.clear();
+        self.card_indices.clear();
         self.images.clear();
         self.lru.clear();
         self.queue.clear();
@@ -83,17 +99,16 @@ impl Store {
         self.enlarged = false;
         self.pending = false;
     }
+    fn adjacent(&self, count: usize, forward: bool) -> usize {
+        (self.gallery + if forward { 1 } else { count - 1 }) % count
+    }
     fn step_gallery(&mut self, forward: bool) {
-        let Some(card) = self
-            .cards
-            .iter()
-            .find(|c| Some(&c.id) == self.detail.as_ref())
-        else {
+        let Some(card) = self.detail.as_deref().and_then(|id| self.card(id)) else {
             return;
         };
         let count = card.previews.len();
         if count > 1 {
-            self.gallery = (self.gallery + if forward { 1 } else { count - 1 }) % count;
+            self.gallery = self.adjacent(count, forward);
         }
     }
     pub(super) fn approved(&self, item: &Listing) -> bool {
@@ -156,9 +171,15 @@ impl PlayerView {
     ) {
         let store = &mut self.plugins.center.store;
         if store.window.is_some() && market::configured(store.testing) {
-            store.link = store.detail.clone().or_else(|| store.link.take());
-            self.end_trial(cx);
-            self.refresh_catalog(cx)
+            // Offline packages have no directory link to follow after a locale change.
+            let local = if store.section == "installed" {
+                store.detail.take()
+            } else {
+                store.link = store.detail.clone().or_else(|| store.link.take());
+                None
+            };
+            self.refresh_catalog(cx);
+            self.plugins.center.store.detail = local;
         }
     }
     pub(in crate::player) fn open_market_link(&mut self, id: String, cx: &mut Context<Self>) {
@@ -173,7 +194,7 @@ impl PlayerView {
         let state = &mut self.plugins.center;
         if let Some(id) = state.store.link.clone()
             && (state.entries.iter().any(|i| i.manifest.id == id)
-                || state.store.cards.iter().any(|c| c.id == id))
+                || state.store.card(&id).is_some())
         {
             state.store.link = None;
             self.market_action("detail", &id, cx);
@@ -332,7 +353,7 @@ impl PlayerView {
                 store.detail = Some(key.into());
                 if store.section != "installed"
                     && !state.entries.iter().any(|i| i.manifest.id == key)
-                    && let Some(card) = store.cards.iter().find(|c| c.id == key).cloned()
+                    && let Some(card) = store.card(key).cloned()
                     && let Some(snapshot) = store.snapshot.clone()
                 {
                     let revision = store.detail_revision;
@@ -543,11 +564,12 @@ mod tests {
         .unwrap();
         let mut store = Store {
             detail: Some(card.id.clone()),
-            cards: vec![card],
             enlarged: true,
             pending: true,
             ..Default::default()
         };
+        store.add_cards(vec![card.clone(), card]);
+        assert_eq!(store.cards.len(), 1);
         let revision = store.detail_revision;
         store.step_gallery(false);
         assert_eq!(store.gallery, 2);
@@ -563,5 +585,8 @@ mod tests {
         store.cards[0].previews.truncate(1);
         store.step_gallery(true);
         assert_eq!(store.gallery, 0);
+        store.reset();
+        assert!(store.card("test").is_none());
+        assert!(store.card_indices.is_empty());
     }
 }
