@@ -24,12 +24,15 @@ pub(super) struct Store {
     trial: bool,
     accepted: Option<String>,
     pending: bool,
+    detail_revision: u64,
     gallery: usize,
+    enlarged: bool,
     generation: u64,
     images: HashMap<String, Arc<gpui::Image>>,
     queue: VecDeque<String>,
     lru: VecDeque<String>,
     requested: BTreeSet<String>,
+    failed_images: BTreeSet<String>,
     active: usize,
     scroll: gpui::UniformListScrollHandle,
     results: std::cell::RefCell<Option<Matches>>,
@@ -39,7 +42,11 @@ struct Matches {
     section: String,
     size: usize,
     all: bool,
-    ids: Arc<Vec<usize>>,
+    ids: Arc<Vec<GridItem>>,
+}
+enum GridItem {
+    Catalog(usize),
+    Installed(String),
 }
 fn identity(item: &Listing) -> String {
     format!(
@@ -50,6 +57,10 @@ fn identity(item: &Listing) -> String {
     )
 }
 impl Store {
+    fn sync_trial(&mut self, previewing: bool) -> bool {
+        self.trial &= previewing;
+        self.trial
+    }
     pub(super) fn reset(&mut self) {
         self.generation += 1;
         self.snapshot = None;
@@ -59,14 +70,31 @@ impl Store {
         self.queue.clear();
         self.active = 0;
         self.requested.clear();
+        self.failed_images.clear();
         self.results.take();
         self.clear_detail();
     }
     fn clear_detail(&mut self) {
+        // Leaving and reopening the same ID must invalidate in-flight previews too.
+        self.detail_revision += 1;
         self.detail = None;
         self.accepted = None;
         self.gallery = 0;
+        self.enlarged = false;
         self.pending = false;
+    }
+    fn step_gallery(&mut self, forward: bool) {
+        let Some(card) = self
+            .cards
+            .iter()
+            .find(|c| Some(&c.id) == self.detail.as_ref())
+        else {
+            return;
+        };
+        let count = card.previews.len();
+        if count > 1 {
+            self.gallery = (self.gallery + if forward { 1 } else { count - 1 }) % count;
+        }
     }
     pub(super) fn approved(&self, item: &Listing) -> bool {
         item.source().eq_ignore_ascii_case(OFFICIAL)
@@ -90,20 +118,38 @@ impl Render for MarketWindow {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    let _ = this.owner.update(cx, |v, cx| {
-                        if v.plugins.center.store.detail.is_some() {
-                            v.market_action("back", "", cx)
-                        } else {
-                            window.remove_window()
+                let _ = this.owner.update(cx, |v, cx| {
+                    let store = &v.plugins.center.store;
+                    match event.keystroke.key.as_str() {
+                        "escape" if store.enlarged => v.market_action("shrink", "", cx),
+                        "escape" if store.detail.is_some() => v.market_action("back", "", cx),
+                        "escape" => window.remove_window(),
+                        "left" | "right" if store.enlarged => {
+                            v.market_action(&event.keystroke.key, "", cx)
                         }
-                    });
-                }
+                        _ => {}
+                    }
+                });
             }))
             .children(body)
     }
 }
 impl PlayerView {
+    pub(in crate::player::player_view) fn market_registry_changed(
+        &mut self,
+        registry: &PluginRegistry,
+    ) {
+        let store = &mut self.plugins.center.store;
+        store.results.take();
+        if store.section == "installed"
+            && store
+                .detail
+                .as_ref()
+                .is_some_and(|id| registry.plugin(id).is_none())
+        {
+            store.clear_detail();
+        }
+    }
     pub(in crate::player::player_view) fn market_language_changed(
         &mut self,
         cx: &mut Context<Self>,
@@ -118,6 +164,7 @@ impl PlayerView {
     pub(in crate::player) fn open_market_link(&mut self, id: String, cx: &mut Context<Self>) {
         self.open_store(cx);
         if !id.is_empty() {
+            self.market_action("section", "discover", cx);
             self.plugins.center.store.link = Some(id);
             self.follow_market_link(cx);
         }
@@ -192,6 +239,7 @@ impl PlayerView {
                         state.store.images.clear();
                         state.store.lru.clear();
                         state.store.requested.clear();
+                        state.store.failed_images.clear();
                         state.store.queue.clear();
                         state.store.generation += 1;
                         state.store.active = 0;
@@ -214,7 +262,10 @@ impl PlayerView {
         })
         .detach();
     }
-    fn end_trial(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::player::player_view) fn sync_market_trial(&mut self, previewing: bool) -> bool {
+        self.plugins.center.store.sync_trial(previewing)
+    }
+    pub(in crate::player::player_view) fn end_trial(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.plugins.center.store.trial) {
             self.controller.preview_theme(None);
             self.apply(self.controller.snapshot(), cx, true);
@@ -240,12 +291,14 @@ impl PlayerView {
             }
         }
         self.plugins.message = None;
+        if matches!(op, "section" | "back" | "detail") {
+            self.plugins.center.confirm = None;
+        }
         if op != "upgrade" {
             self.plugins.center.review_update = None;
         }
         let state = &mut self.plugins.center;
         let store = &mut state.store;
-        let generation = store.generation;
         match op {
             "category" => {
                 store.category = key.into();
@@ -277,10 +330,12 @@ impl PlayerView {
             "detail" => {
                 store.clear_detail();
                 store.detail = Some(key.into());
-                if !state.entries.iter().any(|i| i.manifest.id == key)
+                if store.section != "installed"
+                    && !state.entries.iter().any(|i| i.manifest.id == key)
                     && let Some(card) = store.cards.iter().find(|c| c.id == key).cloned()
                     && let Some(snapshot) = store.snapshot.clone()
                 {
+                    let revision = store.detail_revision;
                     store.pending = true;
                     let job = cx
                         .background_executor()
@@ -290,9 +345,7 @@ impl PlayerView {
                         let result = job.await;
                         let _ = owner.update(cx, |v, cx| {
                             let state = &mut v.plugins.center;
-                            if state.store.generation != generation
-                                || state.store.detail.as_ref() != Some(&id)
-                            {
+                            if state.store.detail_revision != revision {
                                 return;
                             }
                             state.store.pending = false;
@@ -331,14 +384,27 @@ impl PlayerView {
                     .find(|i| i.manifest.id == key)
                     .map(identity)
             }
+            "left" | "right" => store.step_gallery(op == "right"),
+            "retryImage" => {
+                if store.failed_images.remove(key) {
+                    store.requested.remove(key);
+                    self.market_image(key, cx);
+                }
+            }
             "gallery" => store.gallery = key.parse().unwrap_or_default(),
-            "preview" if self.designer.is_none() && !store.pending => {
+            "enlarge" | "shrink" => store.enlarged = op == "enlarge",
+            "preview"
+                if self.designer.is_none()
+                    && !self.control.has_theme_draft()
+                    && !self.control.editing_theme()
+                    && !store.pending =>
+            {
                 let Some(item) = state.entries.iter().find(|i| i.manifest.id == key).cloned()
                 else {
                     return;
                 };
                 store.pending = true;
-                let id = key.to_string();
+                let revision = store.detail_revision;
                 let job = cx
                     .background_executor()
                     .spawn(async move { item.preview_theme() });
@@ -346,12 +412,16 @@ impl PlayerView {
                     let result = job.await;
                     let _ = owner.update(cx, |v, cx| {
                         let store = &mut v.plugins.center.store;
-                        if store.generation != generation || store.detail.as_ref() != Some(&id) {
+                        if store.detail_revision != revision {
                             return;
                         }
                         store.pending = false;
                         match result {
-                            Ok(bundle) if v.designer.is_none() => {
+                            Ok(bundle)
+                                if v.designer.is_none()
+                                    && !v.control.has_theme_draft()
+                                    && !v.control.editing_theme() =>
+                            {
                                 store.trial = true;
                                 v.controller.preview_theme(Some(Arc::new(bundle)));
                                 v.apply(v.controller.snapshot(), cx, true);
@@ -436,11 +506,62 @@ impl PlayerView {
                             Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)),
                         );
                         cx.notify();
+                    } else {
+                        store.failed_images.insert(key);
+                        cx.notify();
                     }
                     v.pump_images(cx);
                 });
             })
             .detach();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn market_trial_does_not_claim_another_preview() {
+        let mut store = Store::default();
+        assert!(!store.sync_trial(true));
+        store.trial = true;
+        assert!(store.sync_trial(true));
+        assert!(!store.sync_trial(false));
+        assert!(!store.sync_trial(true));
+    }
+
+    #[test]
+    fn gallery_wraps_and_reopening_invalidates_pending_detail() {
+        let card: Card = serde_json::from_value(json!({
+            "id":"test", "version":"1.0.0", "source":"test/demo", "kind":"plugin",
+            "state":"active", "license":"MIT", "author":"Test", "platforms":[],
+            "previews":["one","two","three"], "runtime":"wasm", "minimum":"3.8.0",
+            "listed":"2026-12-25", "detail":"test"
+        }))
+        .unwrap();
+        let mut store = Store {
+            detail: Some(card.id.clone()),
+            cards: vec![card],
+            enlarged: true,
+            pending: true,
+            ..Default::default()
+        };
+        let revision = store.detail_revision;
+        store.step_gallery(false);
+        assert_eq!(store.gallery, 2);
+        store.step_gallery(true);
+        assert_eq!(store.gallery, 0);
+        store.step_gallery(true);
+        assert_eq!(store.gallery, 1);
+        store.clear_detail();
+        assert_ne!(store.detail_revision, revision);
+        assert_eq!(store.gallery, 0);
+        assert!(!store.enlarged && !store.pending && store.detail.is_none());
+        store.detail = Some("test".into());
+        store.cards[0].previews.truncate(1);
+        store.step_gallery(true);
+        assert_eq!(store.gallery, 0);
     }
 }

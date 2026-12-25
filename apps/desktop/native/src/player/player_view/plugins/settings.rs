@@ -434,7 +434,7 @@ impl PlayerView {
         )
     }
 
-    fn plugin_details(
+    pub(super) fn plugin_details(
         &self,
         plugin: &PluginManifest,
         enabled: bool,

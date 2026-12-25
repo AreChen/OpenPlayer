@@ -243,6 +243,7 @@ impl PlayerView {
             return Task::ready(Err("Theme work in progress".into()));
         }
         let action = args["action"].as_str().unwrap_or_default();
+        self.end_trial(cx);
         if action == "open" {
             self.open_designer(cx);
             return Task::ready(Ok(json!({"opened":true})));

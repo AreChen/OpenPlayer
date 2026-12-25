@@ -43,24 +43,89 @@ impl Center {
             let item = &self.entries[n - self.store.cards.len()];
             let m = &item.manifest;
             Tile {
-                id: m.id.clone(),
-                name: m.name.for_locale(lang).into(),
-                description: m
-                    .description
-                    .as_ref()
-                    .map(|d| d.for_locale(lang).to_owned())
-                    .unwrap_or_else(|| compatibility(m)),
-                source: item.source(),
-                kind: kind(m).into(),
-                image: None,
-                symbol: playback_controls::playback_icon(m).into(),
                 compatible: item.compatible(),
+                ..Tile::manifest(m, lang)
             }
         }
     }
 }
+
+impl Tile {
+    pub(super) fn manifest(m: &PluginManifest, lang: &str) -> Self {
+        Self {
+            id: m.id.clone(),
+            name: m.name.for_locale(lang).into(),
+            description: m
+                .description
+                .as_ref()
+                .map(|d| d.for_locale(lang).to_owned())
+                .unwrap_or_else(|| compatibility(m)),
+            source: manifest_source(m),
+            kind: kind(m).into(),
+            image: None,
+            symbol: playback_controls::playback_icon(m).into(),
+            compatible: true,
+        }
+    }
+}
+
+pub(super) fn installed_kind(registry: &PluginRegistry, m: &PluginManifest) -> &'static str {
+    use openplayer_plugin_sdk::theme::ThemeKind;
+    match registry.theme(&m.id).map(|bundle| bundle.theme.kind) {
+        Some(ThemeKind::Icons) => "icons",
+        Some(ThemeKind::Mixed) => "mixed",
+        Some(ThemeKind::Colors) => "colors",
+        Some(ThemeKind::Complete) => "complete",
+        None => kind(m),
+    }
+}
+
+fn installed_tags(m: &PluginManifest, kind: &str, card: Option<&Card>) -> Vec<&'static str> {
+    match kind {
+        "icons" => vec!["icons"],
+        "mixed" => vec!["themes", "icons"],
+        "colors" | "complete" => vec!["themes"],
+        _ => {
+            let mut tags = categories(m);
+            if let Some(card) = card {
+                for &tag in &CATEGORIES[1..7] {
+                    if !tags.contains(&tag) && card.tags.iter().any(|t| t == tag) {
+                        tags.push(tag);
+                    }
+                }
+            }
+            tags
+        }
+    }
+}
+
+#[test]
+fn installed_tags_work_offline_and_mixed_packs_match_both_categories() {
+    let sample = Listing::example(
+        include_bytes!(
+            "../../../../../../../../../tools/plugin-cli/examples/inspector/manifest.json"
+        ),
+        &[],
+    )
+    .unwrap();
+    let m = &sample.manifest;
+    assert_eq!(installed_tags(m, "plugin", None), categories(m));
+    assert_eq!(installed_tags(m, "mixed", None), ["themes", "icons"]);
+    assert_eq!(installed_tags(m, "icons", None), ["icons"]);
+    assert_eq!(installed_tags(m, "colors", None), ["themes"]);
+}
+
+impl Store {
+    fn installed_card(&self, m: &PluginManifest) -> Option<&Card> {
+        let repo = m.repository.as_ref()?;
+        let source = format!("{}/{}", repo.owner, repo.name);
+        self.cards
+            .iter()
+            .find(|c| c.id == m.id && c.source.eq_ignore_ascii_case(&source))
+    }
+}
 impl PlayerView {
-    fn market_matches(&self) -> Arc<Vec<usize>> {
+    fn market_matches(&self) -> Arc<Vec<GridItem>> {
         let state = &self.plugins.center;
         let store = &state.store;
         let query = &self.market_search.query;
@@ -84,41 +149,57 @@ impl PlayerView {
                 }
         };
         let mut ids = Vec::new();
-        for (i, c) in store.cards.iter().enumerate() {
-            if include(&c.id, &c.kind, c.compatible())
-                && (store.category.is_empty()
-                    || store.category == "all"
-                    || c.tags.contains(&store.category))
-                && (query.is_empty()
-                    || query.matches(&format!(
-                        "{} {} {} {} {} {} {}",
-                        c.id,
-                        c.name,
-                        c.description,
-                        c.author,
-                        c.source,
-                        c.kind,
-                        self.market_label(&c.kind)
-                    )))
-            {
-                ids.push(i)
+        if store.section == "installed" {
+            if let Some(registry) = &self.plugins.registry {
+                for m in registry.plugins() {
+                    let tags =
+                        installed_tags(m, installed_kind(registry, m), store.installed_card(m));
+                    if (store.category.is_empty()
+                        || store.category == "all"
+                        || tags.contains(&store.category.as_str()))
+                        && matches_manifest(m, &tags, query)
+                    {
+                        ids.push(GridItem::Installed(m.id.clone()));
+                    }
+                }
             }
-        }
-        let signed_ids = store
-            .cards
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        for (i, item) in state.entries.iter().enumerate() {
-            let m = &item.manifest;
-            if !signed_ids.contains(m.id.as_str())
-                && include(&m.id, kind(m), item.compatible())
-                && (store.category.is_empty()
-                    || store.category == "all"
-                    || categories(m).contains(&store.category.as_str()))
-                && matches_listing(item, &categories(m), query)
-            {
-                ids.push(store.cards.len() + i);
+        } else {
+            for (i, c) in store.cards.iter().enumerate() {
+                if include(&c.id, &c.kind, c.compatible())
+                    && (store.category.is_empty()
+                        || store.category == "all"
+                        || c.tags.contains(&store.category))
+                    && (query.is_empty()
+                        || query.matches(&format!(
+                            "{} {} {} {} {} {} {}",
+                            c.id,
+                            c.name,
+                            c.description,
+                            c.author,
+                            c.source,
+                            c.kind,
+                            self.market_label(&c.kind)
+                        )))
+                {
+                    ids.push(GridItem::Catalog(i))
+                }
+            }
+            let signed_ids = store
+                .cards
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<std::collections::HashSet<_>>();
+            for (i, item) in state.entries.iter().enumerate() {
+                let m = &item.manifest;
+                if !signed_ids.contains(m.id.as_str())
+                    && include(&m.id, kind(m), item.compatible())
+                    && (store.category.is_empty()
+                        || store.category == "all"
+                        || categories(m).contains(&store.category.as_str()))
+                    && matches_manifest(m, &categories(m), query)
+                {
+                    ids.push(GridItem::Catalog(store.cards.len() + i));
+                }
             }
         }
         let ids = Arc::new(ids);
@@ -216,7 +297,7 @@ impl PlayerView {
     fn market_rows(
         &mut self,
         range: std::ops::Range<usize>,
-        ids: &[usize],
+        ids: &[GridItem],
         cols: usize,
         tile_width: f32,
         cx: &mut Context<Self>,
@@ -227,13 +308,46 @@ impl PlayerView {
         for index in range {
             let mut line = row().items_start().gap_3().h(px(244.)).pr_2();
             for offset in 0..cols {
-                let Some(&n) = ids.get(index * cols + offset) else {
+                let Some(entry) = ids.get(index * cols + offset) else {
                     break;
                 };
-                if n >= self.plugins.center.store.cards.len() + self.plugins.center.entries.len() {
-                    continue;
-                }
-                let tile = self.plugins.center.tile(n, lang);
+                let state = &self.plugins.center;
+                let (tile, local_status) = match entry {
+                    GridItem::Catalog(n) => {
+                        if *n >= state.store.cards.len() + state.entries.len() {
+                            continue;
+                        }
+                        (state.tile(*n, lang), None)
+                    }
+                    GridItem::Installed(id) => {
+                        let Some(registry) = &self.plugins.registry else {
+                            continue;
+                        };
+                        let Some(m) = registry.plugin(id) else {
+                            continue;
+                        };
+                        let mut tile = Tile::manifest(m, lang);
+                        tile.kind = installed_kind(registry, m).into();
+                        tile.image = state
+                            .store
+                            .installed_card(m)
+                            .and_then(|c| c.previews.first())
+                            .cloned();
+                        let status = self.ui.label(if self.is_plugin_enabled(registry, id) {
+                            "plugins.enabled"
+                        } else {
+                            "plugins.disabled"
+                        });
+                        (
+                            tile,
+                            Some(format!(
+                                "{status}  ·  v{}  ·  {}",
+                                m.version,
+                                m.author.as_deref().unwrap_or(&m.id)
+                            )),
+                        )
+                    }
+                };
                 if let Some(key) = &tile.image {
                     self.market_image(key, cx)
                 }
@@ -293,17 +407,11 @@ impl PlayerView {
                                 .overflow_hidden()
                                 .child(tile.description),
                         )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(p.faint)
-                                .text_xs()
-                                .child(format!(
-                                    "{}  ·  {}",
-                                    self.market_label(status),
-                                    tile.source
-                                )),
-                        ),
+                        .child(div().truncate().text_color(p.faint).text_xs().child(
+                            local_status.unwrap_or_else(|| {
+                                format!("{}  ·  {}", self.market_label(status), tile.source)
+                            }),
+                        )),
                 );
             }
             rows.push(line);
@@ -325,13 +433,26 @@ impl PlayerView {
             .floor()
             .max(1.);
         let detail = self.plugins.center.store.detail.clone();
+        let store = &self.plugins.center.store;
+        let installed = store.section == "installed";
         let card = detail
             .as_ref()
-            .and_then(|id| self.plugins.center.store.cards.iter().find(|c| &c.id == id))
+            .and_then(|id| {
+                if installed {
+                    store.installed_card(self.plugins.registry.as_ref()?.plugin(id)?)
+                } else {
+                    store.cards.iter().find(|c| &c.id == id)
+                }
+            })
             .cloned();
         let gallery = self.plugins.center.store.gallery;
-        if let Some(key) = card.as_ref().and_then(|c| c.previews.get(gallery)) {
-            self.market_image(key, cx)
+        if let Some(card) = &card {
+            if let Some(key) = card.previews.get(gallery) {
+                self.market_image(key, cx);
+            }
+            for key in &card.previews {
+                self.market_image(key, cx);
+            }
         }
         let state = &self.plugins.center;
         let store = &state.store;
@@ -392,25 +513,21 @@ impl PlayerView {
         let mut content = column().min_h_0().flex_1().gap_3();
         if let Some(id) = detail {
             content = content.child(self.market_detail(&id, card.as_ref(), cx))
-        } else if matches!(store.section.as_str(), "installed" | "updates") {
-            let updates = store.section == "updates";
+        } else if store.section == "updates" {
             let mut list = column().id("market-manage").overflow_y_scroll();
-            if updates {
-                list = list.child(
-                    row()
-                        .child(b("check", "", "check", false))
-                        .child(b("all", "", "all", true)),
-                )
-            }
+            list = list.child(
+                row()
+                    .child(b("check", "", "check", false))
+                    .child(b("all", "", "all", true)),
+            );
             if let Some(reg) = &self.plugins.registry {
                 let lang = resolve_language(&self.ui.language);
                 let mut count = 0;
                 for m in reg.plugins().filter(|m| {
-                    !updates
-                        || matches!(
-                            self.plugins.updates.get(&m.id),
-                            Some(UpdateStatus::Available(_))
-                        )
+                    matches!(
+                        self.plugins.updates.get(&m.id),
+                        Some(UpdateStatus::Available(_))
+                    )
                 }) {
                     count += 1;
                     list = list.child(
@@ -449,8 +566,7 @@ impl PlayerView {
                     );
                 }
                 if count == 0 {
-                    list =
-                        list.child(self.market_label(if updates { "noUpdates" } else { "empty" }))
+                    list = list.child(self.market_label("noUpdates"))
                 }
             }
             content = content.child(list)
@@ -483,40 +599,50 @@ impl PlayerView {
                 .child(
                     row()
                         .child(self.search_box(true, cx))
-                        .child(b("discover", "", "refresh", false)),
+                        .when(!installed, |d| d.child(b("discover", "", "refresh", false)))
+                        .when(installed, |d| d.child(b("check", "", "check", false))),
                 )
                 .child(
                     row()
                         .child(div().flex_1().text_color(p.muted).child(format!(
                             "{}  ·  {}",
-                            self.market_label(if store.testing { "testing" } else { "stable" }),
+                            self.market_label(if installed {
+                                "installed"
+                            } else if store.testing {
+                                "testing"
+                            } else {
+                                "stable"
+                            }),
                             matches.len()
                         )))
-                        .child(b(
-                            "platforms",
-                            "",
-                            "showAllPlatforms",
-                            state.show_all_platforms,
-                        )),
+                        .when(!installed, |d| {
+                            d.child(b(
+                                "platforms",
+                                "",
+                                "showAllPlatforms",
+                                state.show_all_platforms,
+                            ))
+                        }),
                 );
-            if store.section == "plugin" {
-                content = content.child(row().flex_wrap().children(CATEGORIES[..7].iter().map(
-                    |&key| {
-                        let active =
-                            store.category == key || (key == "all" && store.category.is_empty());
-                        text_button(
-                            item_id("market-tag", key),
-                            self.ui.label(&format!("search.{key}")),
-                            p,
-                            active,
-                        )
-                        .text_xs()
-                        .px_2()
-                        .on_click(
-                            cx.listener(move |v, _, _, cx| v.market_action("category", key, cx)),
-                        )
-                    },
-                )));
+            if store.section == "plugin" || installed {
+                let tags = if installed {
+                    &CATEGORIES[..]
+                } else {
+                    &CATEGORIES[..7]
+                };
+                content = content.child(row().flex_wrap().children(tags.iter().map(|&key| {
+                    let active =
+                        store.category == key || (key == "all" && store.category.is_empty());
+                    text_button(
+                        item_id("market-tag", key),
+                        self.ui.label(&format!("search.{key}")),
+                        p,
+                        active,
+                    )
+                    .text_xs()
+                    .px_2()
+                    .on_click(cx.listener(move |v, _, _, cx| v.market_action("category", key, cx)))
+                })));
             }
             if rows > 0 {
                 content = content.child(
@@ -580,13 +706,19 @@ impl PlayerView {
             )
             .child(header(w, p, self.market_label("market")))
             .child(
-                div()
-                    .flex()
-                    .min_h_0()
-                    .flex_1()
-                    .gap_2()
-                    .child(nav)
-                    .child(content),
+                if store.enlarged
+                    && let Some(card) = &card
+                {
+                    self.market_lightbox(card, cx)
+                } else {
+                    div()
+                        .flex()
+                        .min_h_0()
+                        .flex_1()
+                        .gap_2()
+                        .child(nav)
+                        .child(content)
+                },
             )
     }
 }

@@ -146,7 +146,12 @@ impl PlayerView {
                             .min_h_0()
                             .flex_1()
                             .overflow_y_scroll()
-                            .child(self.media_properties_content(properties)),
+                            .child(
+                                self.media_properties_content(
+                                    properties,
+                                    viewport.width >= px(620.),
+                                ),
+                            ),
                     )
                     .child(footer),
             )
@@ -211,7 +216,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn media_properties_content(&self, properties: &MediaProperties) -> Div {
+    fn media_properties_content(&self, properties: &MediaProperties, wide: bool) -> Div {
         let mut content = div().flex().flex_col().gap_3().p_4().child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -221,8 +226,11 @@ impl PlayerView {
 
         match &properties.status {
             MediaPropertiesStatus::Ready(info) => {
-                content = content
-                    .children(self.media_property_sections(info, properties.location.as_deref()));
+                content = content.children(self.media_property_sections(
+                    info,
+                    properties.location.as_deref(),
+                    wide,
+                ));
             }
             MediaPropertiesStatus::Loading | MediaPropertiesStatus::Failed => {
                 if let Some(path) = &properties.location {
@@ -246,7 +254,12 @@ impl PlayerView {
         content
     }
 
-    fn media_property_sections(&self, info: &MediaInfo, location: Option<&Path>) -> Vec<Div> {
+    fn media_property_sections(
+        &self,
+        info: &MediaInfo,
+        location: Option<&Path>,
+        wide: bool,
+    ) -> Vec<Div> {
         let mut sections = Vec::with_capacity(4);
         let [
             (general, general_rows),
@@ -254,14 +267,17 @@ impl PlayerView {
             (audio, audio_rows),
         ] = property_sections(info, location);
         sections.extend(self.media_property_section(general, general_rows, PROPERTY_LABEL_WIDTH));
-        let label_width = if info.video.is_some() && info.audio.is_some() {
+        let label_width = if wide && info.video.is_some() && info.audio.is_some() {
             COMPACT_PROPERTY_LABEL_WIDTH
         } else {
             PROPERTY_LABEL_WIDTH
         };
         let video = self.media_property_section(video, video_rows, label_width);
         let audio = self.media_property_section(audio, audio_rows, label_width);
-        if video.is_some() || audio.is_some() {
+        if !wide {
+            sections.extend(video);
+            sections.extend(audio);
+        } else if video.is_some() || audio.is_some() {
             sections.push(
                 div().flex().items_start().gap_3().children(
                     video

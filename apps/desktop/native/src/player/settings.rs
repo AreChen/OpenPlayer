@@ -305,7 +305,7 @@ impl PlayerView {
         let size = window.viewport_size();
         let compact = size.width < COMPACT_WIDTH;
         let width = (size.width - px(if compact { 20. } else { 56. })).min(px(1000.));
-        let nav_width = px(if compact { 108. } else { 158. });
+        let nav_width = px(if compact { 124. } else { 182. });
         let content_padding = px(if compact { 8. } else { 16. });
         let searching = !self.settings_search.query.is_empty();
         let content = if searching {
@@ -521,7 +521,7 @@ impl PlayerView {
                                                 .gap_2()
                                                 .flex_none()
                                                 .when(compact, |item| {
-                                                    item.px_2().text_size(px(12.))
+                                                    item.px_1().text_size(px(12.))
                                                 })
                                                 .when(!compact, |item| {
                                                     item.child(

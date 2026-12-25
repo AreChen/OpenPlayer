@@ -182,11 +182,14 @@ fn categories(plugin: &PluginManifest) -> Vec<&'static str> {
     tags
 }
 
-fn matches_listing(item: &Listing, tags: &[&str], query: &crate::player::search::Query) -> bool {
+fn matches_manifest(
+    m: &PluginManifest,
+    tags: &[&str],
+    query: &crate::player::search::Query,
+) -> bool {
     if query.is_empty() {
         return true;
     }
-    let m = &item.manifest;
     let mut terms = vec![m.id.as_str(), m.author.as_deref().unwrap_or(""), &m.version];
     terms.extend(m.name.translations());
     if let Some(description) = &m.description {
@@ -208,9 +211,16 @@ fn matches_listing(item: &Listing, tags: &[&str], query: &crate::player::search:
                 .map(|lang| crate::player::locale::label(lang, &key)),
         );
     }
-    let source = item.source();
+    let source = manifest_source(m);
     terms.push(&source);
     query.matches(&terms.join(" "))
+}
+
+fn manifest_source(m: &PluginManifest) -> String {
+    m.repository
+        .as_ref()
+        .map(|r| format!("{}/{}", r.owner, r.name))
+        .unwrap_or_else(|| "OpenPlayer SDK".into())
 }
 
 #[test]
@@ -226,8 +236,8 @@ fn catalog_search_includes_translated_names_actions_and_tags() {
     let tag = crate::player::locale::label("de-DE", "search.tools");
     assert!(!tag.is_empty());
     let query = Query::new(&format!("検査 examiner {tag}"));
-    assert!(matches_listing(&listing, &["tools"], &query));
-    assert!(!matches_listing(&listing, &[], &query));
+    assert!(matches_manifest(&listing.manifest, &["tools"], &query));
+    assert!(!matches_manifest(&listing.manifest, &[], &query));
 }
 
 enum CatalogEvent {
@@ -302,6 +312,7 @@ impl super::PluginPanel {
 
 impl PlayerView {
     fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
+        self.end_trial(cx);
         let state = &mut self.plugins.center;
         state.fetching = true;
         state.received = 0;

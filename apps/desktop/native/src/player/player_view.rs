@@ -665,8 +665,10 @@ impl PlayerView {
             self.controller.control_blocked(),
             state.incognito != self.ui.incognito,
         );
-        // A revoked MCP session must not leave its transient palette applied.
+        // Only discard an orphaned preview, not a live marketplace trial.
+        let market_trial = self.sync_market_trial(state.preview_theme.is_some());
         let state = if state.preview_theme.is_some()
+            && !market_trial
             && self.designer.is_none()
             && !self.control.has_theme_draft()
         {

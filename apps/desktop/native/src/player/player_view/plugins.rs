@@ -227,6 +227,7 @@ impl PlayerView {
                 }
             }
         }
+        self.market_registry_changed(&registry);
         self.plugins.registry = Some(Arc::new(registry));
         self.reload_themes(cx);
         if first_load {

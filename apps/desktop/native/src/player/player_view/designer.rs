@@ -123,6 +123,7 @@ impl PlayerView {
             }
             return;
         }
+        self.end_trial(cx);
         let Some(base) = self.ui.choice.active(self.ui.system_light, &self.ui.themes) else {
             return;
         };

@@ -4,6 +4,8 @@
 
 Open Settings → Plugins → Plugin Marketplace, or run the desktop executable with `--market`. An installed Windows build can register `openplayer://market/plugin/org.example.demo`. The link opens a detail view. Installation still requires an action.
 
+Installed shows local packages even when the directory is offline. Filter by category or search, then open a card for its installed version, permissions and management actions. A matching directory entry supplies preview images. Click an image to enlarge it, use thumbnails or the left and right arrows to switch, and press Escape to return. Trying a theme temporarily changes the player until you end the trial, leave the detail view or close the marketplace.
+
 Check the repository, author, platform, declared permissions, runtime and AI guide. Third-party code, including native services, can affect local data. Review and scanning cannot guarantee safety. Only install packages from publishers you trust. A custom repository is a separate subscription. It does not receive marketplace review by being added.
 
 The testing and stable directories have separate public keys, replay protection and expiration. A failed signed download never triggers a downgrade to legacy discovery. Official builds pin the public keys of [OpenPlayer Market](https://github.com/AreChen/openplayer-market). A custom build can explicitly disable the signed channel with an empty OPENPLAYER_MARKET_STABLE_KEYS at compile time and use the older official v5 release index. Catalog v6 includes the display category, availability, localized summaries, up to six preview hashes and a digest for the full listing. The desktop retrieves images on demand and checks the selected release again before installing.
