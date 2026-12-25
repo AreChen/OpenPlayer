@@ -632,8 +632,9 @@ def run(binaries, base, plugins, packages, helper):
                   "Unexpected package metadata")
             mcp.call("plugin_install", denied=True, path=package, id="dev.invalid")
             mcp.call("plugin_install", denied=True, path=package, id=entry["id"], version="1.0.1-invalid")
+            mcp.call("plugin_install", denied=True,path=package,id=entry["id"],version=entry["version"])
             mcp.changed.clear()
-            result = mcp.call("plugin_install", path=package, id=entry["id"],
+            result = mcp.call("plugin_install", acceptRisk=True,path=package, id=entry["id"],
                               version=entry["version"])
             check(result["enabled"] and result["id"] == entry["id"], "Wrong installed state")
             check(mcp.changed.wait(8), "No tool list notification after enabling a plugin")
@@ -641,7 +642,7 @@ def run(binaries, base, plugins, packages, helper):
             mcp.call("plugin_install", denied=True, path=package, id=entry["id"])
             other = str(packages / "capture-tools.opplugin")
             capture = mcp.call("plugin_catalog", path=other)["plugins"][0]
-            check(not mcp.call("plugin_install", path=other, id=capture["id"], enable=False)["enabled"],
+            check(not mcp.call("plugin_install", path=other, id=capture["id"], acceptRisk=True, version=capture["version"], enable=False)["enabled"],
                   "Installation ignored enable=False")
         with desktop(app, isolated), client(server, isolated, fresh) as mcp:
             wait_for("Installed tool lost after restart", lambda: "plugin_media_library_scan" in mcp.tools())

@@ -287,6 +287,7 @@ impl Listing {
     }
 }
 mod index;
+pub mod market;
 
 /// Use one snapshot where available. Older sources can still publish individual releases.
 pub fn discover(source: &str) -> Result<Vec<Listing>> {

@@ -128,7 +128,8 @@
     "capture": "Captura e exportação",
     "stream": "Streaming",
     "themes": "Temas",
-    "tools": "Utilitários"
+    "tools": "Utilitários",
+    "icons": "Pacotes de ícones"
   },
   "center": {
     "requiresHost": "Requer o OpenPlayer {version} ou superior. Você tem a versão {current}. Atualize o reprodutor ou use uma versão compatível do plugin.",
@@ -155,7 +156,7 @@
     "cancelImport": "Cancelar",
     "localWarning": "Os pacotes locais não são assinados. Novos plugins são ativados na instalação. Serviços nativos podem executar código no computador. Instale apenas pacotes de confiança.",
     "empty": "Escolha ferramentas na aba Descobrir. Novos plugins são ativados na instalação.",
-    "browse": "Explorar plugins oficiais",
+    "browse": "Loja de plugins",
     "loading": "Carregando plugins…",
     "versions": "Os plugins têm calendários de lançamento próprios. Se você usava plugins antigos, instale aqui as edições 2.x.",
     "received": "Carregados: {count}",
@@ -183,7 +184,28 @@
     "all": "Atualizar todos",
     "noUpdates": "Nenhuma outra atualização compatível encontrada.",
     "checkHint": "Verifique se há atualizações nos repositórios de plugins.",
-    "recording": "Encerre a gravação antes de gerenciar os plugins."
+    "recording": "Encerre a gravação antes de gerenciar os plugins.",
+    "market": "Loja de plugins",
+    "icons": "Pacotes de ícones",
+    "complete": "Tema completo",
+    "colors": "Paleta",
+    "mixed": "Tema e ícones",
+    "plugin": "Plugins",
+    "favorites": "Favoritos",
+    "developer": "Guia do desenvolvedor",
+    "back": "Voltar",
+    "preview": "Testar no player",
+    "restore": "Encerrar prévia",
+    "report": "Relatar um problema",
+    "share": "Copiar link",
+    "community": "Terceiros",
+    "official": "Oficial",
+    "testing": "Teste",
+    "stable": "Estável",
+    "risk": "A análise não garante segurança. Confira origem, permissões e instruções de IA. Código nativo usa seus privilégios. Instale por sua conta e risco.",
+    "accept": "Entendo os riscos",
+    "deprecated": "Descontinuado",
+    "related": "Plugins relacionados"
   },
   "studio": {
     "translationFailed": "Tradução indisponível. As legendas originais continuam visíveis. Confira a conexão e reinicie as legendas.",

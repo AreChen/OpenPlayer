@@ -128,7 +128,8 @@
     "capture": "截图与导出",
     "stream": "网络串流",
     "themes": "主题",
-    "tools": "实用工具"
+    "tools": "实用工具",
+    "icons": "图标包"
   },
   "center": {
     "requiresHost": "需要 OpenPlayer {version} 或更高版本，当前为 {current}。请更新播放器或选择兼容的插件版本。",
@@ -155,7 +156,7 @@
     "cancelImport": "取消",
     "localWarning": "本地包未经签名验证。新插件安装后自动启用，原生服务可执行本机代码，请仅安装可信来源的插件。",
     "empty": "到「发现」选择截图录制、字幕排版、视频增强等工具。新插件安装后自动启用。",
-    "browse": "浏览官方插件",
+    "browse": "插件市场",
     "loading": "正在加载插件…",
     "versions": "插件独立发版，版本号可能与播放器不同。使用过旧版插件的用户，请在这里安装 2.x 版。",
     "received": "已加载 {count} 个",
@@ -183,7 +184,28 @@
     "all": "全部更新",
     "noUpdates": "未发现其他兼容版本。",
     "checkHint": "检查已安装插件的来源仓库以获取可用更新。",
-    "recording": "请先结束录制再管理插件。"
+    "recording": "请先结束录制再管理插件。",
+    "market": "插件市场",
+    "icons": "图标包",
+    "complete": "完整主题",
+    "colors": "配色主题",
+    "mixed": "主题和图标",
+    "plugin": "功能插件",
+    "favorites": "我的收藏",
+    "developer": "开发者指南",
+    "back": "返回",
+    "preview": "在播放器试用",
+    "restore": "结束试用",
+    "report": "反馈问题",
+    "share": "复制链接",
+    "community": "第三方",
+    "official": "官方",
+    "testing": "测试市场",
+    "stable": "正式市场",
+    "risk": "审核无法保证安全。请核对来源、权限与 AI 指令。原生代码拥有当前账户的权限。请自行评估并承担安装风险。",
+    "accept": "我了解相关风险",
+    "deprecated": "已停止维护",
+    "related": "相关插件"
   },
   "studio": {
     "translationFailed": "翻译服务不可用，已保留语音原文。请检查服务设置后重新启动字幕。",

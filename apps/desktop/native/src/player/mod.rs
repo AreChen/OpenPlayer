@@ -51,6 +51,7 @@ const WINDOW_TITLE: &str = "OpenPlayer";
 struct Options {
     media: Vec<PathBuf>,
     packages: Vec<PathBuf>,
+    market: Option<String>,
     adapter: Option<u32>,
     mcp_profile: Option<PathBuf>,
     mcp_request: Option<String>,
@@ -108,11 +109,43 @@ impl Options {
                         PathBuf::from(status),
                     )?);
                 }
+                Some("--market-url") => {
+                    let url = args.next().context("missing market URL")?;
+                    anyhow::ensure!(
+                        url.to_str()
+                            .is_some_and(|v| v.starts_with("openplayer://market/plugin/"))
+                            && args.next().is_none(),
+                        "invalid market arguments"
+                    );
+                    return Self::parse_args(std::iter::once(url));
+                }
+                Some("--market") => options.market = Some(String::new()),
+                Some(url) if url.starts_with("openplayer://") => {
+                    let id = url
+                        .strip_prefix("openplayer://market/plugin/")
+                        .context("invalid market URL")?;
+                    anyhow::ensure!(
+                        (1..=128).contains(&id.len())
+                            && id
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+                        "invalid market plugin"
+                    );
+                    options.market = Some(id.into());
+                }
                 Some(flag) if flag.starts_with('-') => bail!("unknown option {flag}"),
                 _ if plugin_open::is_package(arg.as_ref()) => options.packages.push(arg.into()),
                 _ => options.media.push(arg.into()),
             }
         }
+        anyhow::ensure!(
+            options.market.is_none()
+                || (options.media.is_empty()
+                    && options.packages.is_empty()
+                    && options.mcp_profile.is_none()
+                    && options.update_smoke.is_none()),
+            "market links cannot be combined with another action"
+        );
         if let Some(smoke) = &mut options.update_smoke {
             smoke.wait_for_playback = !options.media.is_empty();
         }
@@ -276,6 +309,12 @@ fn run_player() -> Result<()> {
                     } else if let Some(files) = startup_files {
                         player.open_files(files, false, cx);
                     }
+                    if let Some(id) = options.market {
+                        let owner = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |v, cx| v.open_market_link(id, cx));
+                        });
+                    }
                     if !options.packages.is_empty() {
                         player.preview_plugin_files(options.packages, cx);
                     }
@@ -350,6 +389,29 @@ fn hwnd(window: &Window) -> Result<isize> {
     }
 }
 
+#[test]
+fn market_protocol_is_for_navigation_only() {
+    let parse = |args: &[&str]| Options::parse_args(args.iter().map(std::ffi::OsString::from));
+    let url = "openplayer://market/plugin/dev.example.blue";
+    assert_eq!(
+        parse(&["--market-url", url])
+            .unwrap()
+            .unwrap()
+            .market
+            .as_deref(),
+        Some("dev.example.blue")
+    );
+    for bad in [
+        "openplayer://install/plugin/id",
+        "openplayer://market/plugin/a?install=1",
+        "openplayer://market/plugin/../file",
+        "--help",
+        "foo.opplugin",
+    ] {
+        assert!(parse(&["--market-url", bad]).is_err());
+    }
+    assert!(parse(&["--market-url", url, "a.opplugin"]).is_err());
+}
 #[test]
 fn startup_routes_only_a_single_supported_stream() {
     let url = "https://example.org/media.mp4?part=1&lang=zh";

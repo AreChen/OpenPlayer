@@ -1,4 +1,5 @@
 //! API 2 and 3 package discovery and permission-checked action dispatch.
+pub mod cache;
 pub mod network;
 pub mod service;
 pub mod theme;

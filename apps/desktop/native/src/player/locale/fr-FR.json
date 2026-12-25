@@ -128,7 +128,8 @@
     "capture": "Capture et exportation",
     "stream": "Diffusion en continu",
     "themes": "Thèmes",
-    "tools": "Utilitaires"
+    "tools": "Utilitaires",
+    "icons": "Packs d’icônes"
   },
   "center": {
     "requiresHost": "Nécessite OpenPlayer {version} ou une version ultérieure. Vous utilisez la version {current}. Mettez à jour le lecteur ou utilisez une version compatible de l’extension.",
@@ -155,7 +156,7 @@
     "cancelImport": "Annuler",
     "localWarning": "Les paquets locaux ne sont pas signés. Les nouvelles extensions sont activées dès l’installation. Les services natifs peuvent exécuter du code sur votre ordinateur. N’installez que des paquets de confiance.",
     "empty": "Choisissez des outils dans Découvrir. Les nouvelles extensions sont activées dès l’installation.",
-    "browse": "Parcourir les extensions officielles",
+    "browse": "Catalogue d’extensions",
     "loading": "Chargement des extensions…",
     "versions": "Chaque extension a son propre calendrier de publication. Si vous utilisiez d’anciennes extensions, installez ici les versions 2.x.",
     "received": "Éléments chargés : {count}",
@@ -183,7 +184,28 @@
     "all": "Tout mettre à jour",
     "noUpdates": "Aucune autre mise à jour compatible trouvée.",
     "checkHint": "Rechercher des mises à jour dans les dépôts des extensions.",
-    "recording": "Terminez l’enregistrement avant de gérer les extensions."
+    "recording": "Terminez l’enregistrement avant de gérer les extensions.",
+    "market": "Catalogue d’extensions",
+    "icons": "Packs d’icônes",
+    "complete": "Thème complet",
+    "colors": "Palette",
+    "mixed": "Thème et icônes",
+    "plugin": "Extensions",
+    "favorites": "Favoris",
+    "developer": "Guide de développement",
+    "back": "Retour",
+    "preview": "Essayer sur le lecteur",
+    "restore": "Fermer l’aperçu",
+    "report": "Signaler un problème",
+    "share": "Copier le lien",
+    "community": "Tiers",
+    "official": "Officiel",
+    "testing": "Test",
+    "stable": "Stable",
+    "risk": "L’examen ne garantit pas la sécurité. Vérifiez la source, les droits et les consignes IA. Le code natif a vos privilèges. Installation à vos risques.",
+    "accept": "Je comprends les risques",
+    "deprecated": "Abandonné",
+    "related": "Extensions similaires"
   },
   "studio": {
     "translationFailed": "Traduction indisponible. Les sous-titres d’origine restent visibles. Vérifiez les paramètres de connexion et relancez les sous-titres.",

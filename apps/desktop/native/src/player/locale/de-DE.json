@@ -128,7 +128,8 @@
     "capture": "Aufnahme und Export",
     "stream": "Streaming",
     "themes": "Designs",
-    "tools": "Hilfsprogramme"
+    "tools": "Hilfsprogramme",
+    "icons": "Symbolpakete"
   },
   "center": {
     "requiresHost": "Erfordert OpenPlayer {version} oder neuer. Sie haben Version {current}. Aktualisieren Sie den Player oder verwenden Sie eine kompatible Plugin-Version.",
@@ -155,7 +156,7 @@
     "cancelImport": "Abbrechen",
     "localWarning": "Lokale Pakete sind unsigniert. Neue Plugins werden bei der Installation aktiviert. Native Dienste können Code auf Ihrem Computer ausführen. Installieren Sie nur vertrauenswürdige Pakete.",
     "empty": "Wählen Sie unter „Entdecken“ Werkzeuge aus. Neue Plugins werden bei der Installation aktiviert.",
-    "browse": "Offizielle Plugins durchsuchen",
+    "browse": "Plugin-Marktplatz",
     "loading": "Plugins werden geladen…",
     "versions": "Plugins erscheinen unabhängig voneinander. Falls Sie ältere Plugins verwendet haben, installieren Sie hier die 2.x-Versionen.",
     "received": "{count} geladen",
@@ -183,7 +184,28 @@
     "all": "Alle aktualisieren",
     "noUpdates": "Keine weiteren kompatiblen Updates gefunden.",
     "checkHint": "In den Plugin-Repositorys nach Updates suchen.",
-    "recording": "Beenden Sie die Aufnahme, bevor Sie Plugins verwalten."
+    "recording": "Beenden Sie die Aufnahme, bevor Sie Plugins verwalten.",
+    "market": "Plugin-Marktplatz",
+    "icons": "Symbolpakete",
+    "complete": "Komplettes Design",
+    "colors": "Farbschema",
+    "mixed": "Design und Symbole",
+    "plugin": "Plugins",
+    "favorites": "Favoriten",
+    "developer": "Entwicklerhandbuch",
+    "back": "Zurück",
+    "preview": "Im Player testen",
+    "restore": "Vorschau beenden",
+    "report": "Problem melden",
+    "share": "Link kopieren",
+    "community": "Drittanbieter",
+    "official": "Offiziell",
+    "testing": "Test",
+    "stable": "Stabil",
+    "risk": "Die Prüfung garantiert keine Sicherheit. Herkunft, Rechte und KI-Anweisungen prüfen. Nativer Code nutzt Ihre Rechte. Installation auf eigene Gefahr.",
+    "accept": "Risiken verstanden",
+    "deprecated": "Eingestellt",
+    "related": "Ähnliche Plugins"
   },
   "studio": {
     "translationFailed": "Übersetzung nicht verfügbar. Die Originaluntertitel bleiben sichtbar. Prüfen Sie die Verbindungseinstellungen und starten Sie die Untertitel neu.",

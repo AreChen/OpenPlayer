@@ -128,7 +128,8 @@
     "capture": "截圖與匯出",
     "stream": "網路串流",
     "themes": "主題",
-    "tools": "實用工具"
+    "tools": "實用工具",
+    "icons": "圖示包"
   },
   "center": {
     "requiresHost": "需要 OpenPlayer {version} 或更高版本，目前為 {current}。請更新播放器或選擇相容的外掛版本。",
@@ -155,7 +156,7 @@
     "cancelImport": "取消",
     "localWarning": "本機套件未經簽名驗證。新外掛安裝後自動啟用，原生服務可執行本機程式碼，請僅安裝可信來源的外掛。",
     "empty": "到「發現」選擇截圖錄制、字幕排版、影片增強等工具。新外掛安裝後自動啟用。",
-    "browse": "瀏覽官方外掛",
+    "browse": "外掛市集",
     "loading": "正在載入外掛…",
     "versions": "外掛獨立發版，版本號可能與播放器不同。使用過舊版外掛的使用者，請在這裡安裝 2.x 版。",
     "received": "已載入 {count} 個",
@@ -183,7 +184,28 @@
     "all": "全部更新",
     "noUpdates": "未發現其他相容版本。",
     "checkHint": "檢查已安裝外掛的來源倉庫以獲取可用更新。",
-    "recording": "請先結束錄製再管理外掛。"
+    "recording": "請先結束錄製再管理外掛。",
+    "market": "外掛市集",
+    "icons": "圖示包",
+    "complete": "完整佈景主題",
+    "colors": "配色主題",
+    "mixed": "主題與圖示",
+    "plugin": "功能外掛",
+    "favorites": "我的收藏",
+    "developer": "開發者指南",
+    "back": "返回",
+    "preview": "在播放器試用",
+    "restore": "結束試用",
+    "report": "回報問題",
+    "share": "複製連結",
+    "community": "第三方",
+    "official": "官方",
+    "testing": "測試市集",
+    "stable": "正式市集",
+    "risk": "審核無法保證安全。請核對來源、權限與 AI 指令。原生程式碼擁有目前帳戶的權限。請自行評估並承擔安裝風險。",
+    "accept": "我了解相關風險",
+    "deprecated": "已停止維護",
+    "related": "相關外掛"
   },
   "studio": {
     "translationFailed": "翻譯服務不可用，已保留語音原文。請檢查服務設定後重新啟動字幕。",

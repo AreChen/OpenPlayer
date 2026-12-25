@@ -36,6 +36,12 @@ stage:
   Call HashOpenPlayerFile
   StrCmp $6 "${PLUGIN_PREVIEW_SHA256}" 0 failed
 register:
+  ReadRegStr $0 HKCU "${OP_CLASSES}\openplayer\shell\open\command" ""
+  ${If} $0 == ""
+    WriteRegStr HKCU "${OP_CLASSES}\openplayer" "" "URL:OpenPlayer"
+    WriteRegStr HKCU "${OP_CLASSES}\openplayer" "URL Protocol" ""
+    WriteRegStr HKCU "${OP_CLASSES}\openplayer\shell\open\command" "" '"$INSTDIR\openplayer-desktop.exe" --market-url "%1"'
+  ${EndIf}
   # Leave other applications and Explorer's UserChoice untouched.
 !ifdef OP_PLUGIN_FIXTURE
   ReadRegStr $0 HKCU "${OP_PACKAGE_EXT}" ""
@@ -90,6 +96,10 @@ failed:
 FunctionEnd
 
 Function un.RemovePluginPackage
+  ReadRegStr $0 HKCU "${OP_CLASSES}\openplayer\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\openplayer-desktop.exe" --market-url "%1"'
+    DeleteRegKey HKCU "${OP_CLASSES}\openplayer"
+  ${EndIf}
   ReadRegStr $0 HKCU "${OP_PACKAGE_VERB}\command" ""
   ${If} $0 == '"$INSTDIR\openplayer-desktop.exe" "%1"'
     DeleteRegKey HKCU "${OP_PACKAGE_VERB}"

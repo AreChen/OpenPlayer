@@ -86,7 +86,7 @@ fn service_asset(
     selected.context("Missing service executable")
 }
 
-fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
+pub(super) fn parse(source: &str, schema: u32, bytes: &[u8]) -> Result<Vec<Listing>> {
     let index: Index = serde_json::from_slice(bytes)?;
     ensure!(
         matches!(schema, 2..=5)

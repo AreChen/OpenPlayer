@@ -213,9 +213,10 @@ impl PlayerView {
             self.plugins.model_transfer = None;
             self.plugins.studio.revoke();
         }
-        self.plugins
-            .center
-            .init(self.controller.plugin_preference(center::SOURCES));
+        self.plugins.center.init(
+            self.controller.plugin_preference(center::SOURCES),
+            self.controller.plugin_preference("market:favorites"),
+        );
         self.plugins.service_job = None;
         self.plugins.restore_catalog_updates(&registry);
         let first_load = self.plugins.registry.is_none();
@@ -228,6 +229,28 @@ impl PlayerView {
         }
         self.plugins.registry = Some(Arc::new(registry));
         self.reload_themes(cx);
+        if first_load {
+            let plugins = self.controller.plugin_directory();
+            cx.background_executor()
+                .spawn(async move {
+                    openplayer_plugin_runtime::cache::Cache::maintain(
+                        &plugins.with_file_name("plugin-cache"),
+                        &plugins.with_file_name("market-state"),
+                    );
+                })
+                .detach();
+        }
+        #[cfg(windows)]
+        let staging = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+        #[cfg(not(windows))]
+        let staging = dirs::cache_dir();
+        if first_load && let Some(local) = staging {
+            cx.background_executor()
+                .spawn(async move {
+                    crate::updater::clean_staging(&local.join("OpenPlayer").join("updates"));
+                })
+                .detach();
+        }
         if first_load && let Ok(directory) = self.controller.capture_options().output_directory() {
             cx.background_executor()
                 .spawn(async move {

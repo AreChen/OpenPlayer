@@ -128,7 +128,8 @@
     "capture": "Captura y exportación",
     "stream": "Transmisión",
     "themes": "Temas",
-    "tools": "Utilidades"
+    "tools": "Utilidades",
+    "icons": "Paquetes de iconos"
   },
   "center": {
     "requiresHost": "Requiere OpenPlayer {version} o posterior. Tienes {current}. Actualiza el reproductor o usa una versión de plugin compatible.",
@@ -155,7 +156,7 @@
     "cancelImport": "Cancelar",
     "localWarning": "Los paquetes locales no están firmados. Los plugins nuevos se activan al instalarse. Los servicios nativos pueden ejecutar código en tu equipo. Instala solo paquetes de confianza.",
     "empty": "Elige herramientas en la pestaña Descubrir. Los plugins nuevos se activan al instalarse.",
-    "browse": "Explorar plugins oficiales",
+    "browse": "Mercado de complementos",
     "loading": "Cargando plugins…",
     "versions": "Los plugins siguen sus propios calendarios de lanzamiento. Instala aquí las ediciones 2.x si usabas plugins heredados.",
     "received": "{count} cargados",
@@ -183,7 +184,28 @@
     "all": "Actualizar todo",
     "noUpdates": "No se encontraron actualizaciones compatibles adicionales.",
     "checkHint": "Comprueba si hay actualizaciones disponibles en los repositorios de plugins.",
-    "recording": "Termina la grabación antes de gestionar plugins."
+    "recording": "Termina la grabación antes de gestionar plugins.",
+    "market": "Mercado de complementos",
+    "icons": "Paquetes de iconos",
+    "complete": "Tema completo",
+    "colors": "Paleta",
+    "mixed": "Tema e iconos",
+    "plugin": "Complementos",
+    "favorites": "Favoritos",
+    "developer": "Guía de desarrollo",
+    "back": "Volver",
+    "preview": "Probar en el reproductor",
+    "restore": "Salir de la vista previa",
+    "report": "Informar de un problema",
+    "share": "Copiar enlace",
+    "community": "Terceros",
+    "official": "Oficial",
+    "testing": "Pruebas",
+    "stable": "Estable",
+    "risk": "La revisión no garantiza seguridad. Comprueba origen, permisos e instrucciones de IA. El código nativo usa tus privilegios. Instala bajo tu responsabilidad.",
+    "accept": "Entiendo los riesgos",
+    "deprecated": "Sin mantenimiento",
+    "related": "Complementos relacionados"
   },
   "studio": {
     "translationFailed": "Traducción no disponible. Los subtítulos originales permanecen visibles. Comprueba la configuración de conexión y reinicia los subtítulos.",

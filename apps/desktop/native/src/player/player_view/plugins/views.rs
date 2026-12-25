@@ -607,6 +607,44 @@ impl PlayerView {
         );
         let mut listing_folder = None;
         let task = match command {
+            ViewCommand::Cache { request } => {
+                use openplayer_plugin_sdk::CacheRequest;
+                ensure!(
+                    !self.controller.private_session(),
+                    "Cache unavailable in private playback"
+                );
+                ensure!(
+                    self.plugins.registry.as_ref().is_some_and(
+                        |r| r.approval_key(&view.plugin) == Some(view.approval.as_str())
+                    ) && self.controller.plugin_enabled(&view.approval, false),
+                    "Cache permission changed"
+                );
+                let dir = self
+                    .controller
+                    .plugin_directory()
+                    .with_file_name("plugin-cache");
+                let cache = openplayer_plugin_runtime::cache::Cache::plugin(&dir, &view.plugin);
+                cx.background_executor().spawn(async move {
+                    Ok(match request {
+                        CacheRequest::Get { key } => serde_json::to_string(
+                            &cache.get(&key)?.map(String::from_utf8).transpose()?,
+                        )?,
+                        CacheRequest::Put { key, value } => {
+                            cache.put(&key, value.as_bytes())?;
+                            "true".into()
+                        }
+                        CacheRequest::Remove { key } => {
+                            cache.remove(&key)?;
+                            "true".into()
+                        }
+                        CacheRequest::Clear => {
+                            cache.clear()?;
+                            "true".into()
+                        }
+                        CacheRequest::Usage => cache.usage()?.to_string(),
+                    })
+                })
+            }
             ViewCommand::StreamCache { request } => {
                 ensure!(
                     source.as_deref() == self.controller.plugin_media().map(|(_, s)| s),

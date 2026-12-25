@@ -33,7 +33,7 @@ struct Release {
     assets: Vec<Asset>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 struct Asset {
     name: String,
     state: String,
@@ -41,7 +41,7 @@ struct Asset {
     digest: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct ReleaseAsset {
     file: Asset,
     checksum: Option<Asset>,
@@ -116,6 +116,25 @@ fn download_skill(
     };
     check_skill(manifest, text.as_deref()).map_err(anyhow::Error::msg)?;
     Ok(text)
+}
+
+impl PluginUpdate {
+    pub fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    pub fn needs_review(&self, current: &PluginManifest, official: &str) -> bool {
+        let m = &self.manifest;
+        m.repository
+            .as_ref()
+            .is_none_or(|r| !format!("{}/{}", r.owner, r.name).eq_ignore_ascii_case(official))
+            || m.runtime != current.runtime
+            || m.permissions
+                .iter()
+                .any(|p| !current.permissions.contains(p))
+            || (m.ai.as_ref().is_some_and(|a| a.supported)
+                && !current.ai.as_ref().is_some_and(|a| a.supported))
+    }
 }
 
 /// A candidate verified against the registered repository and the current package.
@@ -310,6 +329,26 @@ fn download(
                limit: usize,
                progress: Option<&catalog::InstallProgress>|
      -> Result<Vec<u8>> {
+        // Acceptance builds may carry a detached folder of release assets.
+        // Address them by the reviewed digest, then run the normal hash check below.
+        if let Some(dir) = catalog::market::fixture_directory()
+            && let Some(hash) = asset
+                .digest
+                .as_deref()
+                .and_then(|d| d.strip_prefix("sha256:"))
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            let file = dir.join("assets").join(hash);
+            if file.is_file() {
+                let bytes = read_file(&file, limit)?;
+                ensure!(bytes.len() == asset.size, "Invalid fixture asset size");
+                if let Some(p) = progress {
+                    p.advance(bytes.len())
+                }
+                return Ok(bytes);
+            }
+        }
         let mut url = reqwest::Url::parse("https://github.com/")?;
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Invalid GitHub release URL"))?

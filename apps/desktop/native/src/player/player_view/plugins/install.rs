@@ -4,7 +4,7 @@ use super::{PlayerView, center::OFFICIAL};
 use crate::plugins::PluginRegistry;
 use gpui::{Context, Task};
 use openplayer_control::Reply;
-use openplayer_plugin_runtime::catalog::{self, LocalPackage};
+use openplayer_plugin_runtime::catalog::{self, LocalPackage, market};
 use openplayer_plugin_sdk::PluginManifest;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,6 +16,14 @@ use std::sync::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(default, rename = "acceptRisk")]
+    accept_risk: bool,
+    #[serde(default)]
+    open: bool,
+    #[serde(default)]
+    testing: bool,
+    #[serde(default)]
+    page: usize,
     source: Option<String>,
     path: Option<String>,
     id: Option<String>,
@@ -28,8 +36,8 @@ fn default_enable() -> bool {
     true
 }
 
-fn describe(m: &PluginManifest, registry: &PluginRegistry) -> Value {
-    json!({"id":m.id,"version":m.version,"name":m.name,"repository":m.repository,"permissions":m.permissions,
+fn describe(m: &PluginManifest, registry: &PluginRegistry, risk: bool) -> Value {
+    json!({"id":m.id,"version":m.version,"name":m.name,"description":m.description,"requiresRiskAcceptance":risk,"repository":m.repository,"permissions":m.permissions,
         "platforms":m.platforms,"ai":m.ai.as_ref().is_some_and(|a|a.supported),
         "installed":registry.plugin(&m.id).map(|p|&p.version)})
 }
@@ -49,6 +57,17 @@ impl PlayerView {
         };
         if req.path.is_some() && req.source.is_some() {
             return Task::ready(Err("Choose a catalog or a local package".into()));
+        }
+        if req.open {
+            if install || req.source.is_some() || req.path.is_some() || req.testing {
+                return Task::ready(Err("Open the marketplace by id only".into()));
+            }
+            self.open_market_link(req.id.unwrap_or_default(), cx);
+            return Task::ready(Ok(json!({"opened":true})));
+        }
+        if req.testing && (!market::configured(true) || req.path.is_some() || req.source.is_some())
+        {
+            return Task::ready(Err("Testing catalog unavailable".into()));
         }
         let source = req.source.unwrap_or_else(|| OFFICIAL.into());
         if source != OFFICIAL && !self.plugins.center.sources.contains(&source) {
@@ -79,7 +98,10 @@ impl PlayerView {
             Arc::default()
         };
         let worker = cx.background_executor().spawn(async move {
-            let valid = |manifest: &PluginManifest| -> Result<(), String> {
+            let valid = |manifest: &PluginManifest, risk:bool| -> Result<(), String> {
+                if risk && (!req.accept_risk || req.version.is_none()){
+                    return Err("Inspect permissions, obtain user approval, then pin version and set acceptRisk=true".into());
+                }
                 if manifest.id != target
                     || req.version.as_ref().is_some_and(|v| v != &manifest.version)
                 {
@@ -96,20 +118,33 @@ impl PlayerView {
                     LocalPackage::read(&path).map_err(|_| "Invalid plugin package".to_string())?;
                 if !install {
                     return Ok((
-                        json!({"plugins":[describe(package.manifest(), &registry)]}),
+                        json!({"plugins":[describe(package.manifest(), &registry,true)]}),
                         None,
                     ));
                 }
-                valid(package.manifest())?;
+                valid(package.manifest(),true)?;
                 registry
                     .install_local(&dir, package)
                     .map_err(|e| e.to_string())?;
             } else {
-                let entries = catalog::discover(&source).map_err(|e| e.to_string())?;
+                let snap=market::configured(req.testing).then(|| market::Snapshot::open(&dir.with_file_name("market-state"),req.testing)).transpose().map_err(|e|e.to_string())?;
+                let entries=if let Some(s)=snap.as_ref().filter(|_|source==OFFICIAL){
+                    if !install && target.is_empty(){
+                        let cards=s.page(req.page,"en").map_err(|e|e.to_string())?;
+                        let items=cards.into_iter().map(|c|json!({"id":c.id,"version":c.version,"name":c.name,"description":c.description,"kind":c.kind,"source":c.source,"state":c.state,"compatible":c.compatible(),"installed":registry.plugin(&c.id).map(|m|&m.version),"requiresRiskAcceptance":c.source!=OFFICIAL})).collect::<Vec<_>>();
+                        return Ok((json!({"page":req.page,"pages":s.pages(),"plugins":items}),None))
+                    }
+                    vec![s.current(&target).map_err(|e|e.to_string())?]
+                }else{
+                    if req.page!=0 {return Err("Unknown page".into())}
+                    let mut list=catalog::discover(&source).map_err(|e|e.to_string())?;
+                    list.retain(|e|(target.is_empty() || target==e.manifest.id) && (source==OFFICIAL || !e.manifest.id.starts_with("dev.openplayer.")) && !snap.as_ref().is_some_and(|s|s.revoked(&e.manifest.id)));
+                    list
+                };
                 if !install {
                     let items = entries
                         .iter()
-                        .map(|e| describe(&e.manifest, &registry))
+                        .map(|e| describe(&e.manifest, &registry,e.source()!=OFFICIAL))
                         .collect::<Vec<_>>();
                     return Ok((json!({"source":source,"plugins":items}), None));
                 }
@@ -117,7 +152,9 @@ impl PlayerView {
                     .iter()
                     .find(|e| e.manifest.id == target)
                     .ok_or("Plugin not in catalog")?;
-                valid(&item.manifest)?;
+                if let Some(s)=snap.as_ref().filter(|_|source!=OFFICIAL)
+                    && s.find(&target).map_err(|e|e.to_string())?.is_some() { s.check_install(item).map_err(|e|e.to_string())?; }
+                valid(&item.manifest,item.source()!=OFFICIAL)?;
                 registry
                     .install_with_progress(&dir, item, &progress)
                     .map_err(|e| e.to_string())?;

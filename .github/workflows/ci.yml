@@ -63,6 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo build --locked -p openplayer-plugin
+          export OPENPLAYER_SDK_PATH="$GITHUB_WORKSPACE/crates/openplayer-plugin-sdk"
           cli=target/debug/openplayer-plugin
           "$cli" new example.stream "$RUNNER_TEMP/example-stream"
           "$cli" package "$RUNNER_TEMP/example-stream" "$RUNNER_TEMP/plugin-release"

@@ -772,6 +772,7 @@ impl PlayerView {
         self.sync_text_track();
         if locale_changed {
             self.guest_language_changed();
+            self.market_language_changed(cx);
         }
         self.deliver_guest_events(view_events, cx);
         self.reconcile_track_plugin(cx);

@@ -156,10 +156,10 @@ pub fn core_tools(local_media: bool, plugins: bool) -> Vec<Value> {
             &["plugin", "tool", "input"],
         ));
         list.push(tool("capability_call","Invoke a provider by capability. Optional caller must declare a compatible requirement.",json!({"capability":{"type":"string"},"caller":{"type":"string"},"provider":{"type":"string"},"input":{"type":"object"}}),&["capability","input"]));
-        list.push(tool("plugin_catalog", "Browse the official catalog or a configured source (owner/repository). Use path instead to inspect a local .opplugin. Returns IDs, versions, permissions and installed state.",
-            json!({"source":{"type":"string"},"path":{"type":"string"}}), &[]));
-        list.push(tool("plugin_install","Install a new plugin by id from the default or configured catalog, or with path to a local .opplugin. Pin version after inspection. New installs are enabled by default. Pass enable=false to install disabled. Never replaces an installed plugin.",
-            json!({"id":{"type":"string"},"version":{"type":"string"},"source":{"type":"string"},"path":{"type":"string"},"enable":{"type":"boolean","default":true}}), &["id"]));
+        list.push(tool("plugin_catalog", "Browse the official catalog or a configured source (owner/repository). Use path instead to inspect a local .opplugin. Page is zero-based. Pass id to inspect permissions before installing. open=true opens the native market or a detail by id. testing selects the isolated test catalog.",
+            json!({"source":{"type":"string"},"path":{"type":"string"},"id":{"type":"string"},"page":{"type":"integer","minimum":0},"open":{"type":"boolean"},"testing":{"type":"boolean"}}), &[]));
+        list.push(tool("plugin_install","Install a new plugin by id from the default or configured catalog, or with path to a local .opplugin. Pin version after inspection. New installs are enabled by default. Pass enable=false to install disabled. Never replaces an installed plugin. Local and third-party packages require version and explicit user approval before acceptRisk=true.",
+            json!({"id":{"type":"string"},"version":{"type":"string"},"source":{"type":"string"},"path":{"type":"string"},"acceptRisk":{"type":"boolean"},"testing":{"type":"boolean"},"enable":{"type":"boolean","default":true}}), &["id"]));
     }
     list
 }

@@ -74,10 +74,30 @@ def run(executable, packages, profile, suffix):
             print("Restored", restored, flush=True)
             assert all(abs(moved["bounds"][k] - restored["bounds"][k]) <= 2 for k in moved["bounds"])
         call("window_layout", enabled=False, reset=True)
+        if os.environ.get("OPENPLAYER_TEST_MARKET"):
+            page = call("plugin_catalog", testing=True)
+            assert len(page["plugins"]) == 17, page
+            target = "dev.openplayer.theme.midnight.blue"
+            item = call("plugin_catalog", testing=True, id=target)["plugins"][0]
+            assert not item["requiresRiskAcceptance"]
+            assert call("plugin_catalog", open=True, id=target)["opened"]
+            assert call("plugin_install", testing=True, id=target, version=item["version"])["enabled"]
+            print("Signed testing catalog and installation OK", flush=True)
         for package in sorted(packages.glob("theme-*.opplugin")):
             with zipfile.ZipFile(package) as archive:
                 manifest = json.loads(archive.read("plugin.opplugin.json"))
-            call("plugin_install", id=manifest["id"], version=manifest["version"], path=str(package))
+            args = dict(id=manifest["id"], version=manifest["version"], path=str(package))
+            if os.environ.get("OPENPLAYER_TEST_MARKET"):
+                if args["id"] == target:
+                    continue
+                assert call("plugin_catalog", path=str(package))["plugins"][0]["requiresRiskAcceptance"]
+                try:
+                    call("plugin_install", **args)
+                except RuntimeError as error:
+                    assert "acceptRisk" in str(error), error
+                else:
+                    raise AssertionError("Local plugin installed without risk acceptance")
+            call("plugin_install", acceptRisk=True, **args)
             print("Installed", manifest["id"], flush=True)
         info = call("theme_list")
         assert len(info["themes"]) >= 8, info["themes"]

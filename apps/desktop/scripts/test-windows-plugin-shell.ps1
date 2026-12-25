@@ -72,6 +72,9 @@ SectionEnd
     Assert-Registered $extension 'OpenPlayer.PluginPackage'
     Assert-Registered "$extension\OpenWithProgids" '' 'OpenPlayer.PluginPackage'
     Assert-Registered "$key\Capabilities\FileAssociations" 'OpenPlayer.PluginPackage' '.opplugin'
+    $protocol = "$key\Classes\openplayer"
+    Assert-Registered "$protocol\shell\open\command" ('"{0}\openplayer-desktop.exe" --market-url "%1"' -f $dir)
+    Assert-Registered $protocol '' 'URL Protocol'
     Assert-Registered "$type\shell" 'open'
     $command = '"{0}\openplayer-desktop.exe" "%1"' -f $dir
     Assert-Registered "$type\shell\open\command" $command
@@ -98,15 +101,18 @@ SectionEnd
     foreach ($path in $verb, $type, $clsid, $extension, "$dir\shell") { Assert-Gone $path }
     Assert-Registered "$key\PreviewHandlers" $null $handler
     Assert-Registered "$key\Capabilities\FileAssociations" $null '.opplugin'
+    Assert-Gone $protocol
     New-Item -Path $extension | Out-Null
     Set-Item -LiteralPath $extension -Value 'Example.Other'
     Invoke-PluginFixture new
     Assert-Registered $extension 'Example.Other'
     Assert-Registered "$verb\command" $command
+    Set-Item -LiteralPath "$protocol\shell\open\command" -Value 'custom protocol'
     Set-Item -LiteralPath "$verb\command" -Value 'custom command'
     Invoke-PluginFixture remove "_?=$dir"
     Assert-Registered $extension 'Example.Other'
     Assert-Registered "$verb\command" 'custom command'
+    Assert-Registered "$protocol\shell\open\command" 'custom protocol'
     Write-Output 'Plugin associations, preview registration, locked upgrades and cleanup passed.'
 } finally {
     if ($name -match '^OpenPlayerPluginTest-[0-9a-f]{32}$') {

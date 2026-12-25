@@ -1,4 +1,5 @@
 //! Build trusted local projects. Checking a third-party package never runs Cargo.
+mod market;
 mod pair;
 use anyhow::{Context, Result, bail, ensure};
 use openplayer_plugin_runtime::{PluginRegistry, catalog::LocalPackage};
@@ -11,7 +12,10 @@ use std::{
     process::Command,
 };
 
-const HELP: &str = "openplayer-plugin new <id> <empty-directory> [--ai]
+const HELP: &str = "openplayer-plugin doctor
+openplayer-plugin verify <file.opplugin>
+openplayer-plugin submit <file.opplugin> <license> <commit> <YYYY-MM-DD>
+openplayer-plugin new <id> <empty-directory> [--ai]
 openplayer-plugin new-service <id> <empty-directory>
 openplayer-plugin build <project>
 openplayer-plugin check <file.opplugin.json|file.opplugin>
@@ -24,6 +28,14 @@ fn main() -> Result<()> {
     let verb = args.first().and_then(|s| s.to_str()).unwrap_or("help");
     match (verb, args.as_slice()) {
         ("--help" | "-h" | "help", [] | [_]) => println!("{HELP}"),
+        ("doctor", [_]) => market::doctor()?,
+        ("verify", [_, file]) => market::verify(Path::new(file))?,
+        ("submit", [_, file, license, commit, date]) => market::submit(
+            Path::new(file),
+            license.to_str().context("license")?,
+            commit.to_str().context("commit")?,
+            date.to_str().context("date")?,
+        )?,
         ("new-service", [_, id, path]) => {
             service_project(id.to_str().context("invalid ID")?, Path::new(path))?
         }
@@ -50,7 +62,7 @@ fn main() -> Result<()> {
         }
         ("package", [_, project, directory]) => {
             let path = build(Path::new(project), Some(Path::new(directory)), true)?;
-            println!("{}", path.display());
+            println!("{}", path.with_extension("").display());
         }
         _ => bail!("{HELP}"),
     }
@@ -67,8 +79,7 @@ fn service_project(id: &str, path: &Path) -> Result<()> {
     });
     let bytes = serde_json::to_vec_pretty(&manifest)?;
     PluginManifest::from_json(&bytes).map_err(anyhow::Error::msg)?;
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/openplayer-plugin-sdk");
-    let sdk = serde_json::to_string(&sdk)?;
+    let sdk = market::sdk_dependency()?;
     fs::create_dir(path).context("choose a new directory")?;
     fs::create_dir(path.join("src"))?;
     fs::write(path.join("manifest.json"), bytes)?;
@@ -87,7 +98,7 @@ version = "0.1.0"
 publish = false
 [workspace]
 [dependencies]
-openplayer-plugin-sdk = {{ path = {sdk} }}
+openplayer-plugin-sdk = {{ {sdk} }}
 "#
         ),
     )?;
@@ -114,12 +125,7 @@ fn scaffold(id: &str, path: &Path) -> Result<()> {
         "playbackControl":{"icon":"stream","actions":["open"]}
     });
     PluginManifest::from_json(&serde_json::to_vec(&manifest)?).map_err(anyhow::Error::msg)?;
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/openplayer-plugin-sdk");
-    ensure!(
-        sdk.join("Cargo.toml").is_file(),
-        "run the CLI from an OpenPlayer source checkout"
-    );
-    let sdk = serde_json::to_string(&sdk)?;
+    let sdk = market::sdk_dependency()?;
     fs::create_dir(path).context("choose a new directory under an existing parent")?;
     fs::create_dir(path.join("src"))?;
     // A project outside the checkout otherwise silently uses rustup's default toolchain.
@@ -150,7 +156,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-openplayer-plugin-sdk = {{ path = {sdk}, default-features = false }}
+openplayer-plugin-sdk = {{ {sdk}, default-features = false }}
 
 [profile.release]
 opt-level = "z"
@@ -299,6 +305,10 @@ fn build(root: &Path, output: Option<&Path>, test: bool) -> Result<PathBuf> {
             .as_ref()
             .and_then(|a| a.skill.as_ref())
             .context("missing guide path")?;
+        let release_name = format!("{}.SKILL.md", name.trim_end_matches(".opplugin.json"));
+        if output.is_some() && relative != &release_name {
+            files.push((release_name, guide.as_bytes().to_vec()));
+        }
         files.push((relative.clone(), guide.into_bytes()));
     }
     if let Some(runtime) = manifest.runtime {

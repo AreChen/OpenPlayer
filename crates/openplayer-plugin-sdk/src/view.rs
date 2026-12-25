@@ -282,7 +282,25 @@ pub enum ClipboardContent {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+pub enum CacheRequest {
+    Get { key: String },
+    Put { key: String, value: String },
+    Remove { key: String },
+    Clear,
+    Usage,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum ViewCommand {
+    /// Host 3.8+. UTF-8 cache scoped to this plugin, never durable preferences.
+    Cache {
+        request: CacheRequest,
+    },
     StreamCache {
         request: crate::StreamCacheRequest,
     },
@@ -741,6 +759,25 @@ impl ViewResponse {
                     return Err("invalid seek position".into());
                 }
             }
+            Some(ViewCommand::Cache { request: op }) => {
+                require(Permission::NativeView)?;
+                require(Permission::Storage)?;
+                if !matches!(request.event, ViewEvent::Click { .. }) {
+                    return Err("cache requires a click".into());
+                }
+                if let CacheRequest::Get { key }
+                | CacheRequest::Put { key, .. }
+                | CacheRequest::Remove { key } = op
+                    && (!(1..=128).contains(&key.len()) || key.chars().any(char::is_control))
+                {
+                    return Err("invalid cache key".into());
+                }
+                if let CacheRequest::Put { value, .. } = op
+                    && value.len() > 16384
+                {
+                    return Err("cache value too large".into());
+                }
+            }
             Some(ViewCommand::StreamCache { request: operation }) => {
                 require(Permission::NativeView)?;
                 require(Permission::PlaybackRead)?;
@@ -952,6 +989,33 @@ mod tests {
             Permission::PlaybackRead,
             Permission::Export,
         ];
+        let cached = |key: &str, size| ViewResponse {
+            command: Some(ViewCommand::Cache {
+                request: CacheRequest::Put {
+                    key: key.into(),
+                    value: "x".repeat(size),
+                },
+            }),
+            ..Default::default()
+        };
+        let cache_permissions = [Permission::NativeView, Permission::Storage];
+        assert!(
+            cached("id", 16384)
+                .validate(&input, &cache_permissions)
+                .is_ok()
+        );
+        assert!(
+            cached("id", 16385)
+                .validate(&input, &cache_permissions)
+                .is_err()
+        );
+        assert!(cached("id", 1).validate(&input, &permissions).is_err());
+        assert!(cached("", 1).validate(&input, &cache_permissions).is_err());
+        assert!(
+            cached("id", 1)
+                .validate(&ViewRequest::default(), &cache_permissions)
+                .is_err()
+        );
         let save = |end_ms| ViewResponse {
             command: Some(ViewCommand::StreamCache {
                 request: crate::StreamCacheRequest::Save {

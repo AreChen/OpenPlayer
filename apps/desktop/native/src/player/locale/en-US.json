@@ -128,7 +128,8 @@
     "capture": "Capture & export",
     "stream": "Streaming",
     "themes": "Themes",
-    "tools": "Utilities"
+    "tools": "Utilities",
+    "icons": "Icon packs"
   },
   "center": {
     "requiresHost": "Requires OpenPlayer {version} or later. You have {current}. Update the player or use a compatible plugin version.",
@@ -155,7 +156,7 @@
     "cancelImport": "Cancel",
     "localWarning": "Local packages are unsigned. New plugins are enabled on install. Native services can run code on your computer. Install only trusted packages.",
     "empty": "Choose tools from Discover. New plugins are enabled on install.",
-    "browse": "Browse official plugins",
+    "browse": "Plugin Marketplace",
     "loading": "Loading plugins…",
     "versions": "Plugins follow their own release schedules. Install the 2.x editions here if you used legacy plugins.",
     "received": "{count} loaded",
@@ -183,7 +184,28 @@
     "all": "Update all",
     "noUpdates": "No additional compatible updates found.",
     "checkHint": "Check for available updates from plugin repositories.",
-    "recording": "Finish recording before managing plugins."
+    "recording": "Finish recording before managing plugins.",
+    "market": "Plugin Marketplace",
+    "icons": "Icon packs",
+    "complete": "Full theme",
+    "colors": "Color scheme",
+    "mixed": "Theme + icons",
+    "plugin": "Plugins",
+    "favorites": "Favorites",
+    "developer": "Developer guide",
+    "back": "Back",
+    "preview": "Try on player",
+    "restore": "End preview",
+    "report": "Report a problem",
+    "share": "Copy link",
+    "community": "Third party",
+    "official": "Official",
+    "testing": "Testing",
+    "stable": "Stable",
+    "risk": "Review cannot guarantee safety. Check the source, permissions and AI instructions. Native code runs with your account privileges. Install at your own risk.",
+    "accept": "I understand the risks",
+    "deprecated": "Discontinued",
+    "related": "Related plugins"
   },
   "studio": {
     "translationFailed": "Translation unavailable. Original captions remain visible. Check your connection settings and restart subtitles.",

@@ -101,6 +101,7 @@ impl Update {
 
 #[derive(Debug)]
 pub struct DownloadedUpdate {
+    lease: File,
     path: PathBuf,
     size: u64,
     sha256: [u8; 32],
@@ -126,6 +127,8 @@ impl DownloadedUpdate {
     pub fn remove(self) -> Result<()> {
         fs::remove_file(&self.path).context("remove staged update package")?;
         if let Some(directory) = self.path.parent() {
+            drop(self.lease);
+            fs::remove_file(directory.join(".owner"))?;
             fs::remove_dir(directory).context("remove update staging directory")?;
         }
         Ok(())
@@ -380,6 +383,9 @@ pub fn download_with_progress(
         .prefix("download-")
         .tempdir_in(staging_directory)
         .context("create update staging directory")?;
+    let mut lease = File::create_new(directory.path().join(".owner"))?;
+    lease.try_lock()?;
+    std::io::Write::write_all(&mut lease, update.name.as_bytes())?;
     let path = directory.path().join(&update.name);
     let mut file = File::create_new(path).context("create staged update package")?;
     let url = update.source.url("github.com", &asset)?;
@@ -400,6 +406,7 @@ pub fn download_with_progress(
     drop(file);
 
     Ok(DownloadedUpdate {
+        lease,
         path: directory.keep().join(&update.name),
         size: update.size,
         #[cfg(windows)]
@@ -407,6 +414,9 @@ pub fn download_with_progress(
         sha256,
     })
 }
+
+mod cleanup;
+pub use cleanup::clean_staging;
 
 pub fn parse_checksum(bytes: &[u8], name: &str) -> Result<[u8; 32]> {
     let line = std::str::from_utf8(bytes).context("invalid update checksum text")?;
