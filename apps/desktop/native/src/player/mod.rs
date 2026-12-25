@@ -282,7 +282,7 @@ fn run_player() -> Result<()> {
                 #[cfg(target_os = "macos")]
                 window.set_native_titlebar_visibility(false);
                 #[cfg(windows)]
-                window_corners::attach(window);
+                window_corners::attach_player(window);
                 let main_id = gpui::Window::window_handle(window).window_id();
                 cx.on_window_closed(move |cx, id| {
                     if id == main_id {
