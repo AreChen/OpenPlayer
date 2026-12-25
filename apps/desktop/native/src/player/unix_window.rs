@@ -84,7 +84,9 @@ pub(super) fn place(window: &Window, x: f32, y: f32, _height: f32) -> anyhow::Re
 pub(super) fn place(window: &Window, x: f32, y: f32, _height: f32) -> anyhow::Result<()> {
     use objc2::{class, msg_send, runtime::AnyObject};
     use objc2_core_foundation::{CGPoint, CGRect};
-    let RawWindowHandle::AppKit(view) = HasWindowHandle::window_handle(window)?.as_raw() else {
+    let handle = HasWindowHandle::window_handle(window)
+        .map_err(|error| anyhow::anyhow!("OpenPlayer window handle is unavailable: {error}"))?;
+    let RawWindowHandle::AppKit(view) = handle.as_raw() else {
         anyhow::bail!("Missing AppKit window")
     };
     // GPUI's top-left is relative to the primary display, AppKit uses its bottom-left.

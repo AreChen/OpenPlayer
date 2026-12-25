@@ -179,10 +179,14 @@ impl Native {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let Some(app) = app.as_ref() else { return };
-            let icon:Option<Retained<AnyObject>>=data.and_then(|bytes|{
-                let nsdata:*mut AnyObject=msg_send![class!(NSData),dataWithBytes:bytes.as_ptr().cast::<std::ffi::c_void>() length:bytes.len()];
-                let alloc:*mut AnyObject=msg_send![class!(NSImage),alloc];
-                let icon:*mut AnyObject=msg_send![alloc,initWithData:nsdata];
+            let icon: Option<Retained<AnyObject>> = data.and_then(|bytes| {
+                let nsdata: *mut AnyObject = msg_send![
+                    class!(NSData),
+                    dataWithBytes: bytes.as_ptr().cast::<std::ffi::c_void>(),
+                    length: bytes.len()
+                ];
+                let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+                let icon: *mut AnyObject = msg_send![alloc, initWithData: nsdata];
                 Retained::from_raw(icon)
             });
             let _: () = msg_send![app,setApplicationIconImage:icon.as_deref()];
