@@ -29,7 +29,12 @@ pub(super) async fn exercise(window: WindowHandle<PlayerView>, cx: &mut AsyncApp
     command(window, cx, "settingsSection", json!("shortcuts"))?;
     let wait = |cx: &AsyncApp, ms| cx.background_executor().timer(Duration::from_millis(ms));
     wait(cx, 500).await;
-    let scroll = window.update(cx, |v, _, _| v.settings_scroll.clone())?;
+    let (settings, scroll) = window.update(cx, |v, _, _| {
+        (
+            v.preferences.window.unwrap_or(main),
+            v.settings_scroll.clone(),
+        )
+    })?;
     let position = scroll.bounds().center();
     eprintln!(
         "interaction bounds={:?} max={:?}",
@@ -46,7 +51,7 @@ pub(super) async fn exercise(window: WindowHandle<PlayerView>, cx: &mut AsyncApp
     .enumerate()
     {
         let before = scroll.offset().y;
-        main.update(cx, |_, w, cx| {
+        settings.update(cx, |_, w, cx| {
             w.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position,

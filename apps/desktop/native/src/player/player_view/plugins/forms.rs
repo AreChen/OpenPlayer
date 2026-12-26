@@ -3,6 +3,7 @@ use super::super::{
     PlayerView,
     quick_open::address::{AddressInput, input_field},
 };
+use crate::player::player_view::controls::{Choice, ChoiceMenu, Skin, Toggle};
 use crate::player::search::Query;
 use crate::player::theme::icon;
 use crate::player::{
@@ -54,7 +55,7 @@ struct Draft {
 }
 
 type Values = BTreeMap<String, String>;
-fn stored(controller: &Controller, id: &str) -> Values {
+pub(super) fn stored(controller: &Controller, id: &str) -> Values {
     controller
         .plugin_preference(&format!("settings:{id}"))
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -137,7 +138,7 @@ static LEGACY_STYLE: std::sync::LazyLock<Vec<Setting>> = std::sync::LazyLock::ne
     }
     result
 });
-fn scalar(v: &Value) -> String {
+pub(super) fn scalar(v: &Value) -> String {
     v.as_str()
         .map(str::to_string)
         .unwrap_or_else(|| v.to_string())
@@ -152,9 +153,10 @@ fn normalized(s: &str, widget: &Widget) -> String {
 }
 
 impl PlayerView {
-    pub(super) fn close_form(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::player) fn close_form(&mut self, cx: &mut Context<Self>) {
         if self.plugins.form.draft.take().is_some() || self.plugins.form.picker.is_some() {
             self.restore_quick_focus = true;
+            self.preferences.dirty.set(true);
         }
         self.plugins.form.picker = None;
         cx.notify();
@@ -166,6 +168,7 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.preferences.dirty.set(true);
         let key = format!("{owner}:{id}");
         if self
             .plugins
@@ -191,6 +194,7 @@ impl PlayerView {
             if picker.query != query {
                 picker.query = query;
                 form.filter();
+                view.preferences.dirty.set(true);
             }
             cx.notify();
         });
@@ -228,6 +232,7 @@ impl PlayerView {
                     });
                     fonts.dedup_by(|a, b| a.name == b.name);
                     v.plugins.form.fonts = fonts;
+                    v.preferences.dirty.set(true);
                     v.plugins.form.loading = false;
                     v.plugins.form.filter();
                     cx.notify();
@@ -245,6 +250,15 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_in(window) {
+            if !self.set_plugin_field(owner, id, value, cx) {
+                return;
+            }
+            self.preferences.dirty.set(true);
+            self.close_form(cx);
+            self.focus.focus(window, cx);
+            return;
+        }
         // Re-resolve the field on click: the plugin may have changed since render.
         let Some(r) = self.plugins.registry.as_ref() else {
             return;
@@ -389,11 +403,30 @@ impl PlayerView {
         panel
     }
 
+    pub(in crate::player) fn plugin_detail_editor(
+        &self,
+        owner: &str,
+        id: &str,
+        value: &str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let m = self.plugins.registry.as_ref()?.plugin(owner)?;
+        let f = m.settings.iter().find(|s| s.id == id)?;
+        Some(self.form_row(owner, f, value, cx))
+    }
     fn form_row(&self, owner: &str, f: &Setting, value: &str, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let language = locale::resolve_language(&self.ui.language);
         let label = f.label.for_locale(language).to_string();
         let key = format!("{owner}:{}", f.id);
+        let info = self
+            .plugins
+            .registry
+            .as_ref()
+            .and_then(|r| r.plugin(owner))
+            .and_then(|m| m.settings_ui.as_ref())
+            .and_then(|s| s.field(&f.id));
+        let skin = Skin::from_field(info);
         let action = |tag: &str, title: String, next: String, selected: bool| {
             let owner = owner.to_owned();
             let id = f.id.clone();
@@ -406,11 +439,14 @@ impl PlayerView {
         let mut root = div().flex().flex_col().gap_1();
         let row = div().flex().items_center().gap_1().justify_between();
         let heading = div()
+            .id(item_id("form-title", &key))
             .flex_1()
             .min_w_0()
-            .truncate()
             .text_size(px(13.))
-            .child(label.clone());
+            .child(label.clone())
+            .when_some(info.and_then(|s| s.help.as_ref()), |d, h| {
+                crate::player::widgets::tooltip(d, h.for_locale(language).to_owned(), p)
+            });
         match &f.widget {
             Widget::Font => {
                 let owner = owner.to_owned();
@@ -466,26 +502,57 @@ impl PlayerView {
                 return root;
             }
             Widget::Toggle => {
-                return root.child(action(
-                    "toggle",
-                    label,
-                    (value != "true").to_string(),
-                    value == "true",
-                ));
+                let owner = owner.to_owned();
+                let id = f.id.clone();
+                return root.child(
+                    row.child(heading).child(
+                        Toggle::new(
+                            item_id(&key, "toggle"),
+                            label,
+                            value == "true",
+                            p,
+                            cx,
+                            move |v, next, w, cx| {
+                                v.commit_form(&owner, &id, &next.to_string(), w, cx);
+                            },
+                        )
+                        .skin(skin),
+                    ),
+                );
             }
             Widget::Choices { items } => {
-                return root
-                    .child(heading)
-                    .child(div().flex().flex_wrap().gap_1().children(
-                        items.iter().enumerate().map(|(i, c)| {
-                            action(
-                                &i.to_string(),
-                                c.label.for_locale(language).into(),
-                                c.value.clone(),
-                                c.value == value,
-                            )
-                        }),
-                    ));
+                let owner = owner.to_owned();
+                let id = f.id.clone();
+                let values: Vec<_> = items.iter().map(|item| item.value.clone()).collect();
+                let current = values.iter().position(|v| v == value).unwrap_or_default();
+                let options = items
+                    .iter()
+                    .map(|item| {
+                        Choice::new(item.label.for_locale(language).to_owned()).annotated(
+                            info,
+                            &item.value,
+                            language,
+                        )
+                    })
+                    .collect();
+                return root.child(
+                    row.child(heading).child(
+                        ChoiceMenu::new(
+                            item_id(&key, "choices"),
+                            label,
+                            options,
+                            current,
+                            (&self.ui, p),
+                            cx,
+                            move |v, index, w, cx| {
+                                if let Some(next) = values.get(index) {
+                                    v.commit_form(&owner, &id, next, w, cx);
+                                }
+                            },
+                        )
+                        .skin(skin),
+                    ),
+                );
             }
             _ => {}
         }
@@ -561,6 +628,7 @@ impl PlayerView {
                 .on_click(cx.listener(move |v, _, window, cx| {
                     let field = AddressInput::inline(initial.clone(), cx);
                     field.update(cx, |input, cx| input.focus(window, cx));
+                    v.preferences.dirty.set(true);
                     v.plugins.form.draft = Some(Draft {
                         key: key.clone(),
                         field,

@@ -17,6 +17,7 @@ use super::PlayerView;
 mod interaction;
 mod memory;
 pub(super) mod package_drop;
+pub(super) mod settings;
 mod shelf_scroll;
 use crate::player::{
     controller::Controller,
@@ -326,6 +327,9 @@ async fn exercise(
     }
     if variant == "interaction" {
         return interaction::exercise(window, cx).await;
+    }
+    if variant == "settings-video" {
+        return settings::exercise(window, cx).await;
     }
     if variant == "package-drop" {
         return package_drop::exercise(window, cx).await;

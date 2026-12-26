@@ -254,6 +254,8 @@ fn run_player() -> Result<()> {
         rx
     };
     app.run(move |cx: &mut App| {
+        // A dropdown fits the viewport. Keep it on its existing swap chain.
+        gpui_base::set_popups_beyond_window(false, cx);
         let controller = Controller::new(Vec::new());
         let (bounds, display_id) = window_layout::placement::launch(
             &controller.snapshot().layout,

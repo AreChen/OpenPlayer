@@ -22,6 +22,9 @@ pub(super) const MEDIA_BROWSER_OPTIONS: &str = "mediaBrowserOptions";
 pub(super) const PLUGIN_DATA: &str = "nativePluginPreferences";
 pub(super) const PLUGIN_ENABLEMENT: &str = "nativePluginEnablement";
 pub(super) const PLUGIN_PLAYBACK_CONTROLS: &str = "nativePluginPlaybackControls";
+pub(super) const TOOLBAR_ORDER: &str = "playbackToolbarOrder";
+pub(super) const MENU_ORDER: &str = "playerMenuOrder";
+pub(super) const SETTINGS_WINDOW: &str = "settingsWindow";
 pub(super) const MENU: &str = "playerMenuOverrides";
 pub(super) const NATIVE_PLAYBACK_CONTROLS: &str = "hiddenNativePlaybackControls";
 pub(super) const EXPORT_QUEUE: &str = "nativeVideoExportQueue";
@@ -142,6 +145,8 @@ pub(super) fn storage_directory() -> PathBuf {
 
 pub(super) struct Preferences {
     path: PathBuf,
+    // Refresh the settings index only on configuration edits, never on playback ticks.
+    revision: u64,
     pub(super) pending: BTreeMap<&'static str, Option<String>>,
 }
 
@@ -149,6 +154,7 @@ impl Preferences {
     pub(super) fn new(path: PathBuf) -> Self {
         Self {
             path,
+            revision: 0,
             pending: BTreeMap::new(),
         }
     }
@@ -177,6 +183,9 @@ impl Preferences {
                 PLUGIN_DATA,
                 PLUGIN_PLAYBACK_CONTROLS,
                 MENU,
+                TOOLBAR_ORDER,
+                MENU_ORDER,
+                SETTINGS_WINDOW,
                 NATIVE_PLAYBACK_CONTROLS,
                 EXPORT_QUEUE,
                 CAPTURE_OPTIONS,
@@ -190,7 +199,22 @@ impl Preferences {
     }
 
     pub(super) fn set(&mut self, key: &'static str, value: Option<String>) {
+        if !matches!(
+            key,
+            SETTINGS_WINDOW
+                | EXPORT_QUEUE
+                | LAST_MEDIA_DIRECTORY
+                | MEDIA_BROWSER_OPTIONS
+                | FAVORITE_DIRECTORIES
+                | FAVORITE_MEDIA
+        ) {
+            self.revision = self.revision.wrapping_add(1);
+        }
         self.pending.insert(key, value);
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub(super) fn load_shortcuts(&self, stored: Option<&str>) -> BTreeMap<String, String> {

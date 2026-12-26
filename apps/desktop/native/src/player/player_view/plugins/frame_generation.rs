@@ -424,6 +424,8 @@ impl PlayerView {
         }
         let controls = Controls {
             target: Target::Video(effect),
+            style: plugin.settings_ui.as_ref(),
+            ui: &self.ui,
             palette: self.palette,
             form: &panel.form,
             busy: false,

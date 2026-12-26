@@ -145,7 +145,11 @@ impl PlayerView {
         };
         let p = self.palette;
         let mut result = Vec::new();
-        for e in self.extra_actions(slot) {
+        let mut entries = self.extra_actions(slot);
+        if selection.is_none() && !self.ui.menu_order.is_empty() {
+            entries.sort_by_cached_key(|e| self.ui.menu_order.rank(&e.key()));
+        }
+        for e in entries {
             if selection.is_none() && !self.ui.menu.visible(&e.key()) {
                 continue;
             }

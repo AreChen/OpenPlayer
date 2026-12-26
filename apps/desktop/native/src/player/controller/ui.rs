@@ -39,11 +39,100 @@ const REPOSITORY: &str = "https://github.com/AreChen/OpenPlayer";
 const RELEASES: &str = "https://github.com/AreChen/OpenPlayer/releases";
 const CONTRIBUTORS: &str = "https://github.com/AreChen/OpenPlayer/graphs/contributors";
 const LICENSE: &str = "https://github.com/AreChen/OpenPlayer/blob/main/LICENSE";
-use super::preferences::{APPEARANCE, LAYOUT};
+use super::preferences::{APPEARANCE, LAYOUT, MENU_ORDER, SETTINGS_WINDOW, TOOLBAR_ORDER};
 use crate::player::theme::catalog;
 use crate::player::window_layout::placement::Layout;
+use crate::player::{settings::WindowPreferences, toolbar::Order};
+
+#[derive(Clone)]
+pub(in crate::player) enum LayoutSnapshot {
+    Menu(Order, crate::player::menu::Preferences),
+    Bar(
+        Order,
+        std::collections::BTreeSet<NativePlaybackControl>,
+        BTreeMap<String, bool>,
+    ),
+}
 
 impl Controller {
+    pub(in crate::player) fn set_layout_order(&mut self, menu: bool, order: Order) {
+        let (dest, key) = if menu {
+            (&mut self.ui.menu_order, MENU_ORDER)
+        } else {
+            (&mut self.ui.toolbar_order, TOOLBAR_ORDER)
+        };
+        self.preferences.set(key, order.save());
+        *dest = order;
+        self.schedule_settings();
+    }
+    pub(in crate::player) fn default_shortcut(id: &str) -> Option<&'static str> {
+        DEFAULT_CHORDS
+            .iter()
+            .find_map(|(key, chord)| (*key == id && !chord.is_empty()).then_some(*chord))
+    }
+    pub(in crate::player) fn reset_opacity(&mut self, title: bool) {
+        let key = if title {
+            TITLEBAR_OPACITY
+        } else {
+            TRANSPORT_OPACITY
+        };
+        if title {
+            self.ui.titlebar_opacity = DEFAULT_TITLEBAR_OPACITY;
+        } else {
+            self.ui.transport_opacity = DEFAULT_TRANSPORT_OPACITY;
+        }
+        self.ui.opacity_custom[usize::from(!title)] = false;
+        self.preferences.set(key, None);
+        self.refresh_appearance();
+        self.schedule_settings();
+    }
+    pub(in crate::player) fn layout_snapshot(&self, menu: bool) -> LayoutSnapshot {
+        if menu {
+            LayoutSnapshot::Menu(self.ui.menu_order.clone(), self.ui.menu.clone())
+        } else {
+            LayoutSnapshot::Bar(
+                self.ui.toolbar_order.clone(),
+                self.hidden_native_playback_controls.clone(),
+                self.plugin_playback_controls.clone(),
+            )
+        }
+    }
+    pub(in crate::player) fn restore_layout_snapshot(
+        &mut self,
+        snapshot: LayoutSnapshot,
+    ) -> Result<()> {
+        match snapshot {
+            LayoutSnapshot::Menu(order, menu) => {
+                self.preferences.set(super::preferences::MENU, menu.save()?);
+                self.ui.menu = menu;
+                self.set_layout_order(true, order);
+            }
+            LayoutSnapshot::Bar(order, hidden, plugins) => {
+                let keys = hidden.iter().map(|c| c.action()).collect::<Vec<_>>();
+                self.preferences.set(
+                    NATIVE_PLAYBACK_CONTROLS,
+                    Some(serde_json::to_string(&keys)?),
+                );
+                self.preferences.set(
+                    PLUGIN_PLAYBACK_CONTROLS,
+                    Some(serde_json::to_string(&plugins)?),
+                );
+                self.plugin_playback_controls = plugins;
+                self.hidden_native_playback_controls = hidden;
+                self.set_layout_order(false, order);
+            }
+        }
+        Ok(())
+    }
+    pub(in crate::player) fn remember_settings_window(&mut self, preferences: WindowPreferences) {
+        if self.ui.settings_window != preferences {
+            self.preferences
+                .set(SETTINGS_WINDOW, serde_json::to_string(&preferences).ok());
+            self.ui.settings_window = preferences;
+            self.schedule_settings();
+        }
+    }
+
     pub(super) fn version(&mut self) {
         self.ui.version = Some(Version {
             name: "OpenPlayer".into(),
@@ -129,6 +218,9 @@ impl Controller {
             .get(PLUGIN_PLAYBACK_CONTROLS)
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
+        self.ui.toolbar_order = Order::restore(stored.get(TOOLBAR_ORDER));
+        self.ui.menu_order = Order::restore(stored.get(MENU_ORDER));
+        self.ui.settings_window = WindowPreferences::restore(stored.get(SETTINGS_WINDOW));
         self.ui.menu = super::super::menu::Preferences::restore(
             stored.get(super::preferences::MENU).map(String::as_str),
         );
@@ -373,7 +465,7 @@ impl Controller {
     fn context_menu(&mut self, position: MenuPosition) {
         let mut items = Vec::new();
         let mut previous = None;
-        for row in super::super::menu::ITEMS {
+        for row in self.ui.menu_order.menu_items() {
             if !self.ui.menu.visible(row.action) {
                 continue;
             }
@@ -438,7 +530,12 @@ impl Controller {
         width: Pixels,
         plugin_count: usize,
     ) -> PlaybackToolbarLayout {
-        PlaybackToolbarLayout::new(width, &self.hidden_native_playback_controls, plugin_count)
+        PlaybackToolbarLayout::new(
+            width,
+            &self.hidden_native_playback_controls,
+            plugin_count,
+            &self.ui.toolbar_order,
+        )
     }
 
     fn toggle_native_playback_control(&mut self, control: NativePlaybackControl) -> Result<()> {
@@ -619,7 +716,11 @@ impl Controller {
                 self.ui.playlist = false;
                 self.ui.panel = None;
             }
-            "openSettings" => self.ui.settings = Some("appearance".into()),
+            "openSettings" => {
+                self.ui
+                    .settings
+                    .get_or_insert_with(|| self.ui.settings_window.section.id().into());
+            }
             "openPlugins" => self.ui.settings = Some("plugins".into()),
             "openPluginDirectory" => {
                 let directory = self.plugin_directory();
@@ -641,6 +742,7 @@ impl Controller {
             "toggleMenuItem" | "resetMenu" => {
                 if kind == "resetMenu" {
                     self.ui.menu = Default::default();
+                    self.set_layout_order(true, Order::default());
                 } else if let Some(key) = value.as_str() {
                     self.ui.menu.toggle(key);
                 }
@@ -654,6 +756,7 @@ impl Controller {
                 }
             }
             "resetPlaybackBar" => {
+                self.set_layout_order(false, Order::default());
                 self.hidden_native_playback_controls.clear();
                 self.plugin_playback_controls.clear();
                 self.preferences.set(NATIVE_PLAYBACK_CONTROLS, None);
@@ -715,12 +818,8 @@ impl Controller {
             "resetAppearance" => {
                 self.change_theme(Default::default())?;
                 self.set_accent(None)?;
-                self.set_opacity(TITLEBAR_OPACITY, DEFAULT_TITLEBAR_OPACITY);
-                self.set_opacity(TRANSPORT_OPACITY, DEFAULT_TRANSPORT_OPACITY);
-                self.ui.opacity_custom = [false; 2];
-                self.preferences.set(TITLEBAR_OPACITY, None);
-                self.preferences.set(TRANSPORT_OPACITY, None);
-                self.refresh_appearance();
+                self.reset_opacity(true);
+                self.reset_opacity(false);
             }
             "incognito" | "quietKeyboard" | "timelinePreview" => {
                 if let Some(enabled) = value.as_bool() {

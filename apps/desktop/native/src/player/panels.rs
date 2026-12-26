@@ -41,7 +41,9 @@ impl PlayerView {
         if let Some(panel) = self.ui.panel {
             surface = surface.child(self.media_panel(panel, window, media_motion, cx));
         }
-        if let Some(section) = self.ui.settings.as_deref() {
+        if self.inline_settings()
+            && let Some(section) = self.ui.settings.as_deref()
+        {
             surface = surface.child(self.settings_dialog(section, section_motion, window, cx));
         }
         if let Some(stream) = self.ui.stream.as_ref() {

@@ -30,7 +30,12 @@
     "typography": "Tipografia",
     "volumeHigh": "Volume alto",
     "volumeLow": "Volume baixo",
-    "volumeMedium": "Volume médio"
+    "volumeMedium": "Volume médio",
+    "chevronUp": "Recolher",
+    "undo": "Desfazer",
+    "waveform": "Forma de onda",
+    "keyboard": "Teclado",
+    "toolbarLayout": "Barra de reprodução"
   },
   "design": {
     "windowLayout": "Layout da janela",
@@ -810,7 +815,9 @@
       "associations": "Associações",
       "toolbar": "Barra de reprodução",
       "shortcuts": "Atalhos",
-      "about": "Sobre"
+      "about": "Sobre",
+      "subtitles": "Legendas",
+      "storage": "Armazenamento e cache"
     },
     "toolbar": {
       "native": "Botões do reprodutor",
@@ -853,13 +860,13 @@
       "subtitle": "Histórico e controles",
       "clearHistory": "Limpar histórico",
       "incognito": "Modo privado",
-      "incognitoDescription": "Não salvar o histórico de reprodução, as transmissões nem o progresso das mídias reproduzidas neste modo.",
+      "incognitoDescription": "O histórico atual é mantido. Novas mídias, transmissões e posições não serão salvas, mesmo depois de sair do modo privado.",
       "timelinePreview": "Prévias na linha do tempo",
       "timelinePreviewDescription": "Passe o cursor pela barra de progresso para ver um quadro e depois sobre a prévia para ver os quadros próximos. Disponível em vídeos locais.",
       "controlsIdle": "Ocultar controles após",
       "alwaysShow": "Sempre mostrar",
       "seconds": "s",
-      "quietKeyboard": "Atalhos discretos",
+      "quietKeyboard": "Manter os controles ocultos ao usar as setas",
       "quietKeyboardDescription": "As setas para navegar ou ajustar o volume não exibem os controles inferiores"
     },
     "shellPreview": {
@@ -1185,5 +1192,57 @@
     "newEpisodes": "Novos episódios",
     "favorites": "Favoritos",
     "cancelled": "Cancelado"
+  },
+  "preferences": {
+    "general": "Geral",
+    "interaction": "Interação",
+    "extensions": "Extensões",
+    "system": "Sistema",
+    "modified": "Alterados",
+    "default": "Padrão",
+    "on": "Ativado",
+    "off": "Desativado",
+    "automatic": "Automático",
+    "clean": "Nenhum ajuste alterado",
+    "restored": "Restaurado",
+    "undo": "Desfazer",
+    "inUse": "Este atalho já está em uso",
+    "layout": "Layout da barra de reprodução",
+    "hideHelp": "Tempo para ocultar o título e os controles quando o ponteiro ficar parado durante a reprodução.",
+    "trackHelp": "Traduzir legendas existentes",
+    "speechHelp": "Reconhecer a fala no áudio",
+    "dual": "Legendas bilíngues",
+    "subtitleHelp": "Ative um plugin de legendas para ajustar o estilo e a tradução aqui.",
+    "cache": "Cache do navegador de mídia",
+    "cacheHelp": "Remove miniaturas e listas de pastas. Elas serão recriadas ao navegar. Arquivos e favoritos são mantidos.",
+    "cacheError": "Não foi possível acessar o cache",
+    "historyHelp": "Apaga o histórico e as posições de retomada. Esta ação não pode ser desfeita.",
+    "confirm": "Confirmar limpeza",
+    "controls": "Controles de reprodução",
+    "history": "Histórico",
+    "modeHint": "Traduza as legendas de texto ou use o reconhecimento de fala local quando não houver legendas.",
+    "sourceHint": "Selecione o idioma falado ou use a detecção automática.",
+    "targetHint": "Selecione o idioma da tradução sem alterar as legendas nem o áudio original.",
+    "dualHint": "Desative para exibir apenas a tradução.",
+    "punctuationHint": "Substitua a pontuação por espaços e mantenha os símbolos musicais como ♪ e ♫.",
+    "inlinePicture": "Ajustar sobre o vídeo",
+    "manageSubtitles": "Gerenciar plugins de legendas",
+    "allSettings": "Mostrar todas as configurações"
+  },
+  "layout": {
+    "standard": "Layout padrão",
+    "customize": "Personalizar",
+    "done": "Concluir",
+    "timeline": "Linha do tempo",
+    "beforePlay": "Antes de Reproduzir",
+    "afterPlay": "Depois de Reproduzir",
+    "end": "Fim da barra",
+    "narrow": "Simular janela estreita",
+    "hint": "Arraste um nome ou use ↑ ↓ para reordenar dentro do grupo. Use + para adicionar e − para ocultar.",
+    "up": "Mover para cima",
+    "down": "Mover para baixo",
+    "add": "Adicionar",
+    "remove": "Ocultar",
+    "always": "Sempre visível"
   }
 }

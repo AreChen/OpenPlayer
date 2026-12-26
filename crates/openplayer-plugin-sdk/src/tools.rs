@@ -158,6 +158,7 @@ impl PluginManifest {
     pub(crate) fn validate_extensions(&self) -> Result<(), String> {
         if self.api_version != API_VERSION_3 {
             if self.minimum_host_version.is_some()
+                || self.settings_ui.is_some()
                 || self.ai.is_some()
                 || !self.tools.is_empty()
                 || !self.provides.is_empty()
@@ -178,6 +179,12 @@ impl PluginManifest {
         let version = Version::parse(minimum).map_err(|e| e.to_string())?;
         if version.major != 3 || !version.pre.is_empty() {
             return Err("API 3 requires a stable 3.x host".into());
+        }
+        if let Some(ui) = &self.settings_ui {
+            if version < Version::new(3, 9, 0) {
+                return Err("settingsUi requires host >= 3.9.0".into());
+            }
+            ui.validate(self)?;
         }
         let ai = self.ai.as_ref().ok_or("API 3 requires ai.supported")?;
         if ai.supported {

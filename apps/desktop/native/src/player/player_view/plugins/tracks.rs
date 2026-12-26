@@ -89,6 +89,7 @@ impl PlayerView {
         result: anyhow::Result<()>,
         cx: &mut Context<Self>,
     ) {
+        self.preferences.invalidate();
         self.sync_text_track();
         self.plugins.track_notice = result.err().map(|error| format!("{error:#}"));
         self.activity(cx);

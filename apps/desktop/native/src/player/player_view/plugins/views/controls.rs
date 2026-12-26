@@ -1,4 +1,5 @@
 use super::*;
+use crate::player::player_view::controls::{Choice, ChoiceMenu, Skin, Toggle};
 use crate::player::{
     player_view::quick_open::address::input_field,
     theme::Palette,
@@ -13,7 +14,6 @@ use std::{cell::Cell, rc::Rc};
 pub(in crate::player::player_view::plugins) struct Form {
     pub(in crate::player::player_view::plugins) values: BTreeMap<String, String>,
     sections: BTreeMap<String, bool>,
-    menu: Option<(String, gpui::ScrollHandle)>,
     edit: Option<(String, Entity<AddressInput>)>,
     // Preview locally. Commit one event on release, including outside the track.
     drag: Option<(String, u32, String)>,
@@ -21,7 +21,6 @@ pub(in crate::player::player_view::plugins) struct Form {
 
 impl Form {
     pub(in crate::player::player_view::plugins) fn close_menu(&mut self) {
-        self.menu = None;
         self.edit = None;
     }
     pub(in crate::player::player_view::plugins) fn refresh(&mut self, components: &[Component]) {
@@ -271,6 +270,8 @@ impl Range {
 
 pub(in crate::player::player_view::plugins) struct Controls<'a> {
     pub target: Target,
+    pub style: Option<&'a openplayer_plugin_sdk::SettingsUi>,
+    pub ui: &'a crate::player::ui_state::UiState,
     pub form: &'a Form,
     pub devices: &'a [String],
     pub palette: Palette,
@@ -370,7 +371,6 @@ impl Controls<'_> {
                         if let Some(form) = view.form_mut(target) {
                             let field = AddressInput::inline(display.clone(), cx);
                             field.update(cx, |input, cx| input.focus(window, cx));
-                            form.menu = None;
                             form.edit = Some((key.clone(), field));
                             cx.notify();
                         }
@@ -383,6 +383,8 @@ impl Controls<'_> {
         use Widget::*;
         let Self {
             target,
+            style,
+            ui,
             form,
             devices,
             palette: p,
@@ -400,15 +402,22 @@ impl Controls<'_> {
             c
         };
         let id = c.id.clone();
+        let locale = crate::player::locale::resolve_language(&ui.language);
+        let info = style.and_then(|s| s.field(&id));
+        let skin = Skin::from_field(info);
+        let help = info
+            .and_then(|f| f.help.as_ref())
+            .map(|h| h.for_locale(locale))
+            .unwrap_or(&c.tooltip);
         let title = div()
             .id(item_id("title", &id))
             .min_w_0()
-            .truncate()
+            .flex_1()
             .child(c.label.clone());
-        let title = if c.tooltip.is_empty() {
+        let title = if help.is_empty() {
             title
         } else {
-            tooltip(title, c.tooltip.clone(), p)
+            tooltip(title, help.to_string(), p)
         };
         let row = div()
             .flex_none()
@@ -469,35 +478,22 @@ impl Controls<'_> {
             Progress { percent } => column
                 .child(row.child(format!("{percent}%")))
                 .child(progress(&id, &c.label, *percent, p)),
-            Switch { checked } => {
-                let view = cx.weak_entity();
-                column.child(
-                    row.child(
-                        gpui_base::Switch::new(item_id("switch", &id))
-                            .accessibility_label(c.label.clone())
-                            .checked(*checked)
-                            .disabled(busy)
-                            .w(px(34.))
-                            .h(px(19.))
-                            .p(px(3.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .bg(if *checked { p.accent } else { p.line })
-                            .when(*checked, |el| el.justify_end())
-                            .child(div().size(px(13.)).rounded_full().bg(if *checked {
-                                p.strong
-                            } else {
-                                p.text
-                            }))
-                            .on_change(move |checked, _, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.change_control(target, id.clone(), checked.to_string(), cx)
-                                });
-                            }),
-                    ),
-                )
-            }
+            Switch { checked } => column.child(
+                row.child(
+                    Toggle::new(
+                        item_id("switch", &id),
+                        c.label.clone(),
+                        *checked,
+                        p,
+                        cx,
+                        move |v, value, _, cx| {
+                            v.change_control(target, id.clone(), value.to_string(), cx)
+                        },
+                    )
+                    .skin(skin)
+                    .disabled(busy),
+                ),
+            ),
             Slider {
                 value,
                 min,
@@ -583,124 +579,47 @@ impl Controls<'_> {
                 }
                 column
             }
-            SegmentedControl { index, options } => column.child(row).child(
-                div().flex().flex_wrap().gap_1().children(
-                    options
-                        .iter()
-                        .enumerate()
-                        .map(|(i, s)| option(i, s.clone(), i == *index)),
-                ),
-            ),
-            Select { index, .. } | DevicePicker { index } => {
-                let choices = if let Select { options, .. } = &c.widget {
-                    options.as_slice()
-                } else {
-                    devices
-                };
-                let label = choices
-                    .get(*index)
-                    .or_else(|| choices.first())
-                    .cloned()
-                    .unwrap_or_default();
-                column = column.child(
-                    row.child(
-                        text_button(item_id("select", &id), format!("{label}  ▾"), p, false)
-                            .max_w_full()
-                            .when(busy, disabled)
-                            .when(!busy, |el| {
-                                let searchable = choices.len() > 6;
-                                let id = id.clone();
-                                el.cursor_pointer().on_click(cx.listener(
-                                    move |view, _, window, cx| {
-                                        if let Some(form) = view.form_mut(target) {
-                                            let open = form
-                                                .menu
-                                                .as_ref()
-                                                .is_none_or(|(key, _)| key != &id);
-                                            form.close_menu();
-                                            if open {
-                                                form.menu =
-                                                    Some((id.clone(), gpui::ScrollHandle::new()));
-                                                if searchable {
-                                                    let field =
-                                                        AddressInput::inline(String::new(), cx);
-                                                    field.update(cx, |i, cx| i.focus(window, cx));
-                                                    form.edit = Some((id.clone(), field));
-                                                }
-                                            }
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                            }),
-                    ),
-                );
-                if !busy && let Some((_, scroll)) = form.menu.as_ref().filter(|(key, _)| key == &id)
-                {
-                    let mut query = String::new();
-                    if let Some((_, input)) = form.edit.as_ref().filter(|(key, _)| key == &id) {
-                        query = input
-                            .read(cx)
-                            .unmarked_text()
-                            .unwrap_or_default()
-                            .to_lowercase();
-                        let first = choices
+            SegmentedControl { index, options }
+                if options.len() <= 4
+                    && options.iter().all(|s| s.chars().count() <= 12)
+                    && info.is_none_or(|f| f.choices.is_empty()) =>
+            {
+                column.child(row).child(
+                    div().flex().flex_wrap().gap_1().children(
+                        options
                             .iter()
-                            .position(|s| s.to_lowercase().contains(&query));
-                        let key = id.clone();
-                        column = column.child(
-                            div()
-                                .h(px(32.))
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(p.accent)
-                                .bg(p.control)
-                                .child(input_field(input, Some("…".into()), p, cx))
-                                .on_key_down(cx.listener(
-                                    move |view, e: &gpui::KeyDownEvent, window, cx| {
-                                        let submit = e.keystroke.key == "enter" && first.is_some();
-                                        if e.keystroke.key == "escape" || submit {
-                                            if let Some(f) = view.form_mut(target) {
-                                                f.close_menu();
-                                            }
-                                            view.focus.focus(window, cx);
-                                            if submit && let Some(index) = first {
-                                                view.change_control(
-                                                    target,
-                                                    key.clone(),
-                                                    index.to_string(),
-                                                    cx,
-                                                );
-                                            }
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                        );
-                    }
-                    column = column.child(
-                        div()
-                            .id(item_id("choices", &id))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .max_h(px(182.))
-                            .overflow_y_scroll()
-                            .track_scroll(scroll)
-                            .map(|el| super::panel::nested_scroll(el, scroll.clone()))
-                            .children(
-                                choices
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, s)| {
-                                        query.is_empty() || s.to_lowercase().contains(&query)
-                                    })
-                                    .map(|(i, s)| option(i, s.clone(), i == *index)),
-                            ),
-                    );
-                }
-                column
+                            .enumerate()
+                            .map(|(i, s)| option(i, s.clone(), i == *index)),
+                    ),
+                )
+            }
+            Select { index, .. } | SegmentedControl { index, .. } | DevicePicker { index } => {
+                let choices = match &c.widget {
+                    Select { options, .. } | SegmentedControl { options, .. } => options.as_slice(),
+                    _ => devices,
+                };
+                let items = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Choice::new(s.clone()).annotated(info, &i.to_string(), locale))
+                    .collect();
+                column.child(
+                    row.child(
+                        ChoiceMenu::new(
+                            item_id("select", &id),
+                            c.label.clone(),
+                            items,
+                            *index,
+                            (ui, p),
+                            cx,
+                            move |v, i, _, cx| {
+                                v.change_control(target, id.clone(), i.to_string(), cx)
+                            },
+                        )
+                        .skin(skin)
+                        .disabled(busy),
+                    ),
+                )
             }
         }
     }

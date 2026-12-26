@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use gpui::Pixels;
 
@@ -6,6 +6,89 @@ use super::{
     ui_state::{MediaPanel, UiState},
     window_layout::COMPACT_WIDTH,
 };
+
+pub(super) struct PluginButton {
+    pub key: String,
+    pub plugin: String,
+    pub label: String,
+    pub glyph: gpui::SharedString,
+    pub visible: bool,
+    pub default_visible: bool,
+    pub enabled: bool,
+}
+
+/// An order only ranks known items inside their existing group. Visibility and
+/// the availability of plugin commands are always decided by the host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Order(Arc<Vec<String>>);
+
+impl Order {
+    pub(super) fn restore(value: Option<&String>) -> Self {
+        let mut ids: Vec<String> = value
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        ids.retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        Self(Arc::new(ids))
+    }
+
+    pub(super) fn save(&self) -> Option<String> {
+        (!self.0.is_empty()).then(|| serde_json::to_string(&*self.0).expect("layout item IDs"))
+    }
+
+    pub(super) fn rank(&self, key: &str) -> usize {
+        self.0.iter().position(|id| id == key).unwrap_or(usize::MAX)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Reorder just the visible slots. Hidden and temporarily unavailable
+    /// entries keep their place, including when a plugin is re-enabled.
+    pub(super) fn moved(
+        &self,
+        defaults: &[&str],
+        visible: &[&str],
+        from: &str,
+        to: &str,
+    ) -> Option<Self> {
+        let start = visible.iter().position(|id| *id == from)?;
+        let end = visible.iter().position(|id| *id == to)?;
+        if start == end {
+            return None;
+        }
+        let mut moved = visible.to_vec();
+        moved.remove(start);
+        moved.insert(end, from);
+        let mut ids = (*self.0).clone();
+        for &id in defaults {
+            if !ids.iter().any(|other| other == id) {
+                ids.push(id.to_owned());
+            }
+        }
+        let slots = ids.iter_mut().filter(|id| visible.contains(&id.as_str()));
+        for (slot, next) in slots.zip(moved) {
+            *slot = next.to_owned();
+        }
+        // Do not discard slots around a plugin that is temporarily missing.
+        let plugin = |id: &str| id.starts_with("plugin:") || id.starts_with("group:");
+        let missing_plugin = defaults.iter().any(|id| plugin(id))
+            && ids
+                .iter()
+                .any(|id| plugin(id) && !defaults.contains(&id.as_str()));
+        if !missing_plugin
+            && ids
+                .iter()
+                .map(String::as_str)
+                .filter(|id| defaults.contains(id))
+                .eq(defaults.iter().copied())
+        {
+            ids.retain(|id| !defaults.contains(&id.as_str()));
+        }
+        Some(Self(Arc::new(ids)))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum NativePlaybackControl {
@@ -22,7 +105,7 @@ pub(super) enum NativePlaybackControl {
     Fullscreen,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum ControlPosition {
     Timeline,
     BeforePlay,
@@ -181,6 +264,7 @@ impl PlaybackToolbarLayout {
         width: Pixels,
         hidden: &BTreeSet<NativePlaybackControl>,
         plugin_count: usize,
+        order: &Order,
     ) -> Self {
         let compact = width < COMPACT_WIDTH;
         let width = f32::from(width);
@@ -191,7 +275,11 @@ impl PlaybackToolbarLayout {
         let mut timeline = Vec::new();
         let mut candidates = Vec::new();
         let mut native_overflow = Vec::new();
-        for control in NativePlaybackControl::ALL {
+        let mut controls = NativePlaybackControl::ALL;
+        if !order.0.is_empty() {
+            controls.sort_by_key(|c| (c.position(), order.rank(c.action())));
+        }
+        for control in controls {
             if hidden.contains(&control) {
                 continue;
             }
@@ -247,7 +335,7 @@ mod tests {
             NativePlaybackControl::Previous,
         ]
         .into();
-        let layout = PlaybackToolbarLayout::new(px(340.), &hidden, 3);
+        let layout = PlaybackToolbarLayout::new(px(340.), &hidden, 3, &Order::default());
         assert!(layout.has_overflow);
         assert!(
             layout
@@ -275,7 +363,7 @@ mod tests {
 
     #[test]
     fn wide_windows_keep_timeline_controls_and_fit_plugins_when_space_allows() {
-        let layout = PlaybackToolbarLayout::new(px(820.), &BTreeSet::new(), 3);
+        let layout = PlaybackToolbarLayout::new(px(820.), &BTreeSet::new(), 3, &Order::default());
         assert!(!layout.has_overflow);
         assert!(layout.timeline_contains(NativePlaybackControl::Previous));
         assert_eq!(layout.inline_plugin_count, 3);
@@ -284,11 +372,11 @@ mod tests {
 
     #[test]
     fn hiding_native_buttons_frees_inline_space_for_plugins() {
-        let layout = PlaybackToolbarLayout::new(px(520.), &BTreeSet::new(), 3);
+        let layout = PlaybackToolbarLayout::new(px(520.), &BTreeSet::new(), 3, &Order::default());
         assert!(layout.has_overflow);
         assert_eq!(layout.inline_plugin_count, 0);
         let hidden = [NativePlaybackControl::Stop, NativePlaybackControl::Loop].into();
-        let layout = PlaybackToolbarLayout::new(px(520.), &hidden, 3);
+        let layout = PlaybackToolbarLayout::new(px(520.), &hidden, 3, &Order::default());
         assert_eq!(layout.inline_plugin_count, 3);
         assert!(!layout.has_overflow);
     }
@@ -296,9 +384,28 @@ mod tests {
     #[test]
     fn all_optional_controls_can_be_hidden_without_leaving_an_empty_overflow() {
         let hidden = NativePlaybackControl::ALL.into();
-        let layout = PlaybackToolbarLayout::new(px(340.), &hidden, 0);
+        let layout = PlaybackToolbarLayout::new(px(340.), &hidden, 0, &Order::default());
         assert!(!layout.has_overflow);
         assert!(layout.strip.is_empty());
         assert!(layout.timeline.is_empty());
+    }
+
+    #[test]
+    fn restored_order_preserves_disabled_contributions_and_only_ranks_host_buttons() {
+        let order = Order::restore(Some(
+            &r#"["plugin:b","plugin:c","plugin:a","plugin:a",""]"#.to_owned(),
+        ));
+        let defaults = ["plugin:a", "plugin:b"];
+        let reordered = order
+            .moved(&defaults, &["plugin:b", "plugin:a"], "plugin:b", "plugin:a")
+            .unwrap();
+        assert_eq!(
+            reordered.save().as_deref(),
+            Some(r#"["plugin:a","plugin:c","plugin:b"]"#)
+        );
+        let full = PlaybackToolbarLayout::new(px(820.), &BTreeSet::new(), 0, &reordered);
+        assert!(!full.has_overflow);
+        assert_eq!(full.inline_plugin_count, 0);
+        assert_eq!(Order::restore(Some(&"broken".to_owned())), Order::default());
     }
 }

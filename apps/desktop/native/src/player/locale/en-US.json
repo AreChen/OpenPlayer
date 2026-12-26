@@ -30,7 +30,12 @@
     "typography": "Typography",
     "volumeHigh": "High volume",
     "volumeLow": "Low volume",
-    "volumeMedium": "Medium volume"
+    "volumeMedium": "Medium volume",
+    "chevronUp": "Collapse",
+    "undo": "Undo",
+    "waveform": "Audio waveform",
+    "keyboard": "Keyboard",
+    "toolbarLayout": "Playback bar"
   },
   "design": {
     "windowLayout": "Window layout",
@@ -810,7 +815,9 @@
       "associations": "File associations",
       "toolbar": "Playback bar",
       "shortcuts": "Shortcuts",
-      "about": "About"
+      "about": "About",
+      "subtitles": "Subtitles",
+      "storage": "Storage & cache"
     },
     "toolbar": {
       "native": "Player buttons",
@@ -853,13 +860,13 @@
       "subtitle": "History and control experience",
       "clearHistory": "Clear History",
       "incognito": "Incognito Mode",
-      "incognitoDescription": "Do not save playback history, stream history, or resume progress for media played in this mode.",
+      "incognitoDescription": "Keep existing history. New media, streams and resume positions stay out of history even after you leave private mode.",
       "timelinePreview": "Timeline previews",
       "timelinePreviewDescription": "Hover over the seek bar to preview a frame, then move onto it to see nearby frames. Available for local videos.",
       "controlsIdle": "Hide playback controls after",
       "alwaysShow": "Always show",
       "seconds": "s",
-      "quietKeyboard": "Quiet Keyboard Controls",
+      "quietKeyboard": "Keep controls hidden when using arrow keys",
       "quietKeyboardDescription": "Left/right seeking and up/down volume do not wake the bottom controls"
     },
     "shellPreview": {
@@ -1185,5 +1192,57 @@
     "newEpisodes": "New episodes",
     "favorites": "Favorites",
     "cancelled": "Cancelled"
+  },
+  "preferences": {
+    "general": "General",
+    "interaction": "Interaction",
+    "extensions": "Extensions",
+    "system": "System",
+    "modified": "Modified",
+    "default": "Default",
+    "on": "On",
+    "off": "Off",
+    "automatic": "Automatic",
+    "clean": "No modified settings",
+    "restored": "Restored",
+    "undo": "Undo",
+    "inUse": "This shortcut is already in use",
+    "layout": "Playback bar layout",
+    "hideHelp": "Choose how long the title bar and controls stay visible when the pointer stops moving during playback.",
+    "trackHelp": "Translate an existing subtitle track",
+    "speechHelp": "Recognize speech from audio",
+    "dual": "Bilingual subtitles",
+    "subtitleHelp": "Enable a subtitle plugin in Plugins to adjust styling and translation here.",
+    "cache": "Media browser cache",
+    "cacheHelp": "Remove thumbnails and folder listings. They will rebuild as you browse. Files and favorites are kept.",
+    "cacheError": "Cannot access the media browser cache",
+    "historyHelp": "Delete recent plays and resume positions. This cannot be undone.",
+    "confirm": "Confirm clear",
+    "controls": "Playback controls",
+    "history": "History",
+    "modeHint": "Translate existing text subtitles, or use local speech recognition when no subtitles are available.",
+    "sourceHint": "Choose the spoken language or let the model detect it.",
+    "targetHint": "Select the translation language. The original subtitles and audio remain unchanged.",
+    "dualHint": "Turn off to show only the translation.",
+    "punctuationHint": "Replace punctuation with spaces and keep musical symbols like ♪ and ♫.",
+    "inlinePicture": "Adjust over video",
+    "manageSubtitles": "Manage subtitle plugins",
+    "allSettings": "Show all settings"
+  },
+  "layout": {
+    "standard": "Standard layout",
+    "customize": "Customize",
+    "done": "Done",
+    "timeline": "Timeline",
+    "beforePlay": "Before Play",
+    "afterPlay": "After Play",
+    "end": "End of the bar",
+    "narrow": "Preview narrow window",
+    "hint": "Drag a name or use ↑ ↓ to reorder within a group. Use + to add and − to hide.",
+    "up": "Move up",
+    "down": "Move down",
+    "add": "Add",
+    "remove": "Hide",
+    "always": "Always shown"
   }
 }

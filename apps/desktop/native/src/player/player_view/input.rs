@@ -126,9 +126,10 @@ impl PlayerView {
         }
         if defer {
             let executor = cx.background_executor().clone();
-            self.single_click = Some(cx.spawn_in(window, async move |view, cx| {
+            let player = self.playback_window();
+            self.single_click = Some(cx.spawn(async move |_, cx| {
                 executor.timer(SINGLE_CLICK_WAIT).await;
-                let _ = view.update_in(cx, |v, w, cx| {
+                let _ = player.update(cx, |v, w, cx| {
                     v.last_stage_click = None;
                     if v.ui.loaded
                         && v.ui.context.is_none()
@@ -254,7 +255,7 @@ impl PlayerView {
 
     pub(super) fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.ui.context.is_some()
-            || self.ui.settings.is_some()
+            || self.inline_settings()
             || self.ui.stream.is_some()
             || self.quick_open.is_some()
             || self.media_properties.is_some()
@@ -287,6 +288,56 @@ impl PlayerView {
             .find_map(|(action, binding)| (binding == &chord).then(|| action.clone()))
     }
 
+    // A separate preferences window may be in front of a browser, stream
+    // editor or plugin view in the player. Never dispatch its keys to those.
+    fn settings_keyboard(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if let Some(action) = self.ui.recording_shortcut.clone() {
+            cx.stop_propagation();
+            match key {
+                "escape" => self.send("recordShortcut", Value::Null, cx),
+                "delete" | "backspace" => self.send("assignShortcut", json!([action, null]), cx),
+                _ => {
+                    if let Some(chord) = shortcut_chord(&event.keystroke) {
+                        self.send("assignShortcut", json!([action, chord]), cx);
+                    }
+                }
+            }
+            return;
+        }
+        if self.player_field_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        match key {
+            "f" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
+                self.focus_settings_search(window, cx)
+            }
+            "tab" => {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            "escape" => {
+                if !self.leave_settings_filter(window, cx) {
+                    self.send("closeSettings", Value::Null, cx);
+                    self.activity(cx);
+                }
+            }
+            // Leave text, IME composition and AltGr to the focused control.
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     pub(super) fn keyboard(
         &mut self,
         event: &KeyDownEvent,
@@ -301,6 +352,10 @@ impl PlayerView {
             }
             return;
         }
+        if self.settings_in(window) {
+            self.settings_keyboard(event, window, cx);
+            return;
+        }
         if self.media_properties.is_some() {
             cx.stop_propagation();
             if key == "escape" {
@@ -308,26 +363,15 @@ impl PlayerView {
             }
             return;
         }
-        if self.quick_open.is_none() && self.ui.context.is_none() {
-            if self.player_field_key(event, window, cx)
+        if self.quick_open.is_none()
+            && self.ui.context.is_none()
+            && (self.player_field_key(event, window, cx)
                 || (self.ui.stream.is_none()
-                    && self.ui.settings.is_none()
                     && self.has_inline_guest()
-                    && self.guest_field_key(event, window, cx))
-            {
-                cx.stop_propagation();
-                return;
-            }
-            if key == "tab" && self.ui.settings.is_some() && self.ui.recording_shortcut.is_none() {
-                if event.keystroke.modifiers.shift {
-                    window.focus_prev(cx);
-                } else {
-                    window.focus_next(cx);
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
+                    && self.guest_field_key(event, window, cx)))
+        {
+            cx.stop_propagation();
+            return;
         }
         // GPUI on Windows calls TranslateMessage only for unhandled keys.
         // Let native text input (including IME, AltGr and key repeat) run without
@@ -344,11 +388,6 @@ impl PlayerView {
         if self.quick_open.is_some() {
             cx.stop_propagation();
             self.quick_open_key(event, window, cx);
-            return;
-        }
-        if key == "escape" && self.clear_search_focus(window, cx) {
-            self.focus.focus(window, cx);
-            cx.stop_propagation();
             return;
         }
         if self.guest_blocks_player() {
@@ -385,24 +424,9 @@ impl PlayerView {
                 return;
             }
         }
-        if let Some(action) = self.ui.recording_shortcut.clone() {
-            cx.stop_propagation();
-            match key.as_str() {
-                "escape" => self.send("recordShortcut", Value::Null, cx),
-                "delete" | "backspace" => self.send("assignShortcut", json!([action, null]), cx),
-                _ => {
-                    if let Some(chord) = shortcut_chord(&event.keystroke) {
-                        self.send("assignShortcut", json!([action, chord]), cx);
-                    }
-                }
-            }
-            return;
-        }
         if key == "escape" {
             if self.ui.context.is_some() {
                 self.send("closeContext", Value::Null, cx);
-            } else if self.ui.settings.is_some() {
-                self.send("closeSettings", Value::Null, cx);
             } else if self.ui.stream.is_some() {
                 self.send("closeNetworkStream", Value::Null, cx);
             } else if self.has_playback_control_popup() {
@@ -414,7 +438,7 @@ impl PlayerView {
             cx.notify();
             return;
         }
-        if self.ui.context.is_some() || self.ui.settings.is_some() || self.ui.stream.is_some() {
+        if self.ui.context.is_some() || self.ui.stream.is_some() {
             return;
         }
         let Some(action) = self.shortcut_action(event) else {

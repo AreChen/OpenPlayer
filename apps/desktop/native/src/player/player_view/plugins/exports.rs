@@ -445,19 +445,21 @@ impl PlayerView {
             ],
             cx,
         );
-        cx.spawn_in(window, async move |v, cx| {
+        let player = self.playback_window();
+        cx.spawn(async move |_, cx| {
             let leave = matches!(answer.await, Ok(1));
-            if v.update_in(cx, |v, _, _| {
-                let q = &mut v.plugins.exports;
-                q.confirming = false;
-                if leave {
-                    q.exiting = true;
-                    for entry in &q.entries {
-                        entry.control.cancelled.store(true, Ordering::Release);
+            if player
+                .update(cx, |v, _, _| {
+                    let q = &mut v.plugins.exports;
+                    q.confirming = false;
+                    if leave {
+                        q.exiting = true;
+                        for entry in &q.entries {
+                            entry.control.cancelled.store(true, Ordering::Release);
+                        }
                     }
-                }
-            })
-            .is_err()
+                })
+                .is_err()
                 || !leave
             {
                 return;
@@ -465,14 +467,15 @@ impl PlayerView {
             // Wait for the encoder to reap its child and remove the temporary
             // output. Preserve the pending list for manual recovery on launch.
             loop {
-                if v.update_in(cx, |v, window, _| {
-                    if v.plugins.exports.entries.iter().any(|e| e.state.active()) {
-                        return false;
-                    }
-                    window.remove_window();
-                    true
-                })
-                .unwrap_or(true)
+                if player
+                    .update(cx, |v, window, _| {
+                        if v.plugins.exports.entries.iter().any(|e| e.state.active()) {
+                            return false;
+                        }
+                        window.remove_window();
+                        true
+                    })
+                    .unwrap_or(true)
                 {
                     break;
                 }

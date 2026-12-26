@@ -300,6 +300,11 @@ impl PlayerView {
                         let motion = self.plugins.detail_motion.get(&plugin.id);
                         let progress = motion.map_or(0., |motion| motion.progress);
                         div()
+                            .id(crate::player::widgets::item_id(
+                                "installed-card",
+                                &plugin.id,
+                            ))
+                            .anchor_scroll(self.search_anchor(&format!("installed:{}", plugin.id)))
                             .flex()
                             .flex_col()
                             .overflow_hidden()
@@ -622,6 +627,10 @@ impl PlayerView {
         body
     }
 
+    pub(in crate::player) fn reveal_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.plugins.expanded_plugin = None;
+        self.toggle_plugin_details(id, cx);
+    }
     pub(in crate::player::player_view) fn toggle_plugin_details(
         &mut self,
         id: &str,

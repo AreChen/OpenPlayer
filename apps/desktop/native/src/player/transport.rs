@@ -20,7 +20,10 @@ impl PlayerView {
         let compact = layout.compact;
         let palette = self.palette;
         let (position, current_time, total_time) = self.timeline();
-        let label_width = (total_time.len() as f32 * 7.5).max(48.);
+        // Reserve the wider label at both ends so the seek bar stays put as
+        // the frame number gains digits or thousands separators.
+        let digits = current_time.len().max(total_time.len());
+        let label_width = (digits as f32 * 7.5 + 14.).ceil().max(48.);
         let toggle_time = |id, value: String| {
             let label = if self.ui.time_display_frames {
                 "controls.showTime"
@@ -33,7 +36,14 @@ impl PlayerView {
                         div()
                             .id(id)
                             .w(px(label_width))
+                            .h(px(22.))
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_center()
+                            .whitespace_nowrap()
+                            .line_height(px(16.))
                             .rounded(px(5.))
                             .font_family("Consolas")
                             .text_size(px(12.5))

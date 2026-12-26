@@ -137,22 +137,22 @@ struct Usage {
 // Reconcile on the first write, periodically for other player instances and
 // when near capacity. Leave headroom after eviction to avoid scanning per write.
 fn trim(root: &Path, budget: u64) -> u64 {
+    if !super::managed::directory(root).unwrap_or(false) {
+        return 0;
+    }
     let mut total = 0u64;
     let mut files = Vec::new();
     let mut collect = |dir: &Path, legacy: bool| {
+        if !legacy && !super::managed::directory(dir).unwrap_or(false) {
+            return;
+        }
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            let owned = if legacy {
-                name.strip_prefix("cover-")
-                    .is_some_and(|n| n.parse::<u8>().is_ok_and(|v| v.to_string() == n))
-            } else {
-                name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
-            };
-            if owned
+            if super::managed::cover(name, legacy)
                 && let Ok(meta) = entry.metadata()
                 && meta.is_file()
             {
@@ -167,8 +167,10 @@ fn trim(root: &Path, budget: u64) -> u64 {
     };
     collect(root, true);
     let covers = root.join("covers");
-    for shard in 0..COVER_SHARDS {
-        collect(&covers.join(shard.to_string()), false);
+    if super::managed::directory(&covers).unwrap_or(false) {
+        for shard in 0..COVER_SHARDS {
+            collect(&covers.join(shard.to_string()), false);
+        }
     }
     if total > budget {
         files.sort_unstable_by_key(|f| f.0);

@@ -1,6 +1,8 @@
 //! Disposable, profile-local cache. Directory listings use fixed slots;
 //! covers use a full path digest and share a separate byte budget.
 mod covers;
+mod managed;
+pub(in crate::player) use managed::browser_cache_bytes;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -15,6 +17,8 @@ use crate::player::browser_options::SortBy;
 const DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
 const MIN_ENTRIES: usize = 256;
 const COVER_SHARDS: u8 = 32;
+const LEGACY_COVERS: u16 = 256;
+const LISTINGS: u16 = 8;
 
 pub(super) struct Slot {
     file: PathBuf,
@@ -77,7 +81,7 @@ impl Slot {
             metadata.modified().ok()?,
             metadata.len(),
             previews::BYTES,
-            256,
+            LEGACY_COVERS,
         )?;
         // Old v2 covers remain readable until replaced. Never accept a cover
         // from the shared decoder, even if its path and timestamp still match.
@@ -158,7 +162,15 @@ impl DirectoryCache {
             return None;
         }
         let stamp = fs::metadata(directory).ok()?.modified().ok()?;
-        let slot = Slot::new(root, "listing", directory, stamp, 0, DIRECTORY_BYTES, 8)?;
+        let slot = Slot::new(
+            root,
+            "listing",
+            directory,
+            stamp,
+            0,
+            DIRECTORY_BYTES,
+            LISTINGS,
+        )?;
         Some(Self { slot, stamp })
     }
 

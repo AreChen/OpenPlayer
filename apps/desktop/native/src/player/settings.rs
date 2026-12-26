@@ -1,3 +1,10 @@
+mod entries;
+pub(super) mod layout_editor;
+mod navigation;
+mod rows;
+mod shell;
+mod storage;
+pub(super) use navigation::{PreferencesView, Section, WindowPreferences};
 mod ai;
 #[cfg(windows)]
 mod explorer;
@@ -6,8 +13,7 @@ mod picture;
 pub(super) mod themes;
 
 use gpui::{
-    Context, Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use gpui_ce_motion::Frame;
 use serde_json::{Value, json};
@@ -26,7 +32,6 @@ use super::{
         command, heading, icon_button, item_id, row, slider, text_button, text_button_content,
         tooltip,
     },
-    window_layout::COMPACT_WIDTH,
 };
 
 pub(super) struct SearchJump {
@@ -41,13 +46,13 @@ impl PlayerView {
             .display(self.ui.label(key), self.palette.accent)
     }
 
-    fn search_anchor(&self, key: &str) -> Option<gpui::ScrollAnchor> {
+    pub(in crate::player) fn search_anchor(&self, key: &str) -> Option<gpui::ScrollAnchor> {
         self.search_jump
             .as_ref()
             .filter(|jump| jump.key == key)
             .map(|jump| jump.anchor.clone())
     }
-    fn search_settings(&self, cx: &Context<Self>) -> Div {
+    fn setting_links(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         use super::locale::label;
         let query = &self.settings_search.query;
         let mut results = Vec::new();
@@ -57,7 +62,7 @@ impl PlayerView {
                 "{} {} {} {} {} {} {}",
                 title,
                 extra,
-                key,
+                self.ui.label(&nav),
                 label("en-US", key),
                 label("zh-CN", key),
                 label("en-US", &nav),
@@ -70,86 +75,25 @@ impl PlayerView {
             let id = item_id(&format!("find-{section}"), key);
             results.push(
                 row(id, self.palette, false)
-                    .child(div().flex_1().truncate().child(title))
+                    .px_0()
+                    .min_h(px(44.))
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(title))
                     .child(
                         div()
                             .text_color(self.palette.muted)
                             .text_size(px(12.))
                             .child(self.ui.label(&nav)),
                     )
+                    .child(icon("chevronRight", self.palette.muted, 13.))
+                    .tab_stop(true)
                     .on_click(cx.listener(move |v, _, window, cx| {
-                        if target == "settings.appearance.freePick" {
-                            v.accent_expanded = true;
-                        }
-                        v.send("settingsSection", json!(section), cx);
-                        if section == "plugins" {
-                            v.go_to_plugin_tab(
-                                match target.as_str() {
-                                    "center.discover" => 1,
-                                    "center.updates" => 2,
-                                    _ => 0,
-                                },
-                                cx,
-                            );
-                        } else {
-                            let handle = gpui::ScrollHandle::new();
-                            let anchor = gpui::ScrollAnchor::for_handle(handle.clone());
-                            v.search_jump = Some(SearchJump {
-                                handle,
-                                anchor: anchor.clone(),
-                                key: target.clone(),
-                            });
-                            window.on_next_frame(move |window, cx| anchor.scroll_to(window, cx));
-                        }
-                        cx.notify();
+                        v.visit_setting(section, &target, window, cx)
                     })),
             );
         };
-        for key in [
-            "design.remember",
-            "design.icons",
-            "design.designer",
-            "design.sync",
-            "design.panelOpacity",
-        ] {
-            add("appearance", key, self.ui.label(key).to_string(), "");
-        }
         for (section, keys) in [
-            (
-                "appearance",
-                &[
-                    "builtInTheme",
-                    "accent",
-                    "freePick",
-                    "titlebarOpacity",
-                    "transportOpacity",
-                    "language",
-                ][..],
-            ),
-            #[cfg(windows)]
-            (
-                "picture",
-                &[
-                    "hdr",
-                    "mapping",
-                    "brightness",
-                    "contrast",
-                    "saturation",
-                    "hue",
-                    "gamma",
-                    "sharpen",
-                ],
-            ),
-            (
-                "playback",
-                &[
-                    "incognito",
-                    "timelinePreview",
-                    "quietKeyboard",
-                    "controlsIdle",
-                    "clearHistory",
-                ],
-            ),
+            ("appearance", &["freePick"][..]),
             ("toolbar", &["native", "plugins"]),
             ("menu", &["description", "plugins"]),
             (
@@ -244,492 +188,39 @@ impl PlayerView {
                 control.action(),
             );
         }
-        add(
-            "shortcuts",
-            "settings.shortcuts.mouse",
-            self.ui.label("settings.shortcuts.mouse").to_string(),
-            &self.ui.label("settings.shortcuts.mouseHint"),
-        );
-        for shortcut in self
-            .ui
-            .shortcut_rows
-            .iter()
-            .chain(self.plugin_shortcuts().iter())
-        {
+        for (section, key) in [
+            ("storage", "settings.playback.clearHistory"),
+            ("storage", "preferences.cache"),
+            ("appearance", "design.designer"),
+        ] {
+            add(section, key, self.ui.label(key).to_string(), "");
+        }
+        for manifest in self.installed_manifests() {
+            let key = format!("installed:{}", manifest.id);
+            let name = manifest
+                .name
+                .for_locale(super::locale::resolve_language(&self.ui.language));
             add(
-                "shortcuts",
-                &format!("shortcuts.actions.{}", shortcut.id),
-                shortcut.label.clone(),
-                shortcut.binding.as_deref().unwrap_or(""),
+                "plugins",
+                &key,
+                name.to_owned(),
+                &format!(
+                    "{} {} {}",
+                    manifest.id,
+                    manifest.name.for_locale("zh-CN"),
+                    manifest.name.for_locale("en-US")
+                ),
             );
         }
-        let empty = results.is_empty();
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(results)
-            .when(empty, |d| {
-                d.child(
-                    div()
-                        .text_color(self.palette.muted)
-                        .p_3()
-                        .child(self.ui.label("search.empty")),
-                )
-            })
+        results
     }
-    pub(super) fn settings_dialog(
+    fn appearance(
         &self,
-        section: &str,
-        motion: Frame,
+        entries: &[entries::Entry],
+        narrow: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let ui = &self.ui;
-        let palette = self.palette;
-        let nav = [
-            ("appearance", "palette"),
-            ("playback", "play"),
-            #[cfg(windows)]
-            (ASSOCIATIONS, "file"),
-            #[cfg(windows)]
-            ("picture", "tracks"),
-            ("toolbar", "mediaTracks"),
-            ("menu", "list"),
-            ("shortcuts", "settings"),
-            ("plugins", "plugin"),
-            ("automation", "schedule"),
-            ("ai", "sparkles"),
-            ("about", "info"),
-        ];
-        let size = window.viewport_size();
-        let compact = size.width < COMPACT_WIDTH;
-        let width = (size.width - px(if compact { 20. } else { 56. })).min(px(1000.));
-        let nav_width = px(if compact { 124. } else { 182. });
-        let content_padding = px(if compact { 8. } else { 16. });
-        let searching = !self.settings_search.query.is_empty();
-        let content = if searching {
-            self.search_settings(cx)
-        } else {
-            match section {
-                "playback" => self.playback_settings(cx),
-                #[cfg(windows)]
-                ASSOCIATIONS => div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(self.default_app_settings(cx))
-                    .child(self.play_verb_settings(cx))
-                    .child(self.explorer_settings(cx)),
-                #[cfg(windows)]
-                "picture" => self.picture_settings(cx),
-                "toolbar" => self.toolbar_settings(cx),
-                "menu" => self.menu_settings(cx),
-                "shortcuts" => self.shortcut_settings(cx),
-                "plugins" => {
-                    self.plugin_settings(width - nav_width - content_padding * 2. >= px(430.), cx)
-                }
-                "automation" => self.plan_settings(cx),
-                "ai" => self.ai_settings(cx),
-                "about" => self.about(cx),
-                _ => self.appearance(window, cx),
-            }
-        };
-        let pane = div().id(SharedString::from(format!(
-            "settings-{section}-{searching}"
-        )));
-        #[cfg(all(test, windows))]
-        let pane = pane.track_scroll(&self.settings_scroll);
-        let content = pane
-            .when_some(
-                self.search_jump.as_ref().filter(|_| !searching),
-                |d, jump| d.track_scroll(&jump.handle),
-            )
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            // Precision touchpads can send separate horizontal and vertical messages.
-            // Do not redirect horizontal drift into the only scrollable axis.
-            .restrict_scroll_to_axis()
-            .p(content_padding)
-            .child(
-                content
-                    .relative()
-                    .top(px(motion.target().y_px()))
-                    .opacity(motion.target().alpha()),
-            );
-        #[cfg(windows)]
-        let content = content.when(!searching && section == "plugins", |content| {
-            content.track_scroll(&self.plugin_settings_scroll)
-        });
-        // Leave the video unobscured while adjusting a playing or paused picture.
-        #[cfg(windows)]
-        if section == "picture" && !searching && self.ui.loaded && !self.ui.audio_only {
-            return div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_end()
-                .p_2()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.send("closeSettings", Value::Null, cx)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w(px(326.).min(size.width - px(16.)))
-                        .h_full()
-                        .rounded(px(14.))
-                        .bg(palette.surface)
-                        .border_1()
-                        .border_color(palette.line)
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .p_2()
-                                .child(command(
-                                    text_button_content(
-                                        "picture-back",
-                                        self.display_label("settings.title"),
-                                        palette,
-                                        false,
-                                    ),
-                                    "settingsSection",
-                                    json!("playback"),
-                                    true,
-                                    cx,
-                                ))
-                                .child(command(
-                                    text_button(
-                                        "picture-done",
-                                        ui.label("settings.picture.done"),
-                                        palette,
-                                        true,
-                                    ),
-                                    "closeSettings",
-                                    Value::Null,
-                                    true,
-                                    cx,
-                                )),
-                        )
-                        .child(content),
-                );
-        }
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(palette.overlay)
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.send("closeSettings", Value::Null, cx)),
-            )
-            .child(
-                div()
-                    .w(width)
-                    .h((size.height - px(56.)).min(px(640.)))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .occlude()
-                    .rounded(px(14.))
-                    .bg(palette.surface)
-                    .border_1()
-                    .border_color(palette.line)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_5()
-                            .py_3()
-                            .bg(palette.control)
-                            .border_b_1()
-                            .border_color(palette.line)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(palette.accent)
-                                            .child("OpenPlayer"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(23.))
-                                            .font_weight(FontWeight::BOLD)
-                                            .child(self.display_label("settings.title")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .mx_2()
-                                    .max_w(px(310.))
-                                    .child(self.search_box(false, cx)),
-                            )
-                            .child(command(
-                                tooltip(
-                                    icon_button("closeSettings", "close", palette, false),
-                                    ui.label("common.close"),
-                                    palette,
-                                ),
-                                "closeSettings",
-                                Value::Null,
-                                true,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .id("settings-navigation")
-                                    .w(nav_width)
-                                    .flex_none()
-                                    .overflow_y_scroll()
-                                    .restrict_scroll_to_axis()
-                                    .p(px(if compact { 8. } else { 12. }))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .bg(palette.strong)
-                                    .border_r_1()
-                                    .border_color(palette.line)
-                                    .children(nav.into_iter().map(|(id, glyph)| {
-                                        command(
-                                            row(id, palette, id == section)
-                                                .gap_2()
-                                                .flex_none()
-                                                .when(compact, |item| {
-                                                    item.px_1().text_size(px(12.))
-                                                })
-                                                .when(!compact, |item| {
-                                                    item.child(
-                                                        div()
-                                                            .size(px(18.))
-                                                            .flex_none()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(icon(
-                                                                glyph,
-                                                                palette.accent,
-                                                                17.,
-                                                            )),
-                                                    )
-                                                })
-                                                .child(div().flex_1().min_w_0().child(
-                                                    self.display_label(&format!(
-                                                        "settings.nav.{id}"
-                                                    )),
-                                                )),
-                                            "settingsSection",
-                                            json!(id),
-                                            true,
-                                            cx,
-                                        )
-                                    })),
-                            )
-                            .child(content),
-                    ),
-            )
-    }
-
-    fn menu_settings(&self, cx: &Context<Self>) -> Div {
-        let p = self.palette;
-        let ui = &self.ui;
-        let choice = |id: &str, title: String, glyph: SharedString| {
-            command(
-                toolbar_choice_button(
-                    item_id("menu-choice", id),
-                    title,
-                    glyph,
-                    ui.menu.visible(id),
-                    p,
-                ),
-                "toggleMenuItem",
-                json!(id),
-                true,
-                cx,
-            )
-        };
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(heading(ui.label("settings.nav.menu"), p))
-                    .child(self.setting_button(
-                        "reset-menu",
-                        "common.reset",
-                        "resetMenu",
-                        Value::Null,
-                        true,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .text_color(p.muted)
-                    .child(ui.label("settings.menu.description")),
-            );
-        for (group, title) in [
-            "contextMenu.openMedia",
-            "settings.nav.playback",
-            "settings.menu.window",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let items = super::menu::ITEMS
-                .iter()
-                .filter(|i| i.group == group && i.action != "openSettings");
-            let anchor = items
-                .clone()
-                .find_map(|i| self.search_anchor(&format!("contextMenu.{}", i.label)));
-            page = page.child(
-                card(p)
-                    .id(("menu-group", group))
-                    .anchor_scroll(anchor)
-                    .child(heading(ui.label(title), p))
-                    .child(div().flex().flex_wrap().gap_2().children(items.map(|i| {
-                        let label = if i.action == "togglePlayback" {
-                            format!(
-                                "{} / {}",
-                                ui.label("contextMenu.play"),
-                                ui.label("contextMenu.pause")
-                            )
-                        } else {
-                            ui.label(&format!("contextMenu.{}", i.label)).to_string()
-                        };
-                        choice(i.action, label, i.icon.into())
-                    }))),
-            );
-        }
-        let plugins = self.menu_choices();
-        page.child(
-            card(p)
-                .id("menu-plugins")
-                .anchor_scroll(self.search_anchor("settings.menu.plugins"))
-                .child(heading(ui.label("settings.menu.plugins"), p))
-                .when(plugins.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_color(p.muted)
-                            .child(ui.label("settings.menu.empty")),
-                    )
-                })
-                .child(
-                    div().flex().flex_wrap().gap_2().children(
-                        plugins
-                            .into_iter()
-                            .map(|(id, title, glyph)| choice(&id, title, glyph)),
-                    ),
-                ),
-        )
-    }
-
-    fn toolbar_settings(&self, cx: &Context<Self>) -> Div {
-        let palette = self.palette;
-        let plugins = self.plugin_playback_preference_buttons(cx);
-        let empty = plugins.is_empty();
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(heading(self.ui.label("settings.nav.toolbar"), palette))
-                    .child(self.setting_button(
-                        "reset-playback-bar",
-                        "common.reset",
-                        "resetPlaybackBar",
-                        Value::Null,
-                        true,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .child(self.ui.label("settings.toolbar.description")),
-            )
-            .child(
-                card(palette)
-                    .id("find-native-toolbar")
-                    .anchor_scroll(self.search_anchor("settings.toolbar.native").or_else(|| {
-                        NativePlaybackControl::ALL
-                            .into_iter()
-                            .find_map(|control| self.search_anchor(control.label()))
-                    }))
-                    .child(heading(self.ui.label("settings.toolbar.native"), palette))
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        NativePlaybackControl::ALL.into_iter().map(|control| {
-                            command(
-                                toolbar_choice_button(
-                                    item_id("native-toolbar-choice", control.action()),
-                                    self.ui.label(control.label()),
-                                    control.glyph(),
-                                    self.native_playback_control_visible(control),
-                                    palette,
-                                ),
-                                "toggleNativePlaybackControl",
-                                json!(control.action()),
-                                true,
-                                cx,
-                            )
-                        }),
-                    )),
-            )
-            .child(
-                card(palette)
-                    .id("find-plugin-toolbar")
-                    .anchor_scroll(self.search_anchor("settings.toolbar.plugins"))
-                    .child(heading(self.ui.label("settings.toolbar.plugins"), palette))
-                    .when(empty, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(palette.muted)
-                                .child(self.ui.label("settings.toolbar.emptyPlugins")),
-                        )
-                    })
-                    .when(!empty, |el| {
-                        el.child(div().flex().flex_wrap().gap_2().children(plugins))
-                    }),
-            )
-    }
-
-    fn appearance(&self, window: &Window, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
         let palette = self.palette;
         let themes = self.theme_settings(cx);
@@ -772,24 +263,6 @@ impl PlayerView {
                     cx,
                 )
             }));
-        let languages = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(ui.languages.iter().map(|language| {
-                command(
-                    text_button(
-                        item_id("language", &language.id),
-                        language.label.clone(),
-                        palette,
-                        ui.language == language.id,
-                    ),
-                    "language",
-                    json!(language.id),
-                    true,
-                    cx,
-                )
-            }));
         div()
             .flex()
             .flex_col()
@@ -812,7 +285,35 @@ impl PlayerView {
                         cx,
                     )),
             )
+            .children(
+                entries
+                    .iter()
+                    .filter(|r| {
+                        r.section == Section::Appearance
+                            && matches!(
+                                r.target,
+                                entries::Target::Native("language" | "rememberLayout")
+                            )
+                    })
+                    .map(|r| self.preference_row(r, narrow, cx)),
+            )
+            .when(ui.layout.saved.is_some(), |d| {
+                d.child(self.setting_button(
+                    "reset-layout",
+                    "design.reset",
+                    "resetLayout",
+                    Value::Null,
+                    true,
+                    cx,
+                ))
+            })
             .child(themes)
+            .children(
+                entries
+                    .iter()
+                    .filter(|r| r.target == entries::Target::Native("sync"))
+                    .map(|r| self.preference_row(r, narrow, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -954,382 +455,20 @@ impl PlayerView {
                             .min_w_0()
                             .when(two_columns, |d| d.flex_1())
                             .id("find-chrome")
-                            .anchor_scroll(self.search_anchor("design.panelOpacity"))
                             .child(heading(
                                 self.display_label("settings.appearance.chrome"),
                                 palette,
                             ))
-                            .child(self.opacity_setting(
-                                "titlebarOpacity",
-                                palette.titlebar.a as f64,
-                                cx,
-                            ))
-                            .child(self.opacity_setting(
-                                "transportOpacity",
-                                palette.transport.a as f64,
-                                cx,
-                            ))
-                            .child(self.opacity_setting(
-                                "panelOpacity",
-                                palette.plugin_panel.a as f64,
-                                cx,
-                            ))
-                            .when(ui.choice.panel_opacity.is_some(), |el| {
-                                let mut choice = ui.choice.clone();
-                                choice.panel_opacity = None;
-                                el.child(self.setting_button(
-                                    "reset-panel",
-                                    "settings.appearance.followTheme",
-                                    "themeChoice",
-                                    json!(choice),
-                                    true,
-                                    cx,
-                                ))
-                            }),
+                            .children(
+                                entries
+                                    .iter()
+                                    .filter(|r| {
+                                        matches!(r.kind, entries::Kind::Slider { .. })
+                                            && r.section == Section::Appearance
+                                    })
+                                    .map(|r| self.preference_row(r, narrow || two_columns, cx)),
+                            ),
                     ),
-            )
-            .child(
-                card(palette)
-                    .id("find-language")
-                    .anchor_scroll(self.search_anchor("settings.appearance.language"))
-                    .child(heading(
-                        self.display_label("settings.appearance.language"),
-                        palette,
-                    ))
-                    .child(
-                        div()
-                            .text_color(palette.muted)
-                            .child(self.display_label("settings.appearance.languageDescription")),
-                    )
-                    .child(languages),
-            )
-            .child(
-                card(palette)
-                    .id("find-layout")
-                    .anchor_scroll(self.search_anchor("design.remember"))
-                    .child(heading(ui.label("design.windowLayout"), palette))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(command(
-                                text_button(
-                                    "remember-layout",
-                                    ui.label("design.remember"),
-                                    palette,
-                                    ui.layout.enabled,
-                                ),
-                                "rememberLayout",
-                                json!(!ui.layout.enabled),
-                                true,
-                                cx,
-                            ))
-                            .when(ui.layout.saved.is_some(), |d| {
-                                d.child(self.setting_button(
-                                    "reset-layout",
-                                    "design.reset",
-                                    "resetLayout",
-                                    Value::Null,
-                                    true,
-                                    cx,
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(palette.muted)
-                            .child(ui.label("design.rememberHint")),
-                    ),
-            )
-    }
-
-    fn opacity_setting(
-        &self,
-        key: &'static str,
-        opacity: f64,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let palette = self.palette;
-        div()
-            .id(item_id("find-opacity", key))
-            .anchor_scroll(self.search_anchor(&format!("settings.appearance.{key}")))
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().child(if key == "panelOpacity" {
-                self.display_label("design.panelOpacity")
-            } else {
-                self.display_label(&format!("settings.appearance.{key}"))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(slider(key, opacity, 1., palette, cx))
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_none()
-                            .text_right()
-                            .text_color(palette.muted)
-                            .child(format!("{:.0}%", opacity * 100.)),
-                    ),
-            )
-    }
-
-    fn playback_settings(&self, cx: &Context<Self>) -> Div {
-        let ui = &self.ui;
-        let palette = self.palette;
-        let options = [
-            (
-                "settings.playback.incognito",
-                "settings.playback.incognitoDescription",
-                "incognito",
-                ui.incognito,
-            ),
-            (
-                "settings.playback.timelinePreview",
-                "settings.playback.timelinePreviewDescription",
-                "timelinePreview",
-                ui.timeline_preview,
-            ),
-            (
-                "settings.playback.quietKeyboard",
-                "settings.playback.quietKeyboardDescription",
-                "quietKeyboard",
-                ui.quiet_keyboard,
-            ),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(heading(ui.label("settings.playback.title"), palette))
-            .child(
-                card(palette)
-                    .id("find-controls-idle")
-                    .anchor_scroll(self.search_anchor("settings.playback.controlsIdle"))
-                    .child(ui.label("settings.playback.controlsIdle"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(HIDE_DELAYS.map(|seconds| {
-                                let label = if seconds == 0 {
-                                    ui.label("settings.playback.alwaysShow")
-                                } else {
-                                    format!("{seconds} {}", ui.label("settings.playback.seconds"))
-                                        .into()
-                                };
-                                command(
-                                    text_button(
-                                        item_id("hide", &seconds.to_string()),
-                                        label,
-                                        palette,
-                                        ui.hide_delay == seconds,
-                                    ),
-                                    "controlsIdle",
-                                    json!(seconds),
-                                    true,
-                                    cx,
-                                )
-                            })),
-                    ),
-            )
-            .children(
-                options
-                    .into_iter()
-                    .map(|(label, description, kind, enabled)| {
-                        card(palette)
-                            .id(item_id("find-playback", label))
-                            .anchor_scroll(self.search_anchor(label))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().flex_1().child(heading(ui.label(label), palette)))
-                                    .child(command(
-                                        text_button(
-                                            kind,
-                                            ui.label(if enabled {
-                                                "common.enabled"
-                                            } else {
-                                                "common.disabled"
-                                            }),
-                                            palette,
-                                            enabled,
-                                        ),
-                                        kind,
-                                        json!(!enabled),
-                                        true,
-                                        cx,
-                                    )),
-                            )
-                            .child(div().text_color(palette.muted).child(ui.label(description)))
-                    }),
-            )
-            .child(
-                div()
-                    .id("find-history")
-                    .anchor_scroll(self.search_anchor("settings.playback.clearHistory"))
-                    .child(self.setting_button(
-                        "clear-playback-history",
-                        "settings.playback.clearHistory",
-                        "clearHistory",
-                        Value::Null,
-                        !ui.history.is_empty(),
-                        cx,
-                    )),
-            )
-    }
-
-    fn mouse_settings(&self, cx: &Context<Self>) -> impl IntoElement {
-        let ui = &self.ui;
-        let palette = self.palette;
-        let selected = self.mouse_gesture;
-        let gesture_name = |g: Gesture| ui.label(&format!("settings.shortcuts.mouse{g:?}"));
-        let gestures = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(Gesture::ALL.map(|g| {
-                text_button(
-                    item_id("gesture", &format!("{g:?}")),
-                    gesture_name(g),
-                    palette,
-                    g == selected,
-                )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.mouse_gesture = g;
-                    cx.notify();
-                }))
-            }));
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(selected.actions().iter().map(|action| {
-                let label = ui.label(&format!("settings.shortcuts.mouse{action:?}"));
-                command(
-                    text_button(
-                        item_id("mouse-action", &format!("{action:?}")),
-                        label,
-                        palette,
-                        ui.mouse.get(selected) == *action,
-                    ),
-                    "assignMouse",
-                    json!([selected, action]),
-                    true,
-                    cx,
-                )
-            }));
-        let mut listener = div()
-            .id("mouse-input")
-            .rounded_md()
-            .p_2()
-            .bg(palette.strong)
-            .text_color(palette.muted)
-            .child(ui.label("settings.shortcuts.mouseHint"));
-        for button in MouseButton::all() {
-            listener = listener.on_mouse_down(
-                button,
-                cx.listener(|v, ev: &gpui::MouseDownEvent, _, cx| {
-                    v.mouse_gesture = Gesture::button(ev.button, ev.click_count);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            );
-        }
-        card(palette)
-            .id("find-mouse")
-            .anchor_scroll(self.search_anchor("settings.shortcuts.mouse"))
-            .child(heading(ui.label("settings.shortcuts.mouse"), palette))
-            .child(gestures)
-            .child(listener)
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(gesture_name(selected)),
-            )
-            .child(actions)
-    }
-
-    fn shortcut_settings(&self, cx: &Context<Self>) -> Div {
-        let ui = &self.ui;
-        let palette = self.palette;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(heading(ui.label("settings.shortcuts.title"), palette))
-                    .child(self.setting_button(
-                        "reset-shortcuts",
-                        "common.restoreDefaults",
-                        "resetShortcuts",
-                        Value::Null,
-                        true,
-                        cx,
-                    )),
-            )
-            .child(self.mouse_settings(cx))
-            .children(
-                ui.shortcut_rows
-                    .iter()
-                    .chain(self.plugin_shortcuts().iter())
-                    .map(|shortcut| {
-                        let active = ui.recording_shortcut.as_ref() == Some(&shortcut.id);
-                        let label = if active {
-                            ui.label("common.inputting")
-                        } else {
-                            shortcut.binding.as_ref().map_or_else(
-                                || ui.label("common.unset"),
-                                |binding| binding.clone().into(),
-                            )
-                        };
-                        card(palette)
-                            .id(item_id("find-shortcut", &shortcut.id))
-                            .anchor_scroll(
-                                self.search_anchor(&format!("shortcuts.actions.{}", shortcut.id)),
-                            )
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(div().flex_1().truncate().child(shortcut.label.clone()))
-                            .child(command(
-                                tooltip(
-                                    text_button(
-                                        item_id("shortcut", &shortcut.id),
-                                        label,
-                                        palette,
-                                        active,
-                                    ),
-                                    ui.label(if active {
-                                        "common.cancel"
-                                    } else {
-                                        "settings.shortcuts.change"
-                                    }),
-                                    palette,
-                                ),
-                                "recordShortcut",
-                                if active {
-                                    Value::Null
-                                } else {
-                                    json!(shortcut.id)
-                                },
-                                true,
-                                cx,
-                            ))
-                    }),
             )
     }
 
@@ -1598,41 +737,6 @@ impl PlayerView {
             cx,
         )
     }
-}
-
-pub(super) fn toolbar_choice_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    glyph: impl Into<SharedString>,
-    visible: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    row(id, palette, visible)
-        .text_size(px(13.))
-        .px_2()
-        .border_1()
-        .border_color(if visible {
-            palette.accent_border
-        } else {
-            palette.line
-        })
-        .max_w_full()
-        .child(icon(
-            glyph,
-            if visible {
-                palette.accent
-            } else {
-                palette.muted
-            },
-            15.,
-        ))
-        .child(div().min_w_0().truncate().child(label.into()))
-        .child(
-            div()
-                .size(px(13.))
-                .flex_none()
-                .when(visible, |el| el.child(icon("check", palette.accent, 13.))),
-        )
 }
 
 fn card(palette: Palette) -> Div {

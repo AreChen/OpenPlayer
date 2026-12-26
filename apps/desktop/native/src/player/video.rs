@@ -57,6 +57,8 @@ pub(super) struct VideoRenderer {
     cadence: Option<openplayer_renderer::Cadence>,
     benchmark_frames: bool,
     pub(super) submitted_video: bool,
+    #[cfg(test)]
+    pub(super) probe_resizes: usize,
 }
 
 struct VideoSurface {
@@ -297,6 +299,8 @@ impl PreparedVideo {
                 cadence: openplayer_renderer::Cadence::from_environment(),
                 benchmark_frames: openplayer_renderer::Cadence::benchmark_enabled(),
                 submitted_video: false,
+                #[cfg(test)]
+                probe_resizes: 0,
             },
             updates,
         ))
@@ -388,6 +392,10 @@ impl VideoRenderer {
             return Ok(());
         }
         let resized = surface.resize(&self.immediate, bounds)?;
+        #[cfg(test)]
+        if resized {
+            self.probe_resizes += 1;
+        }
         let updated = self.render.updated();
         if std::mem::take(&mut self.redraw) || resized || updated {
             let texture = unsafe { surface.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };

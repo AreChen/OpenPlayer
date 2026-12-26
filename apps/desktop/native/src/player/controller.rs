@@ -4,6 +4,7 @@ mod preferences;
 #[cfg(test)]
 mod tests;
 mod ui;
+pub(super) use ui::LayoutSnapshot;
 pub(super) use ui::valid_accent;
 
 use std::{
@@ -532,6 +533,10 @@ impl Controller {
         self.schedule_settings();
     }
 
+    pub(super) fn settings_revision(&self) -> u64 {
+        self.preferences.revision()
+    }
+
     pub(super) fn plugin_directory(&self) -> PathBuf {
         self.store_path.with_file_name("plugins")
     }
@@ -700,6 +705,9 @@ impl Controller {
         if self.ui.incognito || self.session.is_private() {
             return None;
         }
+        self.browser_cache_location()
+    }
+    pub(super) fn browser_cache_location(&self) -> Option<PathBuf> {
         let profile = self.store_path.parent()?.parent()?.file_name()?;
         Some(dirs::cache_dir()?.join(profile).join("browser-v1"))
     }

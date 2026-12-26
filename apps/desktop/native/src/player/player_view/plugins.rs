@@ -13,7 +13,8 @@ mod extensions;
 mod forms;
 #[cfg(windows)]
 pub(super) mod frame_generation;
-mod playback_controls;
+pub(super) mod playback_controls;
+pub(in crate::player) mod preferences;
 #[cfg(all(test, windows))]
 pub(super) use playback_controls::probe_panel_open;
 mod settings;
@@ -229,6 +230,7 @@ impl PlayerView {
         }
         self.market_registry_changed(&registry);
         self.plugins.registry = Some(Arc::new(registry));
+        self.preferences.invalidate();
         self.reload_themes(cx);
         if first_load {
             let plugins = self.controller.plugin_directory();

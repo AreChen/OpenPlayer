@@ -489,6 +489,9 @@ pub struct PluginManifest {
     pub frame_generation_factors: Vec<FrameGenerationFactor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<crate::Setting>,
+    /// API 3, host 3.9+. Presentation hints for fields declared in this manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_ui: Option<crate::SettingsUi>,
     /// A monochrome stroke path in a 24 by 24 grid. No markup or external assets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_path: Option<String>,
@@ -620,6 +623,7 @@ impl PluginManifest {
                 || !self.provides.is_empty()
                 || !self.requires.is_empty()
                 || !self.settings.is_empty()
+                || self.settings_ui.is_some()
                 || !self.video_settings.is_empty()
                 || !self.media_sources.is_empty()
                 || !self.frame_generation_factors.is_empty()

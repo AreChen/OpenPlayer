@@ -1,5 +1,6 @@
 pub(super) mod address;
 mod cache;
+pub(in crate::player) use cache::browser_cache_bytes;
 mod listing;
 mod locations;
 mod motion;

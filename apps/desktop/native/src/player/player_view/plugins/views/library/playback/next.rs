@@ -55,6 +55,7 @@ impl PlayerView {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let again = view.update(cx, |view, cx| {
                     let blocked = view.catalog_autoplay_blocked();
+                    let settings_overlay = view.inline_settings();
                     let Some(current) = &mut view.plugins.catalog_playback else {
                         return false;
                     };
@@ -73,7 +74,7 @@ impl PlayerView {
                         || view.picker_open
                         || view.quick_open.is_some()
                         || view.media_properties.is_some()
-                        || view.ui.settings.is_some()
+                        || settings_overlay
                         || view.ui.stream.is_some()
                     {
                         return true;
@@ -165,8 +166,7 @@ impl PlayerView {
             Advance::Preparing => self.ui.label("common.loading").to_string(),
             _ => return None,
         };
-        if self.catalog_autoplay_blocked() || self.ui.settings.is_some() || self.ui.stream.is_some()
-        {
+        if self.catalog_autoplay_blocked() || self.inline_settings() || self.ui.stream.is_some() {
             return None;
         }
         let p = self.palette;

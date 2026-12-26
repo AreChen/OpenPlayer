@@ -20,6 +20,10 @@ mod settings;
 #[cfg(feature = "manifest")]
 pub use settings::*;
 #[cfg(feature = "manifest")]
+mod settings_ui;
+#[cfg(feature = "manifest")]
+pub use settings_ui::*;
+#[cfg(feature = "manifest")]
 mod controls;
 #[cfg(feature = "manifest")]
 pub use controls::*;

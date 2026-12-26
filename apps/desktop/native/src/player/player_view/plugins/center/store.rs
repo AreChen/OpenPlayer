@@ -253,6 +253,8 @@ impl PlayerView {
                 cx.on_release(|e: &mut MarketWindow, cx| {
                     let _ = e.owner.update(cx, |v, cx| {
                         v.end_trial(cx);
+                        v.market_search =
+                            crate::player::player_view::search_box::SearchBox::new(true, cx);
                         let state = &mut v.plugins.center;
                         state.store.window = None;
                         state.store.link = None;

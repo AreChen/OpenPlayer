@@ -97,8 +97,6 @@ impl PlayerView {
         } else {
             "system".into()
         };
-        let mut sync = current.clone();
-        sync.tint_app_icon = !current.tint_app_icon;
         let mut bar = div()
             .flex()
             .flex_wrap()
@@ -245,8 +243,7 @@ impl PlayerView {
                             .justify_between()
                             .gap_2()
                             .flex_wrap()
-                            .child(heading(tr("icons"), p))
-                            .child(change("sync", tr("sync"), current.tint_app_icon, sync)),
+                            .child(heading(tr("icons"), p)),
                     )
                     .child(packs),
             )

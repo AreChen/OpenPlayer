@@ -1,6 +1,14 @@
 //! Shared definitions for the player menu and its settings. Browser menus are independent.
 use std::{collections::BTreeMap, sync::Arc};
 
+impl super::toolbar::Order {
+    pub(super) fn menu_items(&self) -> Vec<&'static Item> {
+        let mut items = ITEMS.iter().collect::<Vec<_>>();
+        items.sort_by_key(|row| (row.group, self.rank(row.action)));
+        items
+    }
+}
+
 pub(super) struct Item {
     pub action: &'static str,
     pub label: &'static str,
@@ -180,6 +188,9 @@ impl Preferences {
             .then(|| serde_json::to_string(self.0.as_ref()))
             .transpose()
     }
+    pub(super) fn is_default(&self) -> bool {
+        self.0.is_empty()
+    }
     fn editable(id: &str) -> bool {
         id != "openSettings"
             && (ITEMS.iter().any(|item| item.action == id) || id.starts_with("plugin:"))
@@ -198,7 +209,30 @@ impl Preferences {
             .copied()
             .unwrap_or_else(|| Self::default_visible(id))
     }
-    fn default_visible(id: &str) -> bool {
+    pub(super) fn default_visible(id: &str) -> bool {
         ITEMS.iter().any(|item| item.action == id && item.default)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::toolbar::Order;
+
+    #[test]
+    fn ordering_cannot_hide_settings_change_groups_or_inject_commands() {
+        let mut prefs = Preferences::restore(Some(r#"{"openSettings":false}"#));
+        prefs.toggle("openSettings");
+        assert!(prefs.visible("openSettings"));
+        assert!(!prefs.visible("plugin:a:b"));
+        let order = Order::restore(Some(
+            &r#"["openSettings","plugin:a:b","openNetworkStream","openMedia"]"#.to_owned(),
+        ));
+        let rows = order.menu_items();
+        assert_eq!(rows.len(), ITEMS.len());
+        assert_eq!(rows[0].action, "openNetworkStream");
+        assert!(rows.windows(2).all(|p| p[0].group <= p[1].group));
+        assert!(!rows.iter().any(|i| i.action == "plugin:a:b"));
+        assert_eq!(Order::default().menu_items()[0].action, "openMedia");
     }
 }

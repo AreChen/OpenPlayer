@@ -603,6 +603,8 @@ impl PlayerView {
                     body = body.child(
                         controls::Controls {
                             target: controls::Target::Guest,
+                            style: None,
+                            ui: &self.ui,
                             form: &view.controls,
                             devices: &devices,
                             palette,
