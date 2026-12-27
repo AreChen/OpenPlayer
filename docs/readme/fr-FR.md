@@ -56,8 +56,6 @@
 
 </details>
 
-[Windows · Crédits des images](../../docs/assets/readme/credits.md)
-
 ## Téléchargement
 
 <p align="center">

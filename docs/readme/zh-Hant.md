@@ -56,8 +56,6 @@
 
 </details>
 
-[Windows · 圖片來源](../../docs/assets/readme/credits.md)
-
 ## 下載
 
 <p align="center">

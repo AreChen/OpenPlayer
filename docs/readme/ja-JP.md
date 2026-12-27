@@ -56,8 +56,6 @@
 
 </details>
 
-[Windows · 画像の出典](../../docs/assets/readme/credits.md)
-
 ## ダウンロード
 
 <p align="center">
