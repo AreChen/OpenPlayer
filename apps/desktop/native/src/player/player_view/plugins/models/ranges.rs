@@ -5,7 +5,12 @@ use reqwest::{Client, Response, StatusCode, header};
 use std::io::{Read, Seek, SeekFrom};
 use tempfile::NamedTempFile;
 
+#[cfg(not(test))]
 const MIN_PART: u64 = 4 * 1024 * 1024;
+// Keep four distinct, multi-chunk responses without making loopback tests
+// depend on hashing and writing 16 MiB per case before the HTTP deadline.
+#[cfg(test)]
+const MIN_PART: u64 = 256 * 1024;
 pub(super) async fn download(
     client: &Client,
     url: &str,
@@ -218,10 +223,13 @@ mod tests {
             )
             .await
         });
-        if !corrupt {
-            result?;
+        if corrupt {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "Download checksum mismatch"
+            );
         } else {
-            assert!(result.is_err());
+            result?;
         }
         server.join().unwrap()?;
         assert_eq!(progress.load(Ordering::Relaxed), total);
