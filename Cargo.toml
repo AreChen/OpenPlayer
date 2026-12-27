@@ -23,7 +23,11 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "3.9.0"
+version = "3.10.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["OpenPlayer contributors"]
+
+[profile.release]
+# Keep local checkout and Cargo registry paths out of distributed binaries.
+trim-paths = "object"

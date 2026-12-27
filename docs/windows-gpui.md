@@ -1,16 +1,20 @@
 # OpenPlayer on Windows
 
-The Windows executable and NSIS installer use one native GPUI Fast window. libmpv renders video through D3D11 and DirectComposition without a WebView dependency. GPUI Motion respects the Windows animations setting. The current video composition path targets 8-bit SDR.
+The Windows player uses native GPUI Fast windows. libmpv renders video through D3D11 and DirectComposition without a WebView dependency. GPUI Motion respects the Windows animations setting. The [primary surface](architecture/README.md) supports 10-bit output on compatible displays. Video enhancement uses an independent 8-bit SDR path. The two paths share a visual, so the player tracks its position separately from the primary swap-chain buffer size.
 
 With NR or frame generation active, the host hides native text subtitles before libmpv renders the enhancement input. It sends timed text and live translations to a transparent DirectComposition surface above the enhanced video and below GPUI controls. Its OSD-only libmpv context opens no media and decodes no video. The layer is removed when no longer needed. Normal playback uses the existing subtitle path.
 
 During enhancement, ASS/SSA uses plain cue text and the player's subtitle styling. Select normal playback for authored effects. Unsupported visible bitmap tracks fall back to ordinary playback. Captions burned into the source pixels cannot be separated.
 
+When recording enhanced video with subtitles, the player reads back a changed subtitle layer through a reusable D3D11 staging texture. The encoder caches only the span containing visible pixels when it has to scale a layer. A new layer or a change in output dimensions invalidates that cache. For performance comparisons, measure the first frame of a new cue separately from repeated frames and clears.
+
+Offline export without interpolation submits the upload, optional NR processing and readback in one D3D12 command list. The output callback consumes tightly packed rows before unmapping. Padded rows use a reusable buffer. Real-time recording hands owned frames to the encoder thread.
+
 Playback uses the active Windows audio output when available. If Windows has no usable output device, libmpv keeps playback and its timeline running silently.
 
 ## Run and package
 
-Use rustup with the x64 MSVC host and PowerShell. Cargo selects Rust 1.100.0 from the project toolchain file. From the repository root:
+Use rustup with the x64 MSVC host and PowerShell. Cargo selects Rust 1.101.0 from the project toolchain file. From the repository root:
 
 ~~~powershell
 ./apps/desktop/scripts/restore-windows-mpv.ps1

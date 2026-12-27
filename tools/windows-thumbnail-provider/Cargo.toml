@@ -28,6 +28,7 @@ windows = { version = "=0.62.2", features = [
 ] }
 
 [profile.release]
+trim-paths = "object"
 opt-level = "s"
 strip = true
 lto = "thin"

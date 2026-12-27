@@ -301,7 +301,7 @@ impl VideoRenderer {
 
     fn switch_output(&mut self, window: &Window, target: Output) -> Result<()> {
         let surface = self.surface.as_mut().context("Missing primary surface")?;
-        let size = surface.bounds.size;
+        let size = surface.buffer_size;
         let chain = VideoSurface::chain_for(
             &self.device,
             DXGI_ALPHA_MODE_IGNORE,

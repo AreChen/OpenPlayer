@@ -2,7 +2,9 @@
 //! uncompressed history. Only the selected audio track is read at mux time.
 use super::{Encoder, FFMPEG, HARDWARE, rgba::Matroska};
 use crate::player::capture::WorkingFile;
-use crate::player::capture::{Recording, SavedRecording, composite, playable, reserve_file};
+use crate::player::capture::{
+    Recording, SavedRecording, captions::RecordingCaptions, playable, reserve_file,
+};
 use anyhow::{Context, Result, bail, ensure};
 use libmpv2::Mpv;
 use openplayer_plugin_sdk::{
@@ -385,6 +387,7 @@ fn encode(
     let mut count = 0u64;
     let mut generated = 0u64;
     let mut size = [0, 0];
+    let mut captions = RecordingCaptions::default();
     for sample in recv {
         buffered.fetch_sub(sample.bytes(), Ordering::AcqRel);
         let Sample { frame, overlay } = sample;
@@ -398,14 +401,17 @@ fn encode(
             size = frame.size;
             writer = Some(Matroska::new(pipe, size)?);
         }
+        if overlay.is_none() {
+            captions = RecordingCaptions::default();
+        }
         let rgba = if frame.size == size && overlay.is_none() {
             frame.rgba
         } else {
             let [w, h] = frame.size;
             let mut image =
                 image::RgbaImage::from_raw(w, h, frame.rgba).context("Invalid output")?;
-            if overlay.is_some() {
-                composite(&mut image, overlay.as_deref());
+            if let Some(layer) = overlay {
+                captions.apply(&mut image, &layer);
             }
             if frame.size != size {
                 image = image::imageops::resize(

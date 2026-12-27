@@ -17,6 +17,7 @@ pub struct OfflineProcessor {
     input: ID3D12Resource,
     upload: Slot,
     download: Slot,
+    packed: Vec<u8>,
     queue: ID3D12CommandQueue,
     _device: ID3D12Device,
 }
@@ -114,6 +115,7 @@ impl OfflineProcessor {
             input,
             upload,
             download,
+            packed: Vec::new(),
             queue,
             _device: device,
         })
@@ -133,8 +135,14 @@ impl OfflineProcessor {
             "Invalid frame interval"
         );
         let reset = reset || self.frame == 0;
-        self.upload
-            .write(&self.queue, &self.input, rgba, self.filter.as_mut(), reset)?;
+        self.upload.write(
+            &self.queue,
+            &self.input,
+            rgba,
+            self.filter.as_mut(),
+            reset,
+            self.generator.is_none().then_some(&self.download),
+        )?;
         self.frame = self.frame.checked_add(1).context("Frame limit")?;
         let count = if let Some(provider) = &self.generator {
             let mut call = Call::new(op::INTERPOLATE);
@@ -160,9 +168,10 @@ impl OfflineProcessor {
                 call.input = self.input.as_raw();
                 call.value = i;
                 provider.run(call)?;
+                self.download.copy(&self.queue, &self.input)?;
             }
-            self.download.copy(&self.queue, &self.input)?;
-            emit(i, count, &self.download.read()?)?;
+            self.download
+                .read_with(Some(&mut self.packed), |rgba| emit(i, count, &rgba))?;
         }
         Ok(count)
     }
@@ -176,6 +185,7 @@ impl Slot {
         rgba: &[u8],
         filter: Option<&mut NrProcessor>,
         reset: bool,
+        readback: Option<&Slot>,
     ) -> Result<()> {
         let width = self.size[0] as usize * 4;
         let height = self.size[1] as usize;
@@ -193,12 +203,16 @@ impl Slot {
         unsafe {
             self.buffer
                 .Map(0, Some(&D3D12_RANGE::default()), Some(&mut mapped))?;
-            for (y, row) in rgba.chunks_exact(width).enumerate() {
-                std::ptr::copy_nonoverlapping(
-                    row.as_ptr(),
-                    mapped.cast::<u8>().add(y * pitch),
-                    width,
-                );
+            if pitch == width {
+                std::ptr::copy_nonoverlapping(rgba.as_ptr(), mapped.cast::<u8>(), rgba.len());
+            } else {
+                for (y, row) in rgba.chunks_exact(width).enumerate() {
+                    std::ptr::copy_nonoverlapping(
+                        row.as_ptr(),
+                        mapped.cast::<u8>().add(y * pitch),
+                        width,
+                    );
+                }
             }
             self.buffer.Unmap(0, None);
             self.allocator.Reset()?;
@@ -222,7 +236,11 @@ impl Slot {
         let output = filter
             .map(|nr| nr.process(&self.list, texture, reset))
             .transpose()?;
-        if let Some(out) = &output
+        if let Some(readback) = readback {
+            // No interpolator needs the input texture. Read the filter result
+            // directly in the upload list, covered by this slot's fence below.
+            readback.record_copy(&self.list, output.as_ref().unwrap_or(texture));
+        } else if let Some(out) = &output
             && out.as_raw() != texture.as_raw()
         {
             transition(&self.list, texture, common, dest);
@@ -237,4 +255,34 @@ impl Slot {
         }
         self.retire()
     }
+}
+
+#[test]
+#[ignore = "requires the Windows D3D12 WARP software adapter"]
+fn warp_round_trip_matches_live_capture_at_packed_and_padded_widths() -> Result<()> {
+    let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+    let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter()? };
+    let device = create_device(&adapter)?;
+    let queue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())? };
+    for size in [[64, 7], [65, 7]] {
+        let texture = transfer::local_video_texture(&device, size)?;
+        let desc = unsafe { texture.GetDesc() };
+        let mut upload = Slot::staging(&device, &desc, size, true)?;
+        let mut download = Slot::new(&device, &desc, size)?;
+        let mut packed = Vec::new();
+        for seed in [0, 11] {
+            let rgba: Vec<u8> = (0..size[0] * size[1] * 4)
+                .map(|i| (i + seed) as u8)
+                .collect();
+            upload.write(&queue, &texture, &rgba, None, false, Some(&download))?;
+            download.read_with(Some(&mut packed), |pixels| {
+                assert_eq!(pixels.as_ref(), rgba);
+                Ok(())
+            })?;
+            assert_eq!(packed.is_empty(), size[0] == 64);
+            download.copy(&queue, &texture)?;
+            assert_eq!(download.read()?, rgba);
+        }
+    }
+    Ok(())
 }

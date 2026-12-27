@@ -1481,7 +1481,7 @@ impl PlayerView {
             } else {
                 34.
             };
-            l.caption.show(
+            l.caption.show_live(
                 output.as_ref().unwrap_or(&mpv),
                 self.controller.subtitle_style(),
                 margin,
@@ -1495,7 +1495,7 @@ impl PlayerView {
         {
             // A text-track translation can still be in flight. Keep the original visible.
             let text = mpv.get_property::<String>("sub-text").unwrap_or_default();
-            l.caption.show(
+            l.caption.show_live(
                 output,
                 self.controller.subtitle_style(),
                 if self.chrome_visible { 134. } else { 34. },

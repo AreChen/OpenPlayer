@@ -23,8 +23,25 @@ pub(crate) fn natural_name_key(text: &str) -> impl Ord + use<> {
 struct NaturalName(String);
 
 impl Ord for NaturalName {
+    #[optimize(speed)]
     fn cmp(&self, other: &Self) -> Ordering {
-        tokens(&self.0).cmp(tokens(&other.0))
+        let (left, right) = (self.0.as_bytes(), other.0.as_bytes());
+        for (i, (&a, &b)) in left.iter().zip(right).enumerate() {
+            if a == b {
+                continue;
+            }
+            if !a.is_ascii_digit() && !b.is_ascii_digit() {
+                return a.cmp(&b);
+            }
+            // Only the first unequal run matters. A mismatch inside or at the
+            // end of a number must include the shared digits (110 < 1001).
+            let mut start = i;
+            while start > 0 && left[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            return token(&left[start..]).cmp(&token(&right[start..]));
+        }
+        left.len().cmp(&right.len())
     }
 }
 
@@ -34,24 +51,43 @@ impl PartialOrd for NaturalName {
     }
 }
 
-// Compare borrowed runs without allocating token vectors or parsing an
-// unbounded episode number into an integer. At equal value fewer zeros win.
+// Numbers precede text, even punctuation. At equal value fewer zeros win.
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum Token<'a> {
     Number(usize, &'a [u8], usize),
-    Text(&'a [u8]),
+    Text,
 }
 
-fn tokens(text: &str) -> impl Iterator<Item = Token<'_>> {
-    text.as_bytes()
-        .chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit())
-        .map(|run| {
-            if run[0].is_ascii_digit() {
-                let zeros = run.iter().take_while(|&&b| b == b'0').count();
-                let significant = &run[zeros..];
-                Token::Number(significant.len(), significant, run.len())
-            } else {
-                Token::Text(run)
-            }
-        })
+fn token(run: &[u8]) -> Token<'_> {
+    let len = run.iter().take_while(|b| b.is_ascii_digit()).count();
+    if len == 0 {
+        return Token::Text;
+    }
+    let zeros = run[..len].iter().take_while(|&&b| b == b'0').count();
+    let significant = &run[zeros..len];
+    Token::Number(significant.len(), significant, len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_difference_preserves_natural_run_boundaries() {
+        for (first, second) in [
+            ("第110集", "第1001集"),
+            ("s02e9", "s02e10"),
+            ("v9.mp4", "v90.mp4"),
+            ("v9.mp4", "v!.mp4"),
+            ("v0", "v00"),
+            ("v01b", "v001a"),
+            ("v123", "v123.mkv"),
+            ("clip-É", "clip-Ê"),
+        ] {
+            let a = natural_name_key(first);
+            let b = natural_name_key(second);
+            assert_eq!(a.cmp(&b), Ordering::Less, "{first} / {second}");
+            assert_eq!(b.cmp(&a), Ordering::Greater, "{second} / {first}");
+        }
+    }
 }

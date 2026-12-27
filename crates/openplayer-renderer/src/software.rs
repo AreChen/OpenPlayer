@@ -82,19 +82,42 @@ impl SoftwareRenderer {
         })?;
         let source =
             unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast::<u8>(), bytes) };
-        let mut bgra = Vec::with_capacity(row * height as usize);
-        for line in source.chunks_exact(stride) {
-            bgra.extend_from_slice(&line[..row]);
-        }
-        for alpha in bgra.iter_mut().skip(3).step_by(4) {
-            *alpha = 255;
-        }
-
+        let bgra = packed_bgra(source, stride, row);
         self.dimensions = (width, height);
         Ok(Some(bgra))
     }
 
     pub fn report_swap(&self) {
         self.render.report_swap();
+    }
+}
+
+// Strip row padding and replace BGR0's unspecified alpha in one pass. The
+// byte conversion works on unaligned input and independent of host byte order.
+fn packed_bgra(source: &[u8], stride: usize, row: usize) -> Vec<u8> {
+    let mut bgra = Vec::with_capacity(source.len() / stride * (row / 4));
+    for line in source.chunks_exact(stride) {
+        let pixels = line[..row].as_chunks::<4>().0;
+        bgra.extend(
+            pixels
+                .iter()
+                .map(|&p| (u32::from_le_bytes(p) | 0xff00_0000).to_le_bytes()),
+        );
+    }
+    bgra.into_flattened()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn software_frame_ignores_padding_and_keeps_bgr_channels() {
+        let bytes = (0..32).collect::<Vec<u8>>();
+        assert_eq!(
+            packed_bgra(&bytes, 16, 8),
+            [0, 1, 2, 255, 4, 5, 6, 255, 16, 17, 18, 255, 20, 21, 22, 255]
+        );
+        assert_eq!(packed_bgra(&bytes, 4, 4).len(), bytes.len());
     }
 }

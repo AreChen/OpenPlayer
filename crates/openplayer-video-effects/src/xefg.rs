@@ -490,18 +490,25 @@ impl EnhancementSurface {
         Ok(true)
     }
 
-    /// Signal the shared texture while still on the D3D11 render thread.
-    /// The next present consumes this fence without touching that context.
-    pub fn stage_input(&mut self, reset: bool, process: bool) -> Result<()> {
+    /// Draw and signal the shared texture together on the D3D11 render thread.
+    /// A paused capture can present the cached NR output without either step.
+    pub fn stage_input(
+        &mut self,
+        reset: bool,
+        process: bool,
+        draw: impl FnOnce(&ID3D11Texture2D) -> Result<()>,
+    ) -> Result<bool> {
         let session = self.session.as_mut().unwrap();
-        if process || reset || session.nr_output.is_none() {
-            trace_frame(
-                session.frame_id,
-                "signal and flush the D3D11 source",
-                || session.gpu.stage_source(),
-            )?;
+        if !process && !reset && session.nr_output.is_some() {
+            return Ok(false);
         }
-        Ok(())
+        draw(&session.textures.input)?;
+        trace_frame(
+            session.frame_id,
+            "signal and flush the D3D11 source",
+            || session.gpu.stage_source(),
+        )?;
+        Ok(true)
     }
 
     /// Subscribe only to textures the host can actually read before presentation.

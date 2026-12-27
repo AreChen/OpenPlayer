@@ -5,10 +5,50 @@ use libmpv2::{Format, Mpv, events::Event};
 use openplayer_plugin_sdk::service::Cue;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const LAYER: &str = "2303";
+
+// Polling mpv_wait_event(0) still crosses the decoder's event machinery.
+// Observe on a dedicated client and drain only when mpv signals more work.
+struct Events {
+    client: Mpv,
+    pending: Arc<AtomicBool>,
+}
+
+impl Events {
+    fn new(mut client: Mpv) -> Self {
+        let pending = Arc::new(AtomicBool::new(true));
+        let signal = pending.clone();
+        client.set_wakeup_callback(move || signal.store(true, Ordering::Release));
+        Self { client, pending }
+    }
+
+    fn drain(&self, mut handle: impl FnMut(libmpv2::Result<Event<'_>>)) {
+        if !self.pending.swap(false, Ordering::Acquire) {
+            return;
+        }
+        for _ in 0..32 {
+            let Some(event) = self.client.wait_event(0.) else {
+                return;
+            };
+            handle(event);
+        }
+        // mpv can coalesce wakeups until the client drains the queue.
+        self.pending.store(true, Ordering::Release);
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        // Detach the callback before libmpv2 drops its captured state.
+        self.client.set_wakeup_callback(|| {});
+    }
+}
 
 // Observe only while a custom layout or an enhanced video surface is active.
 // A separate client keeps subtitle events out of the controller's playback
@@ -17,13 +57,13 @@ const LAYER: &str = "2303";
 struct Input {
     source: Weak<Mpv>,
     generation: u64,
-    events: Option<Mpv>,
+    events: Option<Events>,
     sid: i64,
     dirty: bool,
 }
 
 impl Input {
-    fn subscribe(mpv: &Mpv) -> libmpv2::Result<Mpv> {
+    fn subscribe(mpv: &Mpv) -> libmpv2::Result<Events> {
         let client = mpv.create_client(None)?;
         for (name, format) in [
             ("sid", Format::Int64),
@@ -36,7 +76,7 @@ impl Input {
         ] {
             client.observe_property(name, format, 1)?;
         }
-        Ok(client)
+        Ok(Events::new(client))
     }
 
     fn refresh(&mut self, mpv: &Arc<Mpv>, generation: u64) -> bool {
@@ -52,33 +92,28 @@ impl Input {
         if let Some(client) = &self.events {
             // Read the latest complete cue once after coalescing changes. Bound
             // the drain if another mpv client is sending messages continuously.
-            for _ in 0..32 {
-                match client.wait_event(0.) {
-                    None => break,
-                    Some(Ok(Event::PropertyChange { name: "sid", .. }) | Err(_)) => {
-                        selection = true
+            client.drain(|event| match event {
+                Ok(Event::PropertyChange { name: "sid", .. }) | Err(_) => selection = true,
+                Ok(
+                    Event::PropertyChange {
+                        name: "current-tracks/sub/codec",
+                        ..
                     }
-                    Some(Ok(
-                        Event::PropertyChange {
-                            name: "current-tracks/sub/codec",
-                            ..
-                        }
-                        | Event::StartFile
-                        | Event::FileLoaded
-                        | Event::QueueOverflow,
-                    )) => {
-                        reset = true;
-                        selection = true;
-                    }
-                    Some(Ok(
-                        Event::PropertyChange { .. }
-                        | Event::Seek
-                        | Event::PlaybackRestart
-                        | Event::VideoReconfig,
-                    )) => self.dirty = true,
-                    _ => {}
+                    | Event::StartFile
+                    | Event::FileLoaded
+                    | Event::QueueOverflow,
+                ) => {
+                    reset = true;
+                    selection = true;
                 }
-            }
+                Ok(
+                    Event::PropertyChange { .. }
+                    | Event::Seek
+                    | Event::PlaybackRestart
+                    | Event::VideoReconfig,
+                ) => self.dirty = true,
+                _ => {}
+            });
         } else {
             // Older runtimes may not support every observation.
             selection = true;
@@ -97,6 +132,44 @@ pub(super) struct Caption {
     data: String,
     layout: Option<SubtitleStyle>,
     width: u32,
+    live: Option<LiveInput>,
+}
+
+// Live captions are polled every 40 ms. A separate observer lets an unchanged
+// cue skip both synchronous OSD reads and ASS formatting, even while paused.
+// Track captions already have their own dirty flag and never need this client.
+struct LiveInput {
+    events: Events,
+    original: String,
+    translation: String,
+    margin: f64,
+}
+
+impl LiveInput {
+    fn new(mpv: &Mpv) -> libmpv2::Result<Self> {
+        let events = mpv.create_client(None)?;
+        for name in ["osd-width", "osd-height"] {
+            events.observe_property(name, Format::Int64, 1)?;
+        }
+        Ok(Self {
+            events: Events::new(events),
+            original: String::new(),
+            translation: String::new(),
+            margin: 0.,
+        })
+    }
+
+    fn viewport_changed(&self) -> bool {
+        let mut changed = false;
+        self.events.drain(|event| {
+            changed |= matches!(
+                event,
+                Ok(Event::PropertyChange { .. } | Event::VideoReconfig | Event::QueueOverflow)
+                    | Err(_)
+            );
+        });
+        changed
+    }
 }
 
 pub(super) fn current(cues: &BTreeMap<u64, Cue>, position: f64, delay: f64) -> Option<u64> {
@@ -169,6 +242,40 @@ impl Caption {
         }
         self.data.clear();
         self.layout = None;
+        self.live = None;
+    }
+    pub(super) fn show_live(
+        &mut self,
+        mpv: &Arc<Mpv>,
+        style: &SubtitleStyle,
+        margin: f64,
+        original: &str,
+        translation: &str,
+    ) {
+        if original.is_empty() && translation.is_empty() {
+            self.clear();
+            return;
+        }
+        if self.mpv.as_ptr() != Arc::as_ptr(mpv) {
+            self.clear();
+        }
+        if self.live.is_none() {
+            self.live = LiveInput::new(mpv).ok();
+        }
+        if let Some(input) = &mut self.live {
+            if !input.viewport_changed()
+                && self.layout.as_ref() == Some(style)
+                && input.margin == margin
+                && input.original == original
+                && input.translation == translation
+            {
+                return;
+            }
+            original.clone_into(&mut input.original);
+            translation.clone_into(&mut input.translation);
+            input.margin = margin;
+        }
+        self.show(mpv, style, margin, original, translation);
     }
     pub(super) fn show(
         &mut self,
@@ -392,6 +499,36 @@ impl Drop for Caption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_input_tracks_style_translation_margin_and_output() -> anyhow::Result<()> {
+        let client = || {
+            Mpv::with_initializer(|init| {
+                init.set_option("config", false)?;
+                init.set_option("vo", "null")
+            })
+            .map(Arc::new)
+        };
+        let first = client()?;
+        let second = client()?;
+        let mut caption = Caption::default();
+        let mut style = SubtitleStyle::default();
+        caption.show_live(&first, &style, 34., "Hello", "");
+        assert!(caption.live.is_some());
+        assert!(caption.data.ends_with("Hello"));
+        caption.show_live(&first, &style, 34., "Hello", "你好");
+        assert!(caption.data.ends_with(r"Hello\N你好"));
+        style.font_size = 44.;
+        caption.show_live(&first, &style, 34., "Hello", "你好");
+        assert!(caption.data.contains(r"\fs44.00"));
+        caption.show_live(&first, &style, 134., "Hello", "你好");
+        assert!(caption.data.contains(",586.0)"));
+        caption.show_live(&second, &style, 134., "Hello", "你好");
+        assert_eq!(caption.mpv.as_ptr(), Arc::as_ptr(&second));
+        caption.show_live(&second, &style, 134., "", "");
+        assert!(!caption.visible() && caption.live.is_none());
+        Ok(())
+    }
 
     #[test]
     fn paused_track_changes_skip_repeated_reads_and_restore_native_visibility() -> anyhow::Result<()>

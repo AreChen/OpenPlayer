@@ -22,6 +22,10 @@ use work::{WorkingFile, reserve_file};
 use super::media_info::{MediaInfo, probe_local};
 
 pub(super) mod cache;
+#[cfg(windows)]
+mod captions;
+#[cfg(windows)]
+use captions::composite;
 mod encoder;
 #[cfg(windows)]
 pub(in crate::player) use encoder::realtime::EnhancedRecording;
@@ -115,34 +119,6 @@ impl Screenshot {
             return file.keep();
         }
         save_original(mpv, source, directory, format, self.subtitles)
-    }
-}
-
-#[cfg(windows)]
-fn composite(video: &mut image::RgbaImage, overlay: Option<&image::RgbaImage>) {
-    let scaled = overlay
-        .filter(|layer| layer.dimensions() != video.dimensions())
-        .map(|layer| {
-            image::imageops::resize(
-                layer,
-                video.width(),
-                video.height(),
-                image::imageops::FilterType::Triangle,
-            )
-        });
-    let layer = scaled.as_ref().or(overlay);
-    for (i, pixel) in video.pixels_mut().enumerate() {
-        pixel[3] = 255;
-        if let Some(layer) = layer {
-            // DirectComposition uses premultiplied alpha for captions.
-            let fg = &layer.as_raw()[i * 4..][..4];
-            if fg[3] != 0 {
-                for c in 0..3 {
-                    let bg = (u16::from(pixel[c]) * (255 - u16::from(fg[3])) + 127) / 255;
-                    pixel[c] = fg[c].saturating_add(bg as u8);
-                }
-            }
-        }
     }
 }
 

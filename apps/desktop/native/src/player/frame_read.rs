@@ -360,16 +360,13 @@ impl FrameRequest {
     }
 }
 
-fn cropped_rgb(pixels: &[u8], stride: usize, crop: Crop) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity((crop.width * crop.height * 3) as usize);
+fn cropped_rgb(pixels: &[u8], stride: usize, crop: Crop, rgb: &mut Vec<[u8; 3]>) {
+    rgb.clear();
     for y in crop.y..crop.y + crop.height {
         let start = y as usize * stride + crop.x as usize * 4;
         let row = &pixels[start..start + crop.width as usize * 4];
-        for &[b, g, r, _] in row.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&[r, g, b]);
-        }
+        rgb.extend(row.as_chunks::<4>().0.iter().map(|&[b, g, r, _]| [r, g, b]));
     }
-    rgb
 }
 
 /// Run only on a background worker with a host-authorized local file. Frames
@@ -394,6 +391,9 @@ pub(super) fn read(
     let mut duplicates = Vec::new();
     let mut bytes = 0;
     let stride = decoder.stride;
+    // Each request has a fixed crop. Reuse both buffers across its timestamps.
+    let mut rgb = Vec::with_capacity((crop.width * crop.height) as usize);
+    let mut jpeg = Vec::new();
     for &requested_ms in &request.times_ms {
         ensure!(!cancelled(), "frame read cancelled");
         let options = CString::new(format!(
@@ -409,9 +409,9 @@ pub(super) fn read(
             .context("frame timestamp unavailable")?;
         ensure!(pts.is_finite() && pts >= 0.0, "invalid frame timestamp");
         let actual_ms = (pts * 1000.0).round() as u64;
-        let rgb = cropped_rgb(pixels, stride, crop);
+        cropped_rgb(pixels, stride, crop, &mut rgb);
         if request.deduplicate {
-            let hash = Sha256::digest(&rgb);
+            let hash = Sha256::digest(rgb.as_flattened());
             if let Some(index) = hashes.iter().position(|h| *h == hash) {
                 duplicates.push(
                     json!({"requestedMs":requested_ms,"actualMs":actual_ms,"frameIndex":index}),
@@ -421,9 +421,9 @@ pub(super) fn read(
             hashes.push(hash);
         }
         ensure!(!cancelled(), "frame read cancelled");
-        let mut jpeg = Vec::new();
+        jpeg.clear();
         JpegEncoder::new_with_quality(&mut jpeg, request.quality).encode(
-            &rgb,
+            rgb.as_flattened(),
             crop.width,
             crop.height,
             image::ExtendedColorType::Rgb8,
@@ -440,6 +440,23 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_replaces_previous_frame_and_skips_padding_and_alpha() {
+        let pixels = (0..48).collect::<Vec<u8>>();
+        let crop = Crop {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+        let mut rgb = vec![[255; 3]; 4];
+        cropped_rgb(&pixels, 16, crop, &mut rgb);
+        assert_eq!(
+            rgb,
+            [[22, 21, 20], [26, 25, 24], [38, 37, 36], [42, 41, 40]]
+        );
+    }
 
     #[test]
     fn validates_request_before_access() {

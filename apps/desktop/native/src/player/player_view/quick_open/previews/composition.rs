@@ -60,6 +60,9 @@ impl Layout {
     pub(super) fn card(self, pixels: &[u8]) -> Vec<u8> {
         let mut output;
         let (mut left, mut right) = (self.left, self.right);
+        // Fix BGR0's undefined alpha as the pixels move into the GPUI card.
+        let opaque = |&p: &[u8; 4]| (u32::from_le_bytes(p) | 0xff00_0000).to_le_bytes();
+        let src = pixels.as_chunks::<4>().0;
         if matches!(self.rotate, 90 | 270) {
             // Rotate only the active rectangle and fit it once into the card.
             let w = WIDTH - left - right;
@@ -68,30 +71,35 @@ impl Layout {
             let dh = (WIDTH * w / h).clamp(1, HEIGHT);
             left = (WIDTH - dw) / 2;
             right = WIDTH - left - dw;
-            output = vec![0; HEIGHT * STRIDE];
-            let src = pixels.as_chunks::<4>().0;
-            let dst = output.as_chunks_mut::<4>().0;
+            let mut dst = vec![[0, 0, 0, 255]; HEIGHT * WIDTH];
+            // All output rows sample the same sequence of source rows.
+            let mut offsets = [0; WIDTH];
+            for (x, offset) in offsets[..dw].iter_mut().enumerate() {
+                let v = (2 * x + 1) * h / (2 * dw);
+                let sy = if self.rotate == 90 { h - 1 - v } else { v };
+                *offset = (sy + self.top) * WIDTH + self.left;
+            }
             for y in 0..dh {
-                for x in 0..dw {
-                    let u = (2 * y + 1) * w / (2 * dh);
-                    let v = (2 * x + 1) * h / (2 * dw);
-                    let (sx, sy) = if self.rotate == 90 {
-                        (u, h - 1 - v)
-                    } else {
-                        (w - 1 - u, v)
-                    };
-                    dst[(y + (HEIGHT - dh) / 2) * WIDTH + x + left] =
-                        src[(sy + self.top) * WIDTH + sx + self.left];
+                let u = (2 * y + 1) * w / (2 * dh);
+                let sx = if self.rotate == 90 { u } else { w - 1 - u };
+                let start = (y + (HEIGHT - dh) / 2) * WIDTH + left;
+                for (pixel, offset) in dst[start..start + dw].iter_mut().zip(&offsets) {
+                    *pixel = opaque(&src[offset + sx]);
                 }
             }
+            output = dst.into_flattened();
+        } else if self.rotate == 180 {
+            output = src
+                .iter()
+                .rev()
+                .map(opaque)
+                .collect::<Vec<_>>()
+                .into_flattened();
+            std::mem::swap(&mut left, &mut right);
         } else {
-            output = pixels.to_vec();
-            if self.rotate == 180 {
-                output.as_chunks_mut::<4>().0.reverse();
-                std::mem::swap(&mut left, &mut right);
-            }
+            output = src.iter().map(opaque).collect::<Vec<_>>().into_flattened();
         }
-        prepare(&mut output, left, right);
+        tint_edges(&mut output, left, right);
         output
     }
 }
@@ -123,11 +131,7 @@ pub(super) fn detail(pixels: &[u8], layout: Layout) -> u32 {
     (high - percentile(29)) + high.min(24) / 3
 }
 
-fn prepare(pixels: &mut [u8], left_margin: usize, right_margin: usize) {
-    // GPUI uploads BGRA directly. Make BGR0's undefined alpha opaque.
-    for alpha in pixels[3..].iter_mut().step_by(4) {
-        *alpha = 255;
-    }
+fn tint_edges(pixels: &mut [u8], left_margin: usize, right_margin: usize) {
     // Only soften large pillarboxes. Leave normal landscape frames intact.
     if left_margin.min(right_margin) < (WIDTH - HEIGHT) / 2 {
         return;
@@ -220,6 +224,7 @@ mod tests {
             };
             assert_eq!(Layout::decode(layout.encode()), Some(layout));
             let upright = layout.card(&pixels);
+            assert!(upright.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
             assert_eq!(upright[WIDTH * 2], if rotate == 270 { 64 } else { 200 });
             assert_eq!(
                 upright[(HEIGHT - 1) * STRIDE + WIDTH * 2],
@@ -231,8 +236,12 @@ mod tests {
 
     #[test]
     fn portrait_backdrop_is_dimmed_without_modifying_content() {
-        let mut pixels = [90, 60, 30, 0].repeat(WIDTH * HEIGHT);
-        prepare(&mut pixels, 88, 88);
+        let pixels = Layout {
+            left: 88,
+            right: 88,
+            ..Layout::default()
+        }
+        .card(&[90, 60, 30, 0].repeat(WIDTH * HEIGHT));
         for row in pixels.as_chunks::<STRIDE>().0 {
             assert_eq!(&row[..4], &[36, 26, 16, 255]);
             assert_eq!(&row[STRIDE - 4..], &row[..4]);

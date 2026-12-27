@@ -3,6 +3,7 @@
 use super::gpu::{COLOR_FORMAT, transfer, transition};
 use anyhow::{Context, Result, ensure};
 use std::{
+    borrow::Cow,
     mem::ManuallyDrop,
     sync::{
         Arc, Mutex, Weak,
@@ -329,14 +330,26 @@ impl Slot {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None)?;
         }
+        self.record_copy(&self.list, texture);
+        unsafe {
+            self.list.Close()?;
+            queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
+            self.value += 1;
+            queue.Signal(&self.fence, self.value)?;
+        }
+        Ok(())
+    }
+
+    // The caller owns the submission and must retire its fence before mapping.
+    fn record_copy(&self, list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource) {
         transition(
-            &self.list,
+            list,
             texture,
             D3D12_RESOURCE_STATE_PRESENT,
             D3D12_RESOURCE_STATE_COPY_SOURCE,
         );
         transfer::copy(
-            &self.list,
+            list,
             D3D12_TEXTURE_COPY_LOCATION {
                 pResource: ManuallyDrop::new(Some(self.buffer.clone())),
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
@@ -347,26 +360,22 @@ impl Slot {
             transfer::texture_location(texture),
         );
         transition(
-            &self.list,
+            list,
             texture,
             D3D12_RESOURCE_STATE_COPY_SOURCE,
             D3D12_RESOURCE_STATE_PRESENT,
         );
-        unsafe {
-            self.list.Close()?;
-            queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
-            self.value += 1;
-            queue.Signal(&self.fence, self.value)?;
-        }
-        Ok(())
     }
 
     fn retire(&self) -> Result<()> {
         // A null event blocks only this worker until the fence completes.
         unsafe {
-            self.fence
-                .SetEventOnCompletion(self.value, Default::default())?;
-            let completed = self.fence.GetCompletedValue();
+            let mut completed = self.fence.GetCompletedValue();
+            if completed < self.value {
+                self.fence
+                    .SetEventOnCompletion(self.value, Default::default())?;
+                completed = self.fence.GetCompletedValue();
+            }
             ensure!(
                 completed != u64::MAX && completed >= self.value,
                 "Video output device lost"
@@ -376,6 +385,14 @@ impl Slot {
     }
 
     fn read(&mut self) -> Result<Vec<u8>> {
+        self.read_with(None, |rgba| Ok(rgba.into_owned()))
+    }
+
+    fn read_with<T>(
+        &mut self,
+        mut scratch: Option<&mut Vec<u8>>,
+        consume: impl FnOnce(Cow<'_, [u8]>) -> Result<T>,
+    ) -> Result<T> {
         self.retire()?;
         let width = self.size[0] as usize * 4;
         let height = self.size[1] as usize;
@@ -384,18 +401,40 @@ impl Slot {
             pitch >= width && height > 0 && (height - 1) * pitch + width <= self.bytes,
             "Invalid capture pitch"
         );
-        let mut rgba = Vec::with_capacity(width * height);
+        struct ReadMap<'a>(&'a ID3D12Resource);
+        impl Drop for ReadMap<'_> {
+            fn drop(&mut self) {
+                unsafe { self.0.Unmap(0, Some(&D3D12_RANGE::default())) };
+            }
+        }
         let mut mapped = std::ptr::null_mut();
-        // The final row may omit trailing alignment bytes.
+        // The copy has retired. Borrow tightly packed RGBA only during the
+        // synchronous callback. Never expose row padding or retain the mapping.
         unsafe {
             self.buffer.Map(0, None, Some(&mut mapped))?;
-            let data = std::slice::from_raw_parts(mapped.cast::<u8>(), self.bytes);
-            for row in data.chunks(pitch).take(height) {
-                rgba.extend_from_slice(&row[..width]);
+            let map = ReadMap(&self.buffer);
+            let data = mapped.cast::<u8>();
+            if pitch == width {
+                return consume(Cow::Borrowed(std::slice::from_raw_parts(
+                    data,
+                    width * height,
+                )));
             }
-            self.buffer.Unmap(0, Some(&D3D12_RANGE::default()));
+            // Offline exports reuse one packed buffer for non-aligned widths.
+            // Real-time capture transfers ownership to another thread.
+            let mut owned = Vec::new();
+            let rgba = scratch.as_deref_mut().unwrap_or(&mut owned);
+            rgba.clear();
+            rgba.reserve(width * height);
+            for y in 0..height {
+                rgba.extend_from_slice(std::slice::from_raw_parts(data.add(y * pitch), width));
+            }
+            drop(map);
+            match scratch {
+                Some(buffer) => consume(Cow::Borrowed(buffer)),
+                None => consume(Cow::Owned(owned)),
+            }
         }
-        Ok(rgba)
     }
 }
 

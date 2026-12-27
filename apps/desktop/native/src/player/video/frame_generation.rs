@@ -427,11 +427,9 @@ impl VideoRenderer {
             generation.timeline_interrupted = true;
         }
         self.surface
-            .as_ref()
+            .as_mut()
             .context("Missing video surface")?
-            .portal
-            .platform_surface()?
-            .set_bounds(bounds)?;
+            .position(bounds)?;
         generation.bounds = bounds;
         let factor = playback.multiplier;
         let controls = playback.neural_rendering;
@@ -561,9 +559,14 @@ impl VideoRenderer {
             || info.redraw
             || controls_changed
             || generation.retry_frame;
-        self.render.draw(generation.surface.input_texture())?;
         let reset_history = reset || factor_changed || controls_changed || late;
-        generation.surface.stage_input(reset_history, process)?;
+        let drawn = generation
+            .surface
+            .stage_input(reset_history, process, |texture| self.render.draw(texture))?;
+        if !drawn && updated {
+            // A repeat still needs consuming. skip_frame reports its own swap.
+            self.render.skip_frame()?;
+        }
         if generate && !generation.warmed {
             self.render.report_swap();
             self.warm_first_pair(window, frame_ms)?;
@@ -594,7 +597,9 @@ impl VideoRenderer {
                 start.unwrap().elapsed(),
             );
         }
-        self.render.report_swap();
+        if drawn {
+            self.render.report_swap();
+        }
         if let Some(cadence) = &mut self.cadence {
             cadence.submitted(generation.surface.composition_chain());
         }

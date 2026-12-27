@@ -92,11 +92,7 @@ impl ViewportSurface {
     ) -> Result<()> {
         if let Some(slot) = slots.get_mut(&id) {
             if slot.0.swap_chain == chain {
-                if slot.0.bounds != bounds {
-                    slot.0.portal.platform_surface()?.set_bounds(bounds)?;
-                    slot.0.bounds = bounds;
-                }
-                return Ok(());
+                return slot.0.position(bounds);
             }
             // Reconnect: detach the old device before publishing a new one.
             slots.remove(&id).unwrap().remove(window);

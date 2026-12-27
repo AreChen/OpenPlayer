@@ -100,10 +100,14 @@ fn encode(pixels: &[u8], info: Option<CoverInfo>) -> io::Result<Vec<u8>> {
     if pixels.len() != BYTES {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut rgb = Vec::with_capacity(WIDTH * HEIGHT * 3);
-    for pixel in pixels.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-    }
+    // Collect whole pixels so the exact output length is known up front.
+    let rgb = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[b, g, r, _]| [r, g, b])
+        .collect::<Vec<_>>()
+        .into_flattened();
     let mut data = match info {
         Some(info) => [HEADER, &info.encode()].concat(),
         None => LEGACY_HEADER.to_vec(),
@@ -121,10 +125,13 @@ fn decode(data: &[u8]) -> Option<Vec<u8>> {
     }
     let mut rgb = vec![0; WIDTH * HEIGHT * 3];
     decoder.read_image(&mut rgb).ok()?;
-    let mut bgra = Vec::with_capacity(BYTES);
-    for pixel in rgb.as_chunks::<3>().0 {
-        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-    }
+    let bgra = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| [b, g, r, 255])
+        .collect::<Vec<_>>()
+        .into_flattened();
     Some(bgra)
 }
 

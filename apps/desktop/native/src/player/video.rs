@@ -66,6 +66,8 @@ struct VideoSurface {
     above: Option<WindowCompositionSurface>,
     swap_chain: IDXGISwapChain1,
     visible_chain: Rc<RefCell<IDXGISwapChain1>>,
+    // Enhancement uses the same portal but has its own swap-chain dimensions.
+    buffer_size: gpui::Size<DevicePixels>,
     bounds: Bounds<DevicePixels>,
 }
 
@@ -147,6 +149,7 @@ impl VideoSurface {
             portal,
             swap_chain,
             visible_chain,
+            buffer_size: bounds.size,
             bounds,
             above: None,
         })
@@ -157,7 +160,7 @@ impl VideoSurface {
         immediate: &ID3D11DeviceContext,
         bounds: Bounds<DevicePixels>,
     ) -> Result<bool> {
-        let resized = bounds.size != self.bounds.size;
+        let resized = bounds.size != self.buffer_size;
         if resized {
             // Drop any immediate-context references left by the last mpv draw.
             unsafe {
@@ -171,12 +174,18 @@ impl VideoSurface {
                     DXGI_SWAP_CHAIN_FLAG(0),
                 )?;
             }
+            self.buffer_size = bounds.size;
         }
-        // The enhanced chain shares this portal and may have moved it.
-        // GPUI skips identical bounds. Dragging never reallocates buffers.
-        self.portal.platform_surface()?.set_bounds(bounds)?;
-        self.bounds = bounds;
+        self.position(bounds)?;
         Ok(resized)
+    }
+
+    fn position(&mut self, bounds: Bounds<DevicePixels>) -> Result<()> {
+        if self.bounds != bounds {
+            self.portal.platform_surface()?.set_bounds(bounds)?;
+            self.bounds = bounds;
+        }
+        Ok(())
     }
 
     fn remove(self, window: &Window) -> Result<()> {

@@ -41,7 +41,7 @@ The [catalog crate](../../crates/openplayer-catalog/src/lib.rs) indexes source c
 
 ## Build
 
-Use Rust 1.100.0 from the repository toolchain file. Commands run from the repository root.
+Use Rust 1.101.0 from the repository toolchain file. Commands run from the repository root.
 
 | Platform | Prerequisites | Build an installer |
 | --- | --- | --- |
