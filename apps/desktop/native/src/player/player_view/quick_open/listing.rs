@@ -39,7 +39,7 @@ pub(super) struct Entry {
     pub(super) name: SharedString,
     pub(super) kind: EntryKind,
     modified: Option<SystemTime>,
-    size: Option<u64>,
+    pub(super) size: Option<u64>,
 }
 
 impl Entry {

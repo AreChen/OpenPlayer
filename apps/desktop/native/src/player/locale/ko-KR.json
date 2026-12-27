@@ -1025,6 +1025,8 @@
       "categoryAudio": "오디오",
       "categoryFolders": "폴더",
       "onlyMedia": "미디어만",
+      "gridView": "격자 보기",
+      "listView": "목록 보기",
       "searching": "검색 중…",
       "searchProgress": "검색한 항목 {checked}개 · 일치 {matches}개",
       "searchEmpty": "일치하는 항목 없음",

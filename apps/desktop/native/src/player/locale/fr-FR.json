@@ -1025,6 +1025,8 @@
       "categoryAudio": "Audio",
       "categoryFolders": "Dossiers",
       "onlyMedia": "Médias uniquement",
+      "gridView": "Vue en grille",
+      "listView": "Vue en liste",
       "searching": "Recherche…",
       "searchProgress": "Éléments examinés : {checked} · Résultats : {matches}",
       "searchEmpty": "Aucun élément correspondant",

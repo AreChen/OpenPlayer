@@ -23,7 +23,9 @@ pub(super) fn label(key: &str, language: &str) -> String {
         "repeat" => "media.loopMode".into(),
         "stream" => "search.stream".into(),
         "folderAdd" => "media.addFolder".into(),
-        "sort" | "folder" | "category" | "file" => format!("media.quickOpen.{key}"),
+        "sort" | "folder" | "category" | "file" | "gridView" | "listView" => {
+            format!("media.quickOpen.{key}")
+        }
         "arrowLeft" => "media.quickOpen.back".into(),
         "arrowRight" => "media.quickOpen.forward".into(),
         "arrowUp" => "media.quickOpen.up".into(),

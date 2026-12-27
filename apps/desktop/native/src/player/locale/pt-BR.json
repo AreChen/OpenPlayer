@@ -1025,6 +1025,8 @@
       "categoryAudio": "Áudio",
       "categoryFolders": "Pastas",
       "onlyMedia": "Apenas mídia",
+      "gridView": "Exibição em grade",
+      "listView": "Exibição em lista",
       "searching": "Pesquisando…",
       "searchProgress": "Verificados: {checked} · Resultados: {matches}",
       "searchEmpty": "Nenhum item encontrado",

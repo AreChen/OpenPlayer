@@ -1025,6 +1025,8 @@
       "categoryAudio": "Audio",
       "categoryFolders": "Carpetas",
       "onlyMedia": "Solo multimedia",
+      "gridView": "Vista de cuadrícula",
+      "listView": "Vista de lista",
       "searching": "Buscando…",
       "searchProgress": "{checked} explorados · {matches} coincidencias",
       "searchEmpty": "No hay elementos coincidentes",

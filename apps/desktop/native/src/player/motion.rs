@@ -79,7 +79,7 @@ impl<Key: Clone + PartialEq> Entrance<Key> {
         frame
     }
 
-    fn sample(&mut self, key: Option<&Key>, now: Duration, reduced: bool) -> Frame {
+    pub(super) fn sample(&mut self, key: Option<&Key>, now: Duration, reduced: bool) -> Frame {
         if key != self.key.as_ref() {
             self.key = key.cloned();
             self.state = MotionState::default();

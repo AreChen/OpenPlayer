@@ -1025,6 +1025,8 @@
       "categoryAudio": "音声",
       "categoryFolders": "フォルダー",
       "onlyMedia": "メディアのみ",
+      "gridView": "グリッド表示",
+      "listView": "リスト表示",
       "searching": "検索中…",
       "searchProgress": "確認済み {checked} 件 · 一致 {matches} 件",
       "searchEmpty": "一致する項目がありません",

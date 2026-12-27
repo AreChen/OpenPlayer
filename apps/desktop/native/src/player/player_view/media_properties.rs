@@ -491,7 +491,7 @@ fn property_sections(
     ]
 }
 
-fn file_size(bytes: u64) -> String {
+pub(super) fn file_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 * 1024 {
         format!("{:.2} GiB", bytes as f64 / (1024. * 1024. * 1024.))
     } else if bytes >= 1024 * 1024 {
@@ -513,7 +513,7 @@ fn duration(seconds: f64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
 }
 
-fn frame_rate(fps: f64) -> String {
+pub(super) fn frame_rate(fps: f64) -> String {
     let exact = format!("{fps:.3}");
     format!("{} fps", exact.trim_end_matches('0').trim_end_matches('.'))
 }

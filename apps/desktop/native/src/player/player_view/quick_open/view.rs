@@ -1,3 +1,4 @@
+mod details;
 mod entry_menu;
 mod grid;
 mod navigation;
@@ -16,6 +17,7 @@ use crate::player::{
     window_layout::COMPACT_WIDTH,
 };
 
+pub(super) use details::DetailCache;
 pub(super) use entry_menu::QuickEntryContext;
 pub(super) use toolbar::ToolbarMenu;
 
@@ -24,12 +26,12 @@ impl PlayerView {
         &mut self,
         window: &mut Window,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Option<Div>, bool) {
         let Some(picker) = &mut self.quick_open else {
-            return div();
+            return (None, false);
         };
         if picker.remote.is_some() {
-            return self.quick_source_view(window, cx);
+            return (Some(self.quick_source_view(window, cx)), false);
         }
         let now = self.clock.elapsed();
         let reduced = self.reduced_motion || cx.reduce_motion();
@@ -44,17 +46,18 @@ impl PlayerView {
             _ => 0,
         };
         let listing = picker.listing_motion.sample(now, reduced, entry_count);
-        let context_motion =
-            picker
-                .context_entrance
-                .frame(picker.context.as_ref(), now, reduced, window);
+        let context_motion = picker
+            .context_entrance
+            .sample(picker.context.as_ref(), now, reduced);
         let toolbar_motion =
             picker
                 .toolbar_entrance
-                .frame(picker.toolbar_menu.as_ref(), now, reduced, window);
-        if (search_frame.is_animating() || picker.listing_motion.is_animating())
-            && window.visibility().is_visible()
-        {
+                .sample(picker.toolbar_menu.as_ref(), now, reduced);
+        let animating = search_frame.is_animating()
+            || picker.listing_motion.is_animating()
+            || context_motion.is_animating()
+            || toolbar_motion.is_animating();
+        if !cfg!(windows) && animating && window.visibility().is_visible() {
             window.request_animation_frame();
         }
         let picker = self.quick_open.as_ref().expect("browser is open");
@@ -114,7 +117,7 @@ impl PlayerView {
                 palette,
             ));
 
-        div()
+        let browser = div()
             .absolute()
             .inset_0()
             .flex()
@@ -177,7 +180,12 @@ impl PlayerView {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .child(self.quick_toolbar(content_width < 430., cx))
+                                    .child(self.quick_toolbar(
+                                        content_width,
+                                        toolbar_motion,
+                                        window,
+                                        cx,
+                                    ))
                                     .child(self.quick_contents(content_width, listing, cx)),
                             ),
                     )
@@ -186,9 +194,10 @@ impl PlayerView {
             .when_some(picker.context.as_ref(), |el, menu| {
                 el.child(self.quick_entry_menu(menu, context_motion, window, cx))
             })
-            .when_some(picker.toolbar_menu.as_ref(), |el, menu| {
-                el.child(self.quick_toolbar_menu(menu, toolbar_motion, window, cx))
-            })
+            .when(picker.toolbar_menu.is_some(), |el| {
+                el.child(self.quick_toolbar_dismiss(cx))
+            });
+        (Some(browser), animating)
     }
 
     fn quick_search_field(&self, search: &QuickSearch, window: &Window, cx: &Context<Self>) -> Div {

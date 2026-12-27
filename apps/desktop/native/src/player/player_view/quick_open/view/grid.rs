@@ -2,20 +2,68 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent,
-    ObjectFit, Pixels, Point, Stateful, StyledImage, UniformListDecoration, WeakEntity, Window,
-    canvas, div, img, prelude::*, px, relative, rgb, rgba, uniform_list,
+    ObjectFit, Pixels, Point, Rgba, Stateful, StyledImage, UniformListDecoration, WeakEntity,
+    Window, canvas, div, img, prelude::*, px, relative, rgb, rgba, uniform_list,
 };
 
 use super::super::{
     DirectoryEntries, Entry, EntryKind, PlayerView, motion::ListingFrame, previews,
 };
 use super::scrollbar;
-use crate::player::{browser_options::Category, theme::icon, widgets::button_feedback};
+use crate::player::{
+    browser_options::Category,
+    player_view::media_properties::file_size,
+    theme::{Palette, icon},
+    widgets::button_feedback,
+};
 
 const CONTENT_PADDING: f32 = 16.;
 const CARD_GAP: f32 = 12.;
+const ROW_GAP: f32 = 4.;
+const ROW_THUMBNAIL: f32 = 42.;
 
-fn duration_label(ms: u64) -> Option<String> {
+fn list_check(palette: Palette, selected: bool) -> Div {
+    div()
+        .size(px(16.))
+        .rounded(px(4.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(Rgba {
+            a: 0.48,
+            ..palette.faint
+        })
+        .when(selected, |mark| {
+            mark.bg(palette.accent)
+                .border_color(palette.accent)
+                .child(icon("check", palette.on_accent, 13.))
+        })
+}
+
+fn list_row(row: Stateful<Div>, palette: Palette, selected: bool) -> Stateful<Div> {
+    let row = row
+        .items_center()
+        .gap(px(10.))
+        .pl(px(6.))
+        .pr(px(6.))
+        .rounded(px(9.))
+        .active(move |s| s.bg(palette.pressed));
+    if selected {
+        row.bg(palette.selected_control())
+            .hover(move |s| s.bg(palette.selected.unwrap_or(palette.accent_muted)))
+    } else {
+        row.bg(palette.control).hover(move |s| s.bg(palette.line))
+    }
+}
+
+pub(super) fn grid_columns(width: f32) -> usize {
+    ((width - CONTENT_PADDING * 2.) / 178.)
+        .floor()
+        .clamp(1., 5.) as usize
+}
+
+pub(super) fn duration_label(ms: u64) -> Option<String> {
     if ms == 0 {
         return None;
     }
@@ -52,12 +100,17 @@ impl PlayerView {
         match picker.visible_entries() {
             DirectoryEntries::Ready(entries) if !entries.is_empty() => {
                 let content_width = width - CONTENT_PADDING * 2.;
-                let columns = (content_width / 178.).floor().clamp(1., 5.) as usize;
+                let list = picker.list_view;
+                let columns = if list { 1 } else { grid_columns(width) };
                 let card_width = (content_width - CARD_GAP * (columns - 1) as f32) / columns as f32;
-                let preview_height = (card_width * 0.57).clamp(68., 120.);
+                let preview_height = if list {
+                    ROW_THUMBNAIL
+                } else {
+                    (card_width * 0.57).clamp(68., 120.)
+                };
                 root.child(
                     uniform_list(
-                        "quick-grid",
+                        if list { "quick-list" } else { "quick-grid" },
                         entries.len().div_ceil(columns),
                         cx.processor(move |view, range, _, cx| {
                             view.quick_grid_rows(range, columns, preview_height, listing, cx)
@@ -73,7 +126,7 @@ impl PlayerView {
                     .h_full()
                     .pt(px(CONTENT_PADDING))
                     .px(px(CONTENT_PADDING))
-                    .pb(px(CONTENT_PADDING - CARD_GAP)),
+                    .pb(px(CONTENT_PADDING - if list { ROW_GAP } else { CARD_GAP })),
                 )
                 .child(scrollbar::quick_scrollbar(&picker.scroll, self.palette))
             }
@@ -147,6 +200,11 @@ impl PlayerView {
         } else {
             0.
         };
+        let (height, gap) = if picker.list_view {
+            (ROW_THUMBNAIL + 12. + ROW_GAP, ROW_GAP)
+        } else {
+            (preview_height + 64. + row_extra, CARD_GAP)
+        };
         rows.map(|row_index| {
             let cards = (row_index * columns..(row_index + 1) * columns).map(|index| {
                 if let Some(entry) = entries.get(index) {
@@ -167,9 +225,9 @@ impl PlayerView {
                 .flex()
                 .w_full()
                 .min_w_0()
-                .h(px(preview_height + 64. + row_extra))
+                .h(px(height))
                 .gap(px(CARD_GAP))
-                .pb(px(CARD_GAP))
+                .pb(px(gap))
                 .children(cards)
         })
         .collect()
@@ -184,27 +242,22 @@ impl PlayerView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.palette;
-        let location = self
-            .quick_open
-            .as_ref()
-            .filter(|picker| picker.showing_search_results())
-            .map(|picker| {
-                entry
-                    .path
-                    .parent()
-                    .and_then(|parent| parent.strip_prefix(&picker.directory).ok())
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                    .map_or_else(
-                        || self.ui.label("media.quickOpen.currentFolder"),
-                        |parent| parent.to_string_lossy().into_owned().into(),
-                    )
-            });
+        let picker = self.quick_open.as_ref().expect("browser is open");
+        let list = picker.list_view;
+        let location = picker.showing_search_results().then(|| {
+            entry
+                .path
+                .parent()
+                .and_then(|parent| parent.strip_prefix(&picker.directory).ok())
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map_or_else(
+                    || self.ui.label("media.quickOpen.currentFolder"),
+                    |parent| parent.to_string_lossy().into_owned().into(),
+                )
+        });
         let previewable = entry.kind == EntryKind::Video && previews::supports_preview(&entry.path);
         let show_bookmark = entry.kind.is_media()
-            && self
-                .quick_open
-                .as_ref()
-                .is_some_and(|picker| !picker.show_media_favorites)
+            && !picker.show_media_favorites
             && self.quick_media_is_favorite(&entry.path);
         let context_path = entry.path.clone();
         let search_path = location.as_ref().map(|_| entry.path.clone());
@@ -225,13 +278,11 @@ impl PlayerView {
         let thumbnail = previewable
             .then(|| self.quick_thumbnail(&entry.path))
             .flatten();
-        let duration = thumbnail
-            .as_ref()
-            .and_then(|cover| cover.info.duration_ms)
-            .and_then(duration_label);
+        let duration_ms = thumbnail.as_ref().and_then(|cover| cover.info.duration_ms);
+        let duration = duration_ms.and_then(duration_label);
         let preview = div()
             .relative()
-            .w_full()
+            .when_else(list, |el| el.w(px(75.)), |el| el.w_full())
             .h(px(preview_height))
             .flex_none()
             .flex()
@@ -258,11 +309,11 @@ impl PlayerView {
                     } else {
                         palette.faint
                     },
-                    34.,
+                    if list { 22. } else { 34. },
                 )
                 .into_any_element()
             })
-            .when_some(duration, |el, label| {
+            .when_some(duration.as_ref().filter(|_| !list), |el, label| {
                 el.child(
                     div()
                         .absolute()
@@ -276,7 +327,7 @@ impl PlayerView {
                         .text_size(px(11.))
                         .line_height(px(15.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(label),
+                        .child(label.clone()),
                 )
             })
             .when(self.quick_hovering(&entry.path), |el| {
@@ -312,7 +363,7 @@ impl PlayerView {
                         ),
                 )
             })
-            .when(selected, |el| {
+            .when(selected && !list, |el| {
                 el.child(
                     div()
                         .absolute()
@@ -324,73 +375,135 @@ impl PlayerView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon("check", palette.surface, 13.)),
+                        .child(icon("check", palette.on_accent, 13.)),
                 )
             });
+        let title = div()
+            .truncate()
+            .text_ellipsis_middle()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(entry.name.clone());
+        let details = if list {
+            let mut info = kind.to_string();
+            for part in [duration, entry.size.map(file_size)].into_iter().flatten() {
+                info.push_str("  ·  ");
+                info.push_str(&part);
+            }
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(title)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(11.))
+                        .text_color(palette.muted)
+                        .child(div().truncate().child(info))
+                        .when_some(location, |el, path| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_start()
+                                    .text_color(palette.faint)
+                                    .child(path),
+                            )
+                        }),
+                )
+        } else {
+            div()
+                .px_2()
+                .py_1()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(title)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .min_w_0()
+                        .text_size(px(11.))
+                        .text_color(palette.muted)
+                        .child(div().truncate().child(kind))
+                        .when(show_bookmark, |el| {
+                            el.child(icon("bookmark", palette.accent, 12.))
+                        }),
+                )
+                .when_some(location, |el, location| {
+                    el.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(palette.faint)
+                            .child(location),
+                    )
+                })
+        };
         let card = div()
-            .id(match &search_path {
-                Some(path) => gpui::ElementId::from(crate::player::widgets::item_id(
-                    "search-card",
-                    &path.to_string_lossy(),
-                )),
-                None => gpui::ElementId::from(("quick-card", index)),
-            })
+            .id(crate::player::widgets::item_id(
+                "quick-entry",
+                &entry.path.to_string_lossy(),
+            ))
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .rounded(px(11.))
-            .border_1()
-            .border_color(if selected {
-                palette.accent_border
-            } else {
-                palette.line
-            })
-            .bg(if selected {
-                palette.accent_soft
-            } else {
-                palette.control
-            })
+            .when_else(
+                list,
+                |el| list_row(el, palette, selected),
+                |el| {
+                    button_feedback(
+                        el.flex_col()
+                            .rounded(px(11.))
+                            .border_1()
+                            .border_color(if selected {
+                                palette.accent_border
+                            } else {
+                                palette.line
+                            })
+                            .bg(if selected {
+                                palette.accent_soft
+                            } else {
+                                palette.control
+                            }),
+                        palette,
+                    )
+                },
+            )
             .when(entry_kind != EntryKind::Other, |el| el.cursor_pointer())
             .child(preview)
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(entry.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .min_w_0()
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child(div().truncate().child(kind))
-                            .when(show_bookmark, |el| {
-                                el.child(icon("bookmark", palette.accent, 12.))
-                            }),
-                    )
-                    .when_some(location, |el, location| {
-                        el.child(
-                            div()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(palette.faint)
-                                .child(location),
-                        )
-                    }),
-            )
+            .child(details)
+            .when(list && show_bookmark, |el| {
+                el.child(icon("bookmark", palette.accent, 14.))
+            })
+            .when(list && entry_kind.is_media(), |el| {
+                let path = search_path.clone();
+                el.child(
+                    div()
+                        .id("select")
+                        .flex_none()
+                        .w(px(32.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(list_check(palette, selected))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            // Rapid toggles on the checkbox must never open the file.
+                            cx.stop_propagation();
+                            view.click_quick_entry(index, path.as_deref(), false, cx);
+                        })),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -406,7 +519,14 @@ impl PlayerView {
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 view.click_quick_entry(index, search_path.as_deref(), event.click_count() > 1, cx);
             }));
-        let card = button_feedback(card, palette);
+        let card = super::details::with_details(
+            card,
+            entry,
+            duration_ms,
+            palette,
+            &picker.details,
+            cx.entity_id(),
+        );
         if previewable {
             let path = entry.path.clone();
             card.on_hover(cx.listener(move |view, entered: &bool, window, cx| {

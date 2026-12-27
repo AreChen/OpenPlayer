@@ -52,6 +52,7 @@ pub(super) struct QuickOpen {
     entries: DirectoryEntries,
     filter: Filter,
     sort: Sort,
+    list_view: bool,
     show_media_favorites: bool,
     context: Option<view::QuickEntryContext>,
     toolbar_menu: Option<view::ToolbarMenu>,
@@ -70,6 +71,7 @@ pub(super) struct QuickOpen {
     locations: Vec<(QuickLocation, PathBuf)>,
     drives: Vec<PathBuf>,
     previews: QuickPreviews,
+    details: view::DetailCache,
     navigation: Option<Task<()>>,
     _locations_task: Task<()>,
 }
@@ -179,6 +181,7 @@ impl PlayerView {
             entries: DirectoryEntries::Loading,
             filter: Filter::new(mode, options),
             sort: options.sort,
+            list_view: options.list_view,
             show_media_favorites: false,
             context: None,
             toolbar_menu: None,
@@ -197,6 +200,7 @@ impl PlayerView {
             locations,
             drives: Vec::new(),
             previews: QuickPreviews::default(),
+            details: view::DetailCache::default(),
             navigation: None,
             _locations_task: locations_task,
         });
@@ -429,6 +433,7 @@ impl PlayerView {
             sort: picker.sort,
             category: picker.filter.category,
             only_media: picker.filter.only_media,
+            list_view: picker.list_view,
         });
         self.schedule_samples(cx);
     }

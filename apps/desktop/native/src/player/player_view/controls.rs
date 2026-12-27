@@ -12,8 +12,9 @@ use crate::player::{
     widgets::item_id,
 };
 use gpui::{
-    Anchor, App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, RenderOnce,
-    Role, ScrollHandle, SharedString, WeakEntity, Window, div, prelude::*, px,
+    Anchor, AnchoredPositionMode, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
+    WeakEntity, Window, anchored, deferred, div, point, prelude::*, px, size,
 };
 use gpui_ce_motion::{Easing, Motion, MotionState, Target, Transition};
 use openplayer_plugin_sdk::{SettingUi, SettingsDensity, SettingsVariant};
@@ -229,6 +230,51 @@ pub(in crate::player) fn subtitle_hint(
     }))
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DropdownEdge {
+    Left,
+    Right,
+}
+
+const DROPDOWN_GAP: Pixels = px(5.);
+const DROPDOWN_MARGIN: Pixels = px(8.);
+
+// Leave room on at least one side of the trigger, including during the entrance.
+pub(super) fn dropdown_max_height(viewport: Pixels, trigger: Pixels) -> Pixels {
+    ((viewport - trigger) * 0.5 - DROPDOWN_GAP - DROPDOWN_MARGIN - px(3.)).max(px(72.))
+}
+
+pub(super) fn dropdown(
+    trigger: Stateful<Div>,
+    height: Pixels,
+    edge: DropdownEdge,
+    panel: Option<impl IntoElement>,
+) -> Div {
+    div()
+        .relative()
+        .child(trigger.h(height))
+        .when_some(panel, |root, panel| {
+            // A zero-width marker follows the actual edge even if the button is
+            // compressed, moves during a scroll, or changes width with the locale.
+            let marker = div().absolute().top_0().size(px(0.));
+            let (marker, corner, anchor) = match edge {
+                DropdownEdge::Left => (marker.left_0(), Anchor::BottomLeft, Anchor::TopLeft),
+                DropdownEdge::Right => (marker.right_0(), Anchor::BottomRight, Anchor::TopRight),
+            };
+            let popup = anchored()
+                .position_mode(AnchoredPositionMode::Local)
+                .attach(
+                    Bounds::new(Default::default(), size(px(0.), height)),
+                    corner,
+                )
+                .anchor(anchor)
+                .offset(point(px(0.), DROPDOWN_GAP))
+                .snap_to_window_with_margin(DROPDOWN_MARGIN)
+                .child(panel);
+            root.child(marker.child(deferred(popup).with_priority(gpui_base::POPUP_PRIORITY)))
+        })
+}
+
 type SelectFn = Rc<dyn Fn(&mut PlayerView, usize, &mut Window, &mut Context<PlayerView>)>;
 #[derive(IntoElement)]
 pub(in crate::player) struct ChoiceMenu {
@@ -382,6 +428,7 @@ impl RenderOnce for ChoiceMenu {
                 });
             }
         });
+        let trigger_height = px(if self.skin.compact { 29. } else { 34. });
         let trigger = div()
             .id(item_id("select-button", &self.id))
             .flex()
@@ -389,7 +436,6 @@ impl RenderOnce for ChoiceMenu {
             .justify_between()
             .w(px(self.width))
             .max_w_full()
-            .h(px(if self.skin.compact { 29. } else { 34. }))
             .px_2()
             .gap_2()
             .bg(self.skin.surface(p))
@@ -428,16 +474,15 @@ impl RenderOnce for ChoiceMenu {
                 if open { p.accent } else { p.muted },
                 13.,
             ));
-        let mut popup = gpui_base::Popup::new(item_id("choice-popup", &self.id), trigger)
-            .anchor(Anchor::TopRight)
-            .offset(px(5.))
-            .max_w_full();
+        let mut content = None;
         let mut highlighted = None;
         if open {
             let rich = self.options.iter().any(|c| c.description.is_some());
             let width = px(self.width.max(if rich { 240. } else { 178. }))
                 .min(window.viewport_size().width - px(20.));
-            let height = (window.viewport_size().height * 0.49 - px(36.)).clamp(px(72.), px(278.));
+            let height = (dropdown_max_height(window.viewport_size().height, trigger_height)
+                - px(if len > 6 { 48. } else { 12. }))
+            .clamp(px(48.), px(278.));
             let items = state.update(cx, |s, cx| {
                 let menu = s.open.as_mut().unwrap();
                 let query = menu
@@ -477,7 +522,7 @@ impl RenderOnce for ChoiceMenu {
             let panel = div()
                 .id(item_id("choice-surface", &self.id))
                 .relative()
-                .top(px(frame.y_px()))
+                .top(px(frame.y_px() * 0.5))
                 .opacity(frame.alpha())
                 .flex()
                 .flex_col()
@@ -595,8 +640,11 @@ impl RenderOnce for ChoiceMenu {
                                 })
                         })),
                 );
-            popup = popup.content(panel);
+            content = Some(panel);
         }
+        let popup = dropdown(trigger, trigger_height, DropdownEdge::Right, content)
+            .id(item_id("choice-popup", &self.id))
+            .max_w_full();
         div()
             .id(item_id("choice-keys", &self.id))
             .min_w_0()

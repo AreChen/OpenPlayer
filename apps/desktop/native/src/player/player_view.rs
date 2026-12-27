@@ -1907,10 +1907,12 @@ impl Render for PlayerView {
             overlay = overlay.child(self.performance_monitor(window));
         }
 
+        let (browser, browser_animating) = self.quick_open_view(window, cx);
         // A stationary pointer on Windows can leave a next-frame request
         // waiting for another WM_PAINT, especially with no video or on pause.
-        // Share one wake-up for the toolbar and its popup, including exit.
-        let fade = cfg!(windows) && (chrome.is_animating() || playback_popup_motion.is_animating());
+        // Share one wake-up with browser menus, search and listing transitions.
+        let fade = cfg!(windows)
+            && (chrome.is_animating() || playback_popup_motion.is_animating() || browser_animating);
         let update_time = show_chrome
             && self.ui.advancing
             && self.ui.duration > 0.
@@ -2084,9 +2086,7 @@ impl Render for PlayerView {
         if let Some(strip) = self.render_filmstrip(preview_allowed, window, cx) {
             overlay = overlay.child(strip);
         }
-        if self.quick_open.is_some() {
-            overlay = overlay.child(self.quick_open_view(window, cx));
-        }
+        overlay = overlay.children(browser);
         if self.media_properties.is_some() {
             overlay = overlay.child(self.media_properties_view(window, cx));
         }

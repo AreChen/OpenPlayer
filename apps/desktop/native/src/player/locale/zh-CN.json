@@ -1025,6 +1025,8 @@
       "categoryAudio": "音频",
       "categoryFolders": "文件夹",
       "onlyMedia": "仅媒体",
+      "gridView": "网格视图",
+      "listView": "列表视图",
       "searching": "正在搜索…",
       "searchProgress": "已扫描 {checked} 项 · 找到 {matches} 项",
       "searchEmpty": "没有匹配的项目",

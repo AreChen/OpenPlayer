@@ -1025,6 +1025,8 @@
       "categoryAudio": "音訊",
       "categoryFolders": "資料夾",
       "onlyMedia": "僅媒體",
+      "gridView": "格狀檢視",
+      "listView": "清單檢視",
       "searching": "正在搜尋…",
       "searchProgress": "已掃描 {checked} 項 · 找到 {matches} 項",
       "searchEmpty": "沒有相符的專案",
