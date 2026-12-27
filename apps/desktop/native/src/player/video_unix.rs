@@ -7,13 +7,9 @@ use libmpv2::Mpv;
 
 use tokio::sync::mpsc::Receiver;
 
-#[cfg(not(target_os = "macos"))]
-use openplayer_renderer::SoftwareRenderer;
-#[cfg(target_os = "macos")]
-#[path = "video_unix/macos.rs"]
-mod macos;
-#[cfg(target_os = "macos")]
-use macos::SoftwareRenderer;
+#[path = "video_unix/worker.rs"]
+mod worker;
+use worker::SoftwareRenderer;
 
 /// A libmpv frame is uploaded into the same GPUI scene as the transport. This also
 /// works on Wayland, where clients cannot embed another client's native window.
@@ -65,8 +61,6 @@ impl VideoRenderer {
         self.detach(window);
         self.frame = Some(Arc::new(RenderImage::new([Frame::new(buffer)])));
 
-        #[cfg(not(target_os = "macos"))]
-        self.render.report_swap();
         Ok(())
     }
 }

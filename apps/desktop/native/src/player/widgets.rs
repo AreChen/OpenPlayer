@@ -12,11 +12,10 @@ use super::{
     theme::{Palette, icon},
 };
 
-pub(super) fn chrome_fill(panel: Div, color: gpui::Rgba, _window: &Window) -> Div {
-    // On 1x displays the Metal quad edge covers only one sample. Use the
+pub(super) fn chrome_fill(panel: Div, color: gpui::Rgba, window: &Window) -> Div {
+    // On 1x displays the quad edge covers only one sample. Use the
     // rounded shadow shader as the fill, not a second translucent layer.
-    #[cfg(target_os = "macos")]
-    if _window.scale_factor() == 1.0 {
+    if window.scale_factor() == 1.0 {
         return panel.shadow(vec![
             gpui::BoxShadow::new(px(0.), px(0.), color.into()).blur_radius(px(0.72)),
         ]);

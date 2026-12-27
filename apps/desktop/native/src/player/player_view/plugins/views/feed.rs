@@ -188,6 +188,46 @@ enum Renderer {
     Software(SoftwareRenderer),
 }
 
+#[test]
+fn rotated_movies_in_software_viewports_are_upright() -> Result<()> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/left-white-90.mov"
+    );
+    let (wake, _rx) = mpsc::channel(1);
+    let feed = Feed::start(
+        1,
+        path.into(),
+        false,
+        false,
+        #[cfg(windows)]
+        None,
+        wake,
+    )?;
+    feed.tx.send_modify(|s| {
+        s.size = (128, 128);
+        #[cfg(windows)]
+        {
+            s.software = true;
+            s.retry += 1;
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        if let Some(frame) = feed.frame() {
+            let bytes = frame.as_bytes(0).unwrap();
+            if bytes[4 * (128 * 32 + 64)] < 32 && bytes[4 * (128 * 96 + 64)] > 220 {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    anyhow::bail!(
+        "expected a black upper half and a white lower half, got {:?}",
+        feed.snapshot()
+    )
+}
+
 struct Worker {
     #[cfg(windows)]
     device_failed: bool,
@@ -273,6 +313,10 @@ impl Worker {
                 Err(e) => eprintln!("Viewport device unavailable, using software: {e:#}"),
             }
         }
+        // A Windows viewport can fall back to software after a device error.
+        // Only that path needs manual rotation, before the first loadfile.
+        mpv.set_property("video-rotate", "no")?;
+        let _ = mpv.set_property("sws-allow-zimg", false);
         let (sw, rx) = SoftwareRenderer::new(mpv)?;
         Ok((Renderer::Software(sw), rx))
     }
@@ -281,7 +325,6 @@ impl Worker {
         let mpv = Arc::new(openplayer_backend_mpv::create_viewport(self.network)?);
         // The non-Send renderer never leaves this thread and drops before mpv.
         let (mut render, mut updates) = self.renderer(mpv.clone())?;
-        #[cfg(target_os = "macos")]
         let mut rotation = openplayer_backend_mpv::SoftwareRotation::default();
         mpv.command("loadfile", &[&self.source, "replace"])?;
         let mut active = Desired::default();
@@ -364,11 +407,11 @@ impl Worker {
                 }
             }
             match mpv.wait_event(0.) {
-                #[cfg(target_os = "macos")]
-                Some(Ok(Event::VideoReconfig)) => rotation.sync(&mpv)?,
+                Some(Ok(Event::VideoReconfig)) if !gpu => rotation.sync(&mpv)?,
                 Some(Ok(Event::FileLoaded)) => {
-                    #[cfg(target_os = "macos")]
-                    rotation.sync(&mpv)?;
+                    if !gpu {
+                        rotation.sync(&mpv)?;
+                    }
                     loaded = true;
                     if resume > 0 {
                         if !mpv.get_property::<bool>("seekable").unwrap_or(false) {

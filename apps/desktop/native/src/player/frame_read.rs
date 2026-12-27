@@ -5,6 +5,7 @@ use base64::prelude::*;
 use image::codecs::jpeg::JpegEncoder;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
+use openplayer_backend_mpv::SoftwareRotation;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +19,14 @@ use std::{
 
 const CANCEL_CHECK: Duration = Duration::from_millis(12);
 
+#[derive(Clone, Copy)]
+enum LoadState {
+    Waiting,
+    Opening,
+    Preloaded(Option<SoftwareRotation>),
+    Ready(SoftwareRotation),
+}
+
 // Field order releases the software render context before its owning mpv core.
 pub(super) struct Decoder {
     render: SoftwareRender,
@@ -25,10 +34,15 @@ pub(super) struct Decoder {
     pixels: Vec<u8>,
     size: [i32; 2],
     stride: usize,
-    started: bool,
-    loaded: bool,
-    #[cfg(target_os = "macos")]
-    rotation: openplayer_backend_mpv::SoftwareRotation,
+    state: LoadState,
+    upright: Vec<u8>,
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        // Detach before libmpv2 drops the callback's captured sender.
+        self.mpv.set_wakeup_callback(|| {});
+    }
 }
 
 impl Decoder {
@@ -37,11 +51,10 @@ impl Decoder {
             return None;
         }
         let stride = (width * 4).next_multiple_of(64);
-        let mpv = Mpv::with_initializer(|init| {
-            #[cfg(target_os = "macos")]
-            init.set_option("video-rotate", "no")?;
+        let mut mpv = Mpv::with_initializer(|init| {
             for (key, value) in [
                 ("vo", "libmpv"),
+                ("video-rotate", "no"),
                 ("config", "no"),
                 ("autoload-files", "no"),
                 ("ytdl", "no"),
@@ -73,16 +86,23 @@ impl Decoder {
         })
         .ok()?;
         let render = SoftwareRender::new(&mpv)?;
+        // Inspect container orientation before the first frame is waiting
+        // for us. A synchronous property read during that wait stalls mpv.
+        if unsafe { sys::mpv_hook_add(mpv.ctx.as_ptr(), 2, c"on_preloaded".as_ptr(), 0) } < 0 {
+            return None;
+        }
+        let wake = render.wake.as_ref().clone();
+        mpv.set_wakeup_callback(move || {
+            let _ = wake.try_send(());
+        });
         Some(Self {
             render,
             mpv,
-            pixels: vec![0; stride * height + 63],
+            pixels: Vec::new(),
             stride,
             size: [width as i32, height as i32],
-            started: false,
-            loaded: false,
-            #[cfg(target_os = "macos")]
-            rotation: Default::default(),
+            state: LoadState::Waiting,
+            upright: Vec::new(),
         })
     }
 
@@ -91,9 +111,15 @@ impl Decoder {
     }
 
     pub(super) fn begin(&mut self, path: &CStr, options: &CStr) -> bool {
-        self.started = false;
-        self.loaded = false;
-        while self.event().event_id != sys::mpv_event_id_MPV_EVENT_NONE {}
+        self.state = LoadState::Waiting;
+        loop {
+            let event = self.event();
+            match event.event_id {
+                sys::mpv_event_id_MPV_EVENT_NONE => break,
+                sys::mpv_event_id_MPV_EVENT_HOOK if !self.resume_preload(event) => return false,
+                _ => {}
+            }
+        }
         if openplayer_backend_mpv::loadfile_has_playlist_index() {
             self.command(1, &[c"loadfile", path, c"replace", c"-1", options])
         } else {
@@ -108,20 +134,28 @@ impl Decoder {
         due: Instant,
         deadline: Instant,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(&[u8], &Mpv)> {
+    ) -> Result<(&[u8], &Mpv, SoftwareRotation)> {
         while Instant::now() < deadline {
             ensure!(!cancelled(), "frame read cancelled");
             loop {
                 let event = self.event();
                 match event.event_id {
                     sys::mpv_event_id_MPV_EVENT_NONE => break,
-                    sys::mpv_event_id_MPV_EVENT_START_FILE => self.started = true,
-                    sys::mpv_event_id_MPV_EVENT_FILE_LOADED if self.started => {
-                        #[cfg(target_os = "macos")]
-                        self.rotation.sync(&self.mpv)?;
-                        self.loaded = true;
+                    sys::mpv_event_id_MPV_EVENT_START_FILE => self.state = LoadState::Opening,
+                    sys::mpv_event_id_MPV_EVENT_HOOK => {
+                        self.state = LoadState::Preloaded(preloaded_rotation(&self.mpv));
+                        ensure!(self.resume_preload(event), "cannot resume frame decode");
                     }
-                    sys::mpv_event_id_MPV_EVENT_END_FILE if self.started => {
+                    sys::mpv_event_id_MPV_EVENT_FILE_LOADED => {
+                        if let LoadState::Preloaded(rotation) = self.state {
+                            self.state = LoadState::Ready(
+                                rotation.unwrap_or_else(|| SoftwareRotation::read(&self.mpv)),
+                            );
+                        }
+                    }
+                    sys::mpv_event_id_MPV_EVENT_END_FILE
+                        if !matches!(self.state, LoadState::Waiting) =>
+                    {
                         bail!("no frame at requested time")
                     }
                     sys::mpv_event_id_MPV_EVENT_COMMAND_REPLY
@@ -132,15 +166,45 @@ impl Decoder {
                     _ => (),
                 }
             }
-            // FILE_LOADED and the render callback arrive on separate queues.
-            // Leave an early update pending: a paused seek may only draw once.
-            if self.loaded && self.render.updated() {
-                let capture = self.render.frame_ready() && Instant::now() >= due;
+            // Acknowledge old redraws until on_preloaded. From then until
+            // FILE_LOADED preserve any pending frame: a paused seek may only
+            // draw once, and events and render updates use different queues.
+            if !matches!(self.state, LoadState::Preloaded(_)) && self.render.updated() {
+                let (rotation, capture) = match self.state {
+                    LoadState::Ready(rotation) => {
+                        (rotation, self.render.frame_ready() && Instant::now() >= due)
+                    }
+                    _ => (SoftwareRotation::None, false),
+                };
+                let [width, height] = self.size;
+                // Ask mpv to scale in coded orientation so fitting and letterboxing
+                // happen exactly once, even for a non-square preview surface.
+                let size = match rotation {
+                    SoftwareRotation::Clockwise | SoftwareRotation::CounterClockwise => {
+                        [height, width]
+                    }
+                    _ => self.size,
+                };
+                let stride = (size[0] as usize * 4).next_multiple_of(64);
+                let bytes = stride * size[1] as usize;
+                self.pixels.resize(bytes + 63, 0);
                 let offset = self.pixels.as_ptr().align_offset(64);
-                let end = offset + self.stride * self.size[1] as usize;
-                let pixels = &mut self.pixels[offset..end];
-                if self.render.draw(pixels, self.size, self.stride, capture) {
-                    return Ok((&self.pixels[offset..end], &self.mpv));
+                let pixels = &mut self.pixels[offset..offset + bytes];
+                if self.render.draw(pixels, size, stride, capture) {
+                    let pixels = &self.pixels[offset..offset + bytes];
+                    if rotation == SoftwareRotation::None {
+                        return Ok((pixels, &self.mpv, rotation));
+                    }
+                    self.upright.resize(self.stride * height as usize, 0);
+                    orient_bgr0(
+                        pixels,
+                        stride,
+                        &mut self.upright,
+                        self.stride,
+                        self.size,
+                        rotation,
+                    );
+                    return Ok((&self.upright, &self.mpv, rotation));
                 }
             }
             // Decode completion wakes us immediately. Keep a bounded wait for
@@ -149,6 +213,12 @@ impl Decoder {
             let _ = self.render.ready.recv_timeout(remaining.min(CANCEL_CHECK));
         }
         bail!("frame read timed out")
+    }
+
+    fn resume_preload(&self, event: sys::mpv_event) -> bool {
+        // Only HOOK events reach this call, before the next mpv_wait_event.
+        let hook = unsafe { &*event.data.cast::<sys::mpv_event_hook>() };
+        unsafe { sys::mpv_hook_continue(self.mpv.ctx.as_ptr(), hook.id) >= 0 }
     }
 
     fn command(&self, id: u64, args: &[&CStr]) -> bool {
@@ -166,6 +236,61 @@ impl Decoder {
         // A zero timeout makes polling safe on the renderer thread. The event
         // address remains valid only through the next call to mpv_wait_event.
         unsafe { *sys::mpv_wait_event(self.mpv.ctx.as_ptr(), 0.0) }
+    }
+}
+
+// on_preloaded runs before track selection. If video tracks disagree,
+// defer to the actual selected track at FILE_LOADED.
+fn preloaded_rotation(mpv: &Mpv) -> Option<SoftwareRotation> {
+    let count = openplayer_backend_mpv::track_count(mpv);
+    if !(1..=32).contains(&count) {
+        return None;
+    }
+    let mut result = None;
+    for i in 0..count {
+        if count > 1
+            && mpv
+                .get_property::<String>(&format!("track-list/{i}/type"))
+                .ok()?
+                != "video"
+        {
+            continue;
+        }
+        let angle = mpv
+            .get_property::<i64>(&format!("track-list/{i}/demux-rotation"))
+            .unwrap_or_default();
+        let rotation = SoftwareRotation::from_degrees(angle);
+        if result.is_some_and(|old| old != rotation) {
+            return None;
+        }
+        result = Some(rotation);
+    }
+    result
+}
+
+fn orient_bgr0(
+    source: &[u8],
+    stride: usize,
+    output: &mut [u8],
+    out_stride: usize,
+    size: [i32; 2],
+    rotation: SoftwareRotation,
+) {
+    let [width, height] = size.map(|n| n as usize);
+    let src = source.as_chunks::<4>().0;
+    let pitch = stride / 4;
+    for (y, row) in output.chunks_exact_mut(out_stride).enumerate() {
+        let dst = &mut row.as_chunks_mut::<4>().0[..width];
+        // Walk only real pixels. Neither row padding nor BGR0's fourth byte
+        // is a colour channel.
+        for (x, pixel) in dst.iter_mut().enumerate() {
+            *pixel = src[match rotation {
+                SoftwareRotation::Clockwise => (width - 1 - x) * pitch + y,
+                SoftwareRotation::HalfTurn => (height - 1 - y) * pitch + width - 1 - x,
+                SoftwareRotation::CounterClockwise => x * pitch + height - 1 - y,
+                SoftwareRotation::None => y * pitch + x,
+            }];
+        }
     }
 }
 
@@ -429,7 +554,7 @@ pub(super) fn read(
         ))?;
         ensure!(decoder.begin(&path, &options), "cannot start frame decode");
         let now = Instant::now();
-        let (pixels, mpv) = decoder.next_frame(now, now + Duration::from_secs(3), cancelled)?;
+        let (pixels, mpv, _) = decoder.next_frame(now, now + Duration::from_secs(3), cancelled)?;
         let pts = mpv
             .get_property::<f64>("time-pos")
             .context("frame timestamp unavailable")?;
@@ -466,6 +591,44 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotation_handles_non_square_frames_and_both_row_paddings() {
+        use SoftwareRotation::*;
+        // Three by two source pixels followed by padding in each row.
+        let src = [1, 2, 3, 99, 4, 5, 6, 99]
+            .map(|p| [p; 4])
+            .as_flattened()
+            .to_vec();
+        for (rotation, width, expected) in [
+            (None, 3, [1, 2, 3, 4, 5, 6]),
+            (Clockwise, 2, [4, 1, 5, 2, 6, 3]),
+            (HalfTurn, 3, [6, 5, 4, 3, 2, 1]),
+            (CounterClockwise, 2, [3, 6, 2, 5, 1, 4]),
+        ] {
+            let height = 6 / width;
+            let mut output = vec![77; 20 * height];
+            orient_bgr0(
+                &src,
+                16,
+                &mut output,
+                20,
+                [width as i32, height as i32],
+                rotation,
+            );
+            for (row, values) in output
+                .as_chunks::<20>()
+                .0
+                .iter()
+                .zip(expected.chunks_exact(width))
+            {
+                for (pixel, &value) in row.as_chunks::<4>().0.iter().zip(values) {
+                    assert_eq!(pixel, &[value; 4]);
+                }
+                assert!(row[width * 4..].iter().all(|&p| p == 77));
+            }
+        }
+    }
 
     #[test]
     fn crop_replaces_previous_frame_and_skips_padding_and_alpha() {
@@ -507,7 +670,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires ffmpeg with -display_rotation"]
     fn rotated_movies_keep_orientation_on_paused_seeks_and_replacements() -> Result<()> {
@@ -553,7 +715,7 @@ mod tests {
             for options in [c"start=0.2,pause=yes", c"start=1.3,pause=yes"] {
                 assert!(decoder.begin(&path, options));
                 let now = Instant::now();
-                let (pixels, _) =
+                let (pixels, _, _) =
                     decoder.next_frame(now, now + Duration::from_secs(3), &|| false)?;
                 let samples = [(44, 44), (84, 44), (44, 84), (84, 84)]
                     .map(|(x, y)| pixels[4 * (128 * y + x)] > 128);

@@ -9,7 +9,7 @@ type Size = (u32, u32);
 type Frame = Result<(Size, Vec<u8>)>;
 
 // mpv waits for render acknowledgements. Running the software render API on
-// the AppKit thread can block it behind a window paint or a property request.
+// the UI thread can block it behind a window paint or a property request.
 // Only the latest packed frame crosses threads. GPUI owns all image handles.
 pub(super) struct SoftwareRenderer {
     size: watch::Sender<Option<Size>>,
@@ -68,7 +68,7 @@ impl SoftwareRenderer {
                     }
                 });
             })?;
-        started.recv().context("start macOS video renderer")??;
+        started.recv().context("start software video renderer")??;
         Ok((
             Self {
                 size,

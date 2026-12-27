@@ -99,7 +99,7 @@ fn named_item(media: &Media) -> NamedItem {
 
 pub(super) struct Controller {
     mpv: Option<Arc<Mpv>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     rotation: backend::SoftwareRotation,
     pending_resume: Option<f64>,
     first_frame_deadline: Option<Instant>,
@@ -156,7 +156,7 @@ impl Controller {
         let preferences = Preferences::new(directory.join("openplayer-settings.redb"));
         let mut controller = Self {
             mpv: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             rotation: Default::default(),
             pending_resume: None,
             first_frame_deadline: None,
@@ -258,7 +258,7 @@ impl Controller {
         }
         self.apply_video_layout(&mpv)?;
         self.load_file(&mpv, media, resume)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         {
             self.rotation = Default::default();
         }
@@ -970,7 +970,7 @@ impl Controller {
                     tracks_changed = true;
                 }
                 if tracks_changed {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(unix)]
                     self.rotation.sync(mpv)?;
                     self.refresh_tracks(mpv);
                     if self.ui.audio_only {

@@ -654,7 +654,8 @@ impl Decoder {
         let mut info = CoverInfo::default();
         let mut score = 0;
         while frames.len() < count {
-            let Ok((pixels, mpv)) = self.next_frame(next, deadline, &|| request.is_cancelled())
+            let Ok((pixels, mpv, rotation)) =
+                self.next_frame(next, deadline, &|| request.is_cancelled())
             else {
                 break;
             };
@@ -664,7 +665,7 @@ impl Decoder {
                 info.layout = match &request.reply {
                     Reply::Hover(_, cached) | Reply::Strip(_, _, cached) => cached.layout,
                     Reply::Batch(_) if request.animated => composition::Layout::default(),
-                    _ => composition::Layout::read(mpv),
+                    _ => composition::Layout::read(mpv, rotation),
                 };
                 if !request.animated {
                     info.duration_ms = mpv
@@ -704,6 +705,42 @@ mod tests {
     use std::{fs, time::SystemTime};
 
     use super::*;
+
+    #[test]
+    fn rotated_movies_keep_portrait_layout_across_covers_and_timeline_frames() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/left-white-90.mov");
+        let worker = PreviewWorker::new(PrivateCovers::default());
+        let check = |frame: &RenderImage| {
+            // In the upright 16:9 card, the white left half is now at the bottom.
+            let pixels = frame.as_bytes(0).unwrap();
+            let sample = |x, y| pixels[STRIDE * y + 4usize * x];
+            assert!(sample(WIDTH / 2, HEIGHT / 4) < 32);
+            assert!(sample(WIDTH / 2, HEIGHT * 3 / 4) > 220);
+            assert!(sample(WIDTH / 4, HEIGHT * 3 / 4) < 128);
+        };
+        let cover = worker
+            .cover(path.clone(), None)
+            .unwrap()
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        check(&cover.image);
+        let [left, right, top, _] = cover.info.layout.encode();
+        assert!(left.abs_diff(92) <= 1 && right.abs_diff(92) <= 1 && top == 0);
+        let preview = worker
+            .scrub(path.clone(), 0.25, SeekMode::Exact)
+            .unwrap()
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
+        check(&preview.image);
+        let mut strip = worker
+            .strip(path, vec![200, 500, 800, 1100, 1400], preview.info)
+            .unwrap();
+        for _ in 0..5 {
+            check(&strip.blocking_recv().unwrap());
+        }
+    }
 
     #[test]
     fn timeline_strip_samples_five_distinct_times_without_caching_them() {
