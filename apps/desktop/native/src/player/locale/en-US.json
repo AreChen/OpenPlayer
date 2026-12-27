@@ -61,7 +61,7 @@
     "reset": "Restore defaults",
     "remember": "Remember empty window layout",
     "rememberHint": "Move or resize before opening a video. Videos still fit automatically.",
-    "panelOpacity": "Plugin panel opacity",
+    "panelOpacity": "Playback and plugin panel opacity",
     "undo": "Undo",
     "redo": "Redo",
     "save": "Save and apply",
@@ -841,7 +841,7 @@
       "languageDescription": "Follow the system language or choose a fixed display language",
       "chrome": "Window Controls",
       "titlebarOpacity": "Title bar background opacity",
-      "transportOpacity": "Background opacity for playback controls and plugin panels",
+      "transportOpacity": "Playback bar background opacity",
       "languages": {
         "system": "Auto",
         "en-US": "English",

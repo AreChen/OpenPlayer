@@ -61,7 +61,7 @@
     "reset": "還原預設值",
     "remember": "記住空白視窗配置",
     "rememberHint": "空白視窗移動或調整大小後自動記憶。播放時仍會配合影片比例。",
-    "panelOpacity": "外掛面板不透明度",
+    "panelOpacity": "播放與外掛面板不透明度",
     "undo": "復原",
     "redo": "重做",
     "save": "儲存並套用",
@@ -841,7 +841,7 @@
       "languageDescription": "自動跟隨系統語言，也可以固定顯示語言",
       "chrome": "視窗控制元件",
       "titlebarOpacity": "標題欄背景不透明度",
-      "transportOpacity": "播放控制元件與外掛面板背景不透明度",
+      "transportOpacity": "播放列背景不透明度",
       "languages": {
         "system": "自動",
         "en-US": "English",

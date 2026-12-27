@@ -293,6 +293,19 @@ impl Controller {
         std::mem::take(&mut self.finished_episode)
     }
 
+    /// A single visible item's path for local UI inspection. Never forward a
+    /// network address or the media library's authenticated relay to a probe.
+    pub(super) fn playlist_path(&self, history: bool, index: usize) -> Option<&Path> {
+        if history {
+            return self.history.get(index).map(|entry| Path::new(&entry.path));
+        }
+        self.queue
+            .entries()
+            .get(index)
+            .filter(|media| !media.network)
+            .map(|media| Path::new(&media.source))
+    }
+
     pub(super) fn queue_paths(&self) -> Vec<String> {
         if self.control_blocked() {
             return vec![];

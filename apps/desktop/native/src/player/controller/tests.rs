@@ -208,6 +208,11 @@ fn snapshots_share_lists_and_keep_previous_selection_and_bindings() -> Result<()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     controller.execute(PlaybackCommand::Open(paths[..2].to_vec()))?;
+    assert_eq!(
+        controller.playlist_path(false, 1),
+        Some(Path::new(&paths[1]))
+    );
+    assert!(controller.playlist_path(false, 2).is_none());
     let first = controller.snapshot();
     controller.execute(PlaybackCommand::Next)?;
     let second = controller.snapshot();
@@ -554,6 +559,8 @@ fn incognito_keeps_saved_history_visible_and_skips_new_streams() -> Result<()> {
     controller.ui.duration = 100.;
     controller.action("stopPlayback", Value::Null)?;
     controller.action("submitStream", json!(PUBLIC_STREAM))?;
+    assert!(controller.playlist_path(false, 0).is_none());
+    assert_eq!(controller.playlist_path(true, 0), Some(file.as_path()));
     controller.action("stopPlayback", Value::Null)?;
 
     controller.action("openNetworkStream", Value::Null)?;

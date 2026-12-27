@@ -252,13 +252,13 @@ impl PlayerView {
                 engines.into_iter().map(|plugin| {
                     let id = plugin.id.clone();
                     let mut name = plugin.name.for_locale(language).to_string();
-                    if current.is_some_and(|p| p.plugin == id && p.running()) {
-                        name.push_str(" ●");
-                    } else if self
-                        .plugins
-                        .providers(effect)
-                        .get(&id)
-                        .is_some_and(|p| p.failed())
+                    let running = current.is_some_and(|p| p.plugin == id && p.running());
+                    if !running
+                        && self
+                            .plugins
+                            .providers(effect)
+                            .get(&id)
+                            .is_some_and(|p| p.failed())
                     {
                         name.push_str(" !");
                     }
@@ -268,6 +268,16 @@ impl PlayerView {
                         self.palette,
                         panel.plugin == id,
                     )
+                    // Center the indicator independently of the label's font baseline.
+                    .when(running, |button| {
+                        button.gap(px(6.)).child(
+                            div()
+                                .flex_none()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(self.palette.accent),
+                        )
+                    })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if let Err(err) = view.prepare_video_effect(effect, &id, cx) {
                             view.plugins.message = Some(err.to_string());
@@ -797,15 +807,6 @@ impl PlayerView {
         let side = px(if compact { 10. } else { 24. });
         let bottom = px(if compact { 94. } else { 114. });
         let height = (viewport.height - bottom - px(18.)).max(px(32.));
-        let shell = div()
-            .absolute()
-            .right(side)
-            .bottom(bottom - px(motion.target().y_px()))
-            .opacity(motion.target().alpha())
-            .w((viewport.width - side * 2.).min(px(400.)))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(palette.line);
         let language = locale::resolve_language(&self.ui.language);
         let close = command(
             tooltip(
@@ -891,14 +892,15 @@ impl PlayerView {
         #[cfg(all(test, windows))]
         let content = probe::content(content, motion);
         let color = match popup {
-            PlaybackControlPopup::Overflow => palette.transport,
+            PlaybackControlPopup::Overflow => palette.playback_panel,
             PlaybackControlPopup::Plugin { id, .. } => self.plugin_panel_background(id),
         };
         Some(
-            shell
-                .bg(color)
-                .shadow(palette.elevation())
-                .occlude()
+            self.playback_panel_shell(color)
+                .right(side)
+                .bottom(bottom - px(motion.target().y_px()))
+                .opacity(motion.target().alpha())
+                .w((viewport.width - side * 2.).min(px(400.)))
                 .child(
                     div()
                         .id("plugin-playback-popover")

@@ -12,7 +12,7 @@ use super::super::{
 use super::scrollbar;
 use crate::player::{
     browser_options::Category,
-    player_view::media_properties::file_size,
+    player_view::{MediaDetails, media_details::duration_label, media_properties::file_size},
     theme::{Palette, icon},
     widgets::button_feedback,
 };
@@ -61,23 +61,6 @@ pub(super) fn grid_columns(width: f32) -> usize {
     ((width - CONTENT_PADDING * 2.) / 178.)
         .floor()
         .clamp(1., 5.) as usize
-}
-
-pub(super) fn duration_label(ms: u64) -> Option<String> {
-    if ms == 0 {
-        return None;
-    }
-    let seconds = (ms / 1000).max(1);
-    Some(if seconds >= 3600 {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    } else {
-        format!("{}:{:02}", seconds / 60, seconds % 60)
-    })
 }
 
 impl PlayerView {
@@ -519,13 +502,15 @@ impl PlayerView {
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 view.click_quick_entry(index, search_path.as_deref(), event.click_count() > 1, cx);
             }));
-        let card = super::details::with_details(
+        let card = self.with_media_details(
             card,
-            entry,
-            duration_ms,
-            palette,
-            &picker.details,
-            cx.entity_id(),
+            MediaDetails {
+                name: entry.name.clone(),
+                path: entry_kind.is_media().then(|| entry.path.clone()),
+                duration_ms,
+                size: entry.size,
+            },
+            cx,
         );
         if previewable {
             let path = entry.path.clone();

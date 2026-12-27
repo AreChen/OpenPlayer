@@ -71,7 +71,6 @@ pub(super) struct QuickOpen {
     locations: Vec<(QuickLocation, PathBuf)>,
     drives: Vec<PathBuf>,
     previews: QuickPreviews,
-    details: view::DetailCache,
     navigation: Option<Task<()>>,
     _locations_task: Task<()>,
 }
@@ -200,7 +199,6 @@ impl PlayerView {
             locations,
             drives: Vec::new(),
             previews: QuickPreviews::default(),
-            details: view::DetailCache::default(),
             navigation: None,
             _locations_task: locations_task,
         });
@@ -734,6 +732,9 @@ impl PlayerView {
         if let Some(mut picker) = self.quick_open.take() {
             self.restore_quick_focus |= picker.search.take().is_some();
             picker.previews.release(cx);
+            if !self.ui.playlist {
+                self.media_details = Default::default();
+            }
         }
         self.last_stage_click = None;
         self.drag_origin = None;

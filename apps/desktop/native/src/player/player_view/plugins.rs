@@ -108,7 +108,7 @@ impl PluginPanel {
 }
 impl PlayerView {
     fn plugin_panel_background(&self, id: &str) -> gpui::Rgba {
-        let global = self.palette.plugin_panel;
+        let global = self.palette.playback_panel;
         let opacity = self
             .plugins
             .registry

@@ -101,7 +101,7 @@ impl PlayerView {
         self.plugins
             .active_track_plugin
             .as_deref()
-            .map_or(self.palette.transport, |id| {
+            .map_or(self.palette.playback_panel, |id| {
                 self.plugin_panel_background(id)
             })
     }

@@ -3,7 +3,7 @@ use gpui_ce_motion::Frame;
 use serde_json::{Value, json};
 
 use super::{
-    player_view::{EditTarget, PlayerView},
+    player_view::{EditTarget, MediaDetails, PlayerView},
     theme::icon,
     ui_state::{ContextMenu, MediaPanel, MenuPosition, StreamDialog},
     widgets::{command, heading, icon_button, item_id, row, text_button, tooltip},
@@ -25,6 +25,19 @@ fn menu_divider(p: super::theme::Palette) -> gpui::AnyElement {
 }
 
 impl PlayerView {
+    pub(super) fn playback_panel_shell(&self, background: gpui::Rgba) -> Div {
+        div()
+            .absolute()
+            .rounded(px(14.))
+            .bg(background)
+            .border_1()
+            .border_color(self.palette.line)
+            // GPUI paints the shadow under the entire fill. It would darken
+            // translucent video overlays even at zero background opacity.
+            .when(background.a >= 1., |el| el.shadow(self.palette.elevation()))
+            .occlude()
+    }
+
     pub(super) fn panels(
         &self,
         window: &Window,
@@ -214,52 +227,70 @@ impl PlayerView {
                         let ui = &this.ui;
                         range
                             .filter_map(|index| {
-                                if history {
+                                let (item, action, name, duration) = if history {
                                     let entry = ui.history.get(index)?;
-                                    Some(command(
-                                        row(("history", index), palette, false)
-                                            .h(px(34.))
-                                            .child(
-                                                div().flex_1().truncate().child(entry.name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_size(px(11.))
-                                                    .text_color(palette.muted)
-                                                    .child(format!(
-                                                        "{} / {}",
-                                                        time(entry.position),
-                                                        time(entry.duration)
-                                                    )),
-                                            ),
+                                    (
+                                        row(("history", index), palette, false),
                                         "historyItem",
-                                        json!(index),
-                                        true,
-                                        cx,
-                                    ))
+                                        &entry.name,
+                                        Some(entry.duration),
+                                    )
                                 } else {
                                     let entry = ui.queue.get(index)?;
-                                    Some(command(
-                                        row(
-                                            ("playlist-item", index),
-                                            palette,
-                                            ui.queue_index == Some(index),
-                                        )
-                                        .h(px(34.))
-                                        .child(
+                                    let active = ui.queue_index == Some(index);
+                                    (
+                                        row(("playlist-item", index), palette, active).child(
                                             div()
                                                 .text_color(palette.muted)
+                                                .flex_none()
                                                 .min_w(px(20.))
                                                 .child((index + 1).to_string()),
-                                        )
-                                        .child(div().flex_1().truncate().child(entry.name.clone())),
+                                        ),
                                         "queueItem",
-                                        json!(index),
-                                        true,
-                                        cx,
-                                    ))
+                                        &entry.name,
+                                        (active && ui.loaded).then_some(ui.duration),
+                                    )
+                                };
+                                let name = gpui::SharedString::from(name.clone());
+                                // A virtual row must fit the list before its label can ellipsize.
+                                let mut item = item.w_full().h(px(34.)).child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_ellipsis_middle()
+                                        .child(name.clone()),
+                                );
+                                if history {
+                                    let entry = &ui.history[index];
+                                    item = item.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.))
+                                            .text_color(palette.muted)
+                                            .child(format!(
+                                                "{} / {}",
+                                                time(entry.position),
+                                                time(entry.duration)
+                                            )),
+                                    );
                                 }
+                                Some(
+                                    this.with_media_details(
+                                        command(item, action, json!(index), true, cx),
+                                        MediaDetails {
+                                            name,
+                                            path: this
+                                                .controller
+                                                .playlist_path(history, index)
+                                                .map(ToOwned::to_owned),
+                                            duration_ms: duration
+                                                .map(|s| (s * 1000.).round() as u64),
+                                            size: None,
+                                        },
+                                        cx,
+                                    ),
+                                )
                             })
                             .collect()
                     }),
@@ -282,8 +313,7 @@ impl PlayerView {
                 cx,
             ))
         };
-        div()
-            .absolute()
+        self.playback_panel_shell(palette.playback_panel)
             .right(if width < COMPACT_WIDTH {
                 px(10.)
             } else {
@@ -292,11 +322,6 @@ impl PlayerView {
             .top(px(52. + slide))
             .bottom(panel_bottom(width, 122.) - px(slide))
             .w(px(396.).min(width - px(20.)))
-            .rounded(px(14.))
-            .bg(palette.strong)
-            .border_1()
-            .border_color(palette.line)
-            .occlude()
             .flex()
             .flex_col()
             .gap_2()
@@ -389,8 +414,12 @@ impl PlayerView {
                     self.track_options(cx),
                 ),
             };
-        div()
-            .absolute()
+        let background = if matches!(panel, MediaPanel::Tracks) {
+            self.track_panel_background()
+        } else {
+            palette.playback_panel
+        };
+        self.playback_panel_shell(background)
             .left(if viewport.width < COMPACT_WIDTH {
                 px(10.)
             } else {
@@ -399,15 +428,6 @@ impl PlayerView {
             .bottom(bottom)
             .opacity(motion.target().alpha())
             .w(px(width).min(viewport.width - px(20.)))
-            .rounded(px(14.))
-            .bg(if matches!(panel, MediaPanel::Tracks) {
-                self.track_panel_background()
-            } else {
-                palette.transport
-            })
-            .border_1()
-            .border_color(palette.line)
-            .occlude()
             .p_3()
             .child(
                 div()

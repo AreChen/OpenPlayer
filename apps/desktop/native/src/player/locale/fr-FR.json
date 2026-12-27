@@ -61,7 +61,7 @@
     "reset": "Réinitialiser",
     "remember": "Mémoriser la fenêtre vide",
     "rememberHint": "Mémorise les déplacements et tailles avant ouverture. L’ajustement vidéo reste actif.",
-    "panelOpacity": "Opacité des panneaux d’extensions",
+    "panelOpacity": "Opacité des panneaux de lecture et d’extensions",
     "undo": "Annuler",
     "redo": "Rétablir",
     "save": "Enregistrer et appliquer",
@@ -841,7 +841,7 @@
       "languageDescription": "Suivre la langue du système ou choisir une langue d’affichage fixe",
       "chrome": "Commandes de fenêtre",
       "titlebarOpacity": "Opacité du fond de la barre de titre",
-      "transportOpacity": "Opacité du fond des commandes de lecture et des panneaux d’extensions",
+      "transportOpacity": "Opacité du fond de la barre de lecture",
       "languages": {
         "system": "Automatique",
         "en-US": "English",

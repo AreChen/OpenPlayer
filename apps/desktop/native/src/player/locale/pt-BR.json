@@ -61,7 +61,7 @@
     "reset": "Restaurar padrões",
     "remember": "Lembrar posição e tamanho da janela vazia",
     "rememberHint": "Salva alterações antes de abrir um vídeo. O ajuste automático continua ativo.",
-    "panelOpacity": "Opacidade do painel de plugins",
+    "panelOpacity": "Opacidade dos painéis de reprodução e plugins",
     "undo": "Desfazer",
     "redo": "Refazer",
     "save": "Salvar e aplicar",
@@ -841,7 +841,7 @@
       "languageDescription": "Seguir o idioma do sistema ou selecionar um idioma fixo",
       "chrome": "Controles da janela",
       "titlebarOpacity": "Opacidade do fundo da barra de título",
-      "transportOpacity": "Opacidade do fundo dos controles de reprodução e painéis de plugins",
+      "transportOpacity": "Opacidade do fundo da barra de reprodução",
       "languages": {
         "system": "Automático",
         "en-US": "English",

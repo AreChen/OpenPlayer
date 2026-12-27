@@ -129,6 +129,32 @@ pub(in crate::player) fn tokens(bundle: &ThemeBundle) -> HashMap<String, String>
 mod tests {
     use super::*;
     #[test]
+    fn playback_panels_inherit_bar_color_and_allow_independent_opacity() {
+        use super::super::Palette;
+        let mut theme = ThemeBundle::default();
+        theme
+            .theme
+            .colors
+            .insert("transport".into(), "#123456".into());
+        theme.theme.controls.transport_opacity = Some(0.45);
+        let palette = Palette::new(Some(&tokens(&theme)), 0.8, 0.7);
+        assert_eq!(palette.playback_panel, palette.transport);
+
+        for alpha in [0., 0.7, 1.] {
+            theme.theme.controls.panel_opacity = Some(alpha);
+            let updated = Palette::new(Some(&tokens(&theme)), 0.8, 0.7);
+            assert_eq!(updated.transport, palette.transport);
+            assert_eq!(
+                updated.playback_panel,
+                gpui::Rgba {
+                    a: alpha,
+                    ..palette.transport
+                }
+            );
+        }
+    }
+
+    #[test]
     fn follows_system_and_returns_to_a_readable_builtin() {
         let list = builtins();
         let c = Choice {

@@ -111,7 +111,7 @@ Install the resulting `example.ui.gallery.opplugin` in a development profile. Op
 
 ### Panel background opacity in 3.1
 
-In-player plugin panels inherit **Settings → Appearance → Background opacity for playback controls and plugin panels** (70% by default). All official plugins must omit the top-level manifest field `panelOpacity` so users can adjust them together.
+In-player plugin panels share **Settings → Appearance → Playback and plugin panel opacity** with the playlist, history and playback menus. Without a user or theme override, these panels follow the playback bar opacity (70% by default). All official plugins must omit the top-level manifest field `panelOpacity` so users can adjust them together.
 
 Third-party plugins should inherit the setting unless a panel needs a fixed background for readability. For a fixed 75% background, add `"panelOpacity": 0.75` at the manifest root and set `minimumHostVersion` to `"3.1.0"` or later. The [manifest validator](../../crates/openplayer-plugin-sdk/src/manifest.rs) accepts numbers from `0` (transparent) through `1` (opaque), inclusive. The override requires no additional permission.
 

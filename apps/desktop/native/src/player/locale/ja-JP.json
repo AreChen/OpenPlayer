@@ -61,7 +61,7 @@
     "reset": "既定に戻す",
     "remember": "空のウィンドウの配置を記憶",
     "rememberHint": "動画を開く前の移動やサイズ変更を記憶します。動画は自動調整されます。",
-    "panelOpacity": "プラグインパネルの不透明度",
+    "panelOpacity": "再生・プラグインパネルの不透明度",
     "undo": "元に戻す",
     "redo": "やり直す",
     "save": "保存して適用",
@@ -841,7 +841,7 @@
       "languageDescription": "システム言語に合わせるか、表示言語を指定します",
       "chrome": "ウィンドウ操作",
       "titlebarOpacity": "タイトルバーの背景の不透明度",
-      "transportOpacity": "再生コントロールとプラグインパネルの背景の不透明度",
+      "transportOpacity": "再生バーの背景の不透明度",
       "languages": {
         "system": "自動",
         "en-US": "English",

@@ -161,7 +161,7 @@ impl View<'_, '_> {
         } else {
             let bg = match e.scene {
                 1 => p.menu,
-                2 => p.plugin_panel,
+                2 => p.playback_panel,
                 _ => p.card,
             };
             stack().flex_1().p_3().justify_center().child(

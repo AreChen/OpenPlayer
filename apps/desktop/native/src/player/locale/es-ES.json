@@ -61,7 +61,7 @@
     "reset": "Restaurar valores",
     "remember": "Recordar ventana vacía",
     "rememberHint": "Guarda los cambios antes de abrir el vídeo. Los vídeos se siguen ajustando.",
-    "panelOpacity": "Opacidad del panel de complementos",
+    "panelOpacity": "Opacidad de los paneles de reproducción y complementos",
     "undo": "Deshacer",
     "redo": "Rehacer",
     "save": "Guardar y aplicar",
@@ -841,7 +841,7 @@
       "languageDescription": "Selecciona el idioma de visualización de la aplicación",
       "chrome": "Controles de ventana",
       "titlebarOpacity": "Opacidad del fondo de la barra de título",
-      "transportOpacity": "Opacidad del fondo de los controles de reproducción y los paneles de plugins",
+      "transportOpacity": "Opacidad del fondo de la barra de reproducción",
       "languages": {
         "system": "Automático",
         "en-US": "English",

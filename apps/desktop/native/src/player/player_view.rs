@@ -10,6 +10,8 @@ mod opening;
 mod power;
 pub(super) use opening::FileRequest;
 pub(super) mod controls;
+mod media_details;
+pub(super) use media_details::MediaDetails;
 mod media_properties;
 mod mini_player;
 mod monitor;
@@ -168,6 +170,7 @@ pub(super) struct PlayerView {
     market_search: search_box::SearchBox,
     quick_open: Option<QuickOpen>,
     private_covers: quick_open::PrivateCovers,
+    media_details: media_details::DetailCache,
     media_properties: Option<MediaProperties>,
     media_properties_task: Option<Task<()>>,
     restore_quick_focus: bool,
@@ -411,6 +414,7 @@ impl PlayerView {
             market_search: search_box::SearchBox::new(true, cx),
             quick_open: None,
             private_covers: Default::default(),
+            media_details: Default::default(),
             media_properties: None,
             media_properties_task: None,
             restore_quick_focus: false,
@@ -758,6 +762,11 @@ impl PlayerView {
         let refresh_monitor = self.update_monitor(&state, transition);
         self.playback_clock.update(&state);
         let view_events = self.guest_events(&state);
+        if self.ui.incognito != state.incognito
+            || (self.ui.playlist && !state.playlist && self.quick_open.is_none())
+        {
+            self.media_details = Default::default();
+        }
         if self.ui.incognito != state.incognito {
             self.private_covers = Default::default();
             self.reset_quick_previews(cx);

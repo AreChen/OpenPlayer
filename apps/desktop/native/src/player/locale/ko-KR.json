@@ -61,7 +61,7 @@
     "reset": "기본값 복원",
     "remember": "빈 창 배치 기억",
     "rememberHint": "영상을 열기 전의 이동과 크기 변경을 저장합니다. 영상은 자동으로 맞춥니다.",
-    "panelOpacity": "플러그인 패널 불투명도",
+    "panelOpacity": "재생 및 플러그인 패널 불투명도",
     "undo": "실행 취소",
     "redo": "다시 실행",
     "save": "저장 및 적용",
@@ -841,7 +841,7 @@
       "languageDescription": "시스템 언어를 따르거나 표시 언어를 지정하세요",
       "chrome": "창 컨트롤",
       "titlebarOpacity": "제목 표시줄 배경 불투명도",
-      "transportOpacity": "재생 컨트롤 및 플러그인 패널 배경 불투명도",
+      "transportOpacity": "재생 바 배경 불투명도",
       "languages": {
         "system": "자동",
         "en-US": "English",

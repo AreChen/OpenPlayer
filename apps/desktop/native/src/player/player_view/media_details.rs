@@ -13,7 +13,7 @@ use gpui::{
 };
 use tokio::sync::Mutex;
 
-use super::{super::Entry, grid::duration_label};
+use super::PlayerView;
 use crate::{
     media_paths::local_disk_path,
     player::{
@@ -23,10 +23,36 @@ use crate::{
     },
 };
 
-// Only the active browser owns these summaries. Serialize probes even when
-// the pointer leaves while libmpv is still reading the previous file.
+/// The title and any already-known fields render immediately. Only local
+/// playable files supply a path for a deferred metadata probe.
+pub(in crate::player) struct MediaDetails {
+    pub name: SharedString,
+    pub path: Option<PathBuf>,
+    pub duration_ms: Option<u64>,
+    pub size: Option<u64>,
+}
+
+pub(super) fn duration_label(ms: u64) -> Option<String> {
+    if ms == 0 {
+        return None;
+    }
+    let seconds = (ms / 1000).max(1);
+    Some(if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    })
+}
+
+// Serialize probes across the browser, playlist and recent items. Drop the
+// summaries when the last panel closes or the privacy mode changes.
 #[derive(Clone, Default)]
-pub(in crate::player::player_view::quick_open) struct DetailCache(Arc<Mutex<VecDeque<Cached>>>);
+pub(super) struct DetailCache(Arc<Mutex<VecDeque<Cached>>>);
 
 struct Cached {
     path: PathBuf,
@@ -105,67 +131,74 @@ impl DetailCache {
     }
 }
 
-pub(super) fn with_details(
-    card: Stateful<Div>,
-    entry: &Entry,
-    duration_ms: Option<u64>,
-    palette: Palette,
-    cache: &DetailCache,
-    owner: gpui::EntityId,
-) -> Stateful<Div> {
-    let name = entry.name.clone();
-    let size = entry.size;
-    let media = entry.kind.is_media().then(|| entry.path.clone());
-    let cache = cache.clone();
-    // Keep the whole picture available for horizontal scrubbing.
-    let bounds = Rc::new(Cell::new(Bounds::default()));
-    let measured = bounds.clone();
-    card.child(
-        canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
-            .absolute()
-            .inset_0(),
-    )
-    .tooltip_show_delay(Duration::from_millis(480))
-    .tooltip(move |window, cx| {
-        // In an idle virtualized list (e.g. audio only) no preview frame
-        // will invalidate the retained owner when a tooltip becomes ready.
-        cx.notify(owner);
-        let mut target = bounds.get();
-        target.origin.x = window
-            .mouse_position()
-            .x
-            .min((target.right() - px(324.)).max(target.left()));
-        cx.new(|cx| {
-            let job = media.clone().map(|path| {
-                let cache = cache.clone();
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { cache.lookup(&path).await });
-                cx.spawn(async move |tooltip: gpui::WeakEntity<Details>, cx| {
-                    if let Some(mut summary) = work.await {
-                        let _ = tooltip.update(cx, |tip, cx| {
-                            summary.duration_ms = summary.duration_ms.or(tip.summary.duration_ms);
-                            tip.summary = summary;
-                            cx.notify();
-                            gpui::App::notify(cx, owner);
-                        });
-                    }
-                })
-            });
-            Details {
-                target,
-                name: name.clone(),
-                palette,
-                summary: Summary {
-                    duration_ms,
-                    size,
-                    ..Default::default()
-                },
-                _job: job,
-            }
+impl PlayerView {
+    pub(in crate::player) fn with_media_details(
+        &self,
+        card: Stateful<Div>,
+        details: MediaDetails,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let MediaDetails {
+            name,
+            size,
+            path: media,
+            duration_ms,
+        } = details;
+        let owner = cx.entity_id();
+        let palette = self.palette;
+        let cache = self.media_details.clone();
+        // Keep the whole picture available for horizontal scrubbing.
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        card.child(
+            canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .tooltip_show_delay(Duration::from_millis(480))
+        .tooltip(move |window, cx| {
+            // In an idle virtualized list (e.g. audio only) no preview frame
+            // will invalidate the retained owner when a tooltip becomes ready.
+            cx.notify(owner);
+            let mut target = bounds.get();
+            target.origin.x = window
+                .mouse_position()
+                .x
+                .min((target.right() - px(324.)).max(target.left()));
+            cx.new(|cx| {
+                let job = media.clone().map(|path| {
+                    let cache = cache.clone();
+                    let work = cx
+                        .background_executor()
+                        .spawn(async move { cache.lookup(&path).await });
+                    cx.spawn(async move |tooltip: gpui::WeakEntity<Details>, cx| {
+                        if let Some(mut summary) = work.await {
+                            let _ = tooltip.update(cx, |tip, cx| {
+                                summary.duration_ms =
+                                    summary.duration_ms.or(tip.summary.duration_ms);
+                                summary.size = summary.size.or(tip.summary.size);
+                                tip.summary = summary;
+                                cx.notify();
+                                gpui::App::notify(cx, owner);
+                            });
+                        }
+                    })
+                });
+                Details {
+                    target,
+                    name: name.clone(),
+                    palette,
+                    summary: Summary {
+                        duration_ms,
+                        size,
+                        ..Default::default()
+                    },
+                    _job: job,
+                }
+            })
+            .into()
         })
-        .into()
-    })
+    }
 }
 
 struct Details {

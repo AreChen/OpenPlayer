@@ -1,4 +1,3 @@
-mod details;
 mod entry_menu;
 mod grid;
 mod navigation;
@@ -17,7 +16,6 @@ use crate::player::{
     window_layout::COMPACT_WIDTH,
 };
 
-pub(super) use details::DetailCache;
 pub(super) use entry_menu::QuickEntryContext;
 pub(super) use toolbar::ToolbarMenu;
 

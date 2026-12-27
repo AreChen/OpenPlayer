@@ -61,7 +61,7 @@
     "reset": "Zurücksetzen",
     "remember": "Leeres Fenster merken",
     "rememberHint": "Merkt Änderungen vor dem Öffnen eines Videos. Videos werden weiterhin automatisch angepasst.",
-    "panelOpacity": "Deckkraft der Plugin-Leiste",
+    "panelOpacity": "Deckkraft der Wiedergabe- und Plugin-Panels",
     "undo": "Rückgängig",
     "redo": "Wiederholen",
     "save": "Speichern und anwenden",
@@ -841,7 +841,7 @@
       "languageDescription": "Systemsprache übernehmen oder eine feste Anzeigesprache wählen",
       "chrome": "Fenstersteuerung",
       "titlebarOpacity": "Hintergrunddeckkraft der Titelleiste",
-      "transportOpacity": "Hintergrunddeckkraft der Wiedergabesteuerung und Plugin-Fenster",
+      "transportOpacity": "Hintergrunddeckkraft der Wiedergabeleiste",
       "languages": {
         "system": "Automatisch",
         "en-US": "English",

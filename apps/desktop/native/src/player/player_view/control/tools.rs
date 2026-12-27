@@ -25,7 +25,7 @@ impl PlayerView {
             "tracks":tracks,"queueIndex":ui.queue_index,"queueSize":ui.queue.len(),"subtitleDelay":ui.subtitle_delay,
             "videoFill":ui.video_fill,"softwareDecode":ui.software_decode,"language":ui.language,"quietKeyboard":ui.quiet_keyboard,
             "titlebarOpacity":self.palette.titlebar.a,"transportOpacity":self.palette.transport.a,
-            "panelOpacity":self.palette.plugin_panel.a,"rememberLayout":ui.layout.enabled,"theme":ui.theme_id,
+            "panelOpacity":self.palette.playback_panel.a,"rememberLayout":ui.layout.enabled,"theme":ui.theme_id,
             "monitorVisible":self.monitor_visible()})
     }
     pub(super) fn control_command(

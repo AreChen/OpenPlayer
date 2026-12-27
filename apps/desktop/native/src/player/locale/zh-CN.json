@@ -61,7 +61,7 @@
     "reset": "恢复默认",
     "remember": "记住空白窗口布局",
     "rememberHint": "未打开视频时移动或调整窗口即可自动记忆。播放视频时仍按画面比例适配。",
-    "panelOpacity": "插件面板不透明度",
+    "panelOpacity": "播放与插件面板不透明度",
     "undo": "撤销",
     "redo": "重做",
     "save": "保存并应用",
@@ -841,7 +841,7 @@
       "languageDescription": "自动跟随系统语言，也可以固定显示语言",
       "chrome": "窗口控件",
       "titlebarOpacity": "标题栏背景不透明度",
-      "transportOpacity": "播放控件与插件面板背景不透明度",
+      "transportOpacity": "播放栏背景不透明度",
       "languages": {
         "system": "自动",
         "en-US": "English",

@@ -142,7 +142,7 @@ impl PlayerView {
                 let current = match name {
                     "titlebarOpacity" => p.titlebar.a as f64,
                     "transportOpacity" => p.transport.a as f64,
-                    "panelOpacity" => p.plugin_panel.a as f64,
+                    "panelOpacity" => p.playback_panel.a as f64,
                     _ => r.current.as_f64().unwrap_or_default(),
                 }
                 .clamp(min, max);

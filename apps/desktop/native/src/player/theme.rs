@@ -189,7 +189,7 @@ pub(super) struct Palette {
     pub shadow: f32,
     pub track: f32,
     pub knob: f32,
-    pub plugin_panel: Rgba,
+    pub playback_panel: Rgba,
 }
 
 impl Palette {
@@ -293,7 +293,7 @@ impl Palette {
             shadow: metric("shadow", 9.),
             track: metric("trackHeight", 4.),
             knob: metric("thumbSize", 10.),
-            plugin_panel: Rgba {
+            playback_panel: Rgba {
                 a: metric("panelOpacity", transport.a),
                 ..transport
             },
