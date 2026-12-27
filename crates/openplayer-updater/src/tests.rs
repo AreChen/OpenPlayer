@@ -241,9 +241,14 @@ fn rejects_corrupted_or_interrupted_downloads_and_removes_partial_files() {
 fn reports_an_offline_feed_as_an_error() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let source = Source::local(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    drop(listener);
-
+    // Reserve the port so a parallel release fixture cannot claim it between
+    // bind and connect. Disconnect without sending an HTTP response.
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        drop(stream);
+    });
     assert!(check_from([2, 0, 0], Target::LinuxAppImage, "x86_64", source).is_err());
+    server.join().unwrap();
 }
 
 #[test]
