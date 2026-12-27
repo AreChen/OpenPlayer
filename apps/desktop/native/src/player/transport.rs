@@ -148,7 +148,7 @@ impl PlayerView {
             .rounded(px(14.))
             .px(px(if compact { 8. } else { 14. }))
             .py(px(if compact { 8. } else { 12. }))
-            .bg(palette.transport)
+            .map(|panel| super::widgets::chrome_fill(panel, palette.transport, window))
             .occlude()
             .child(timeline)
             .child(

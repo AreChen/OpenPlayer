@@ -136,7 +136,7 @@ impl PlayerView {
             .rounded(px(11.))
             .border_1()
             .border_color(p.line)
-            .bg(p.transport)
+            .map(|panel| crate::player::widgets::chrome_fill(panel, p.transport, window))
             .p_3()
             .text_color(p.text)
             .text_size(px(if compact { 11. } else { 12. }))

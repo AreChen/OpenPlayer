@@ -261,7 +261,7 @@ impl PlayerView {
                 return None;
             }
             return Some(
-                caption_strip(palette, 52.).child(
+                caption_strip(palette, 52., window).child(
                     tooltip(
                         caption("arrowLeft", palette),
                         self.ui.label("plugins.expandGuest"),

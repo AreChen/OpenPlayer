@@ -281,6 +281,8 @@ impl Worker {
         let mpv = Arc::new(openplayer_backend_mpv::create_viewport(self.network)?);
         // The non-Send renderer never leaves this thread and drops before mpv.
         let (mut render, mut updates) = self.renderer(mpv.clone())?;
+        #[cfg(target_os = "macos")]
+        let mut rotation = openplayer_backend_mpv::SoftwareRotation::default();
         mpv.command("loadfile", &[&self.source, "replace"])?;
         let mut active = Desired::default();
         let mut resume = if self.network {
@@ -362,7 +364,11 @@ impl Worker {
                 }
             }
             match mpv.wait_event(0.) {
+                #[cfg(target_os = "macos")]
+                Some(Ok(Event::VideoReconfig)) => rotation.sync(&mpv)?,
                 Some(Ok(Event::FileLoaded)) => {
+                    #[cfg(target_os = "macos")]
+                    rotation.sync(&mpv)?;
                     loaded = true;
                     if resume > 0 {
                         if !mpv.get_property::<bool>("seekable").unwrap_or(false) {

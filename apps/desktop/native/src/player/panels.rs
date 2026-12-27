@@ -25,16 +25,21 @@ fn menu_divider(p: super::theme::Palette) -> gpui::AnyElement {
 }
 
 impl PlayerView {
-    pub(super) fn playback_panel_shell(&self, background: gpui::Rgba) -> Div {
+    pub(super) fn playback_panel_shell(&self, background: gpui::Rgba, window: &Window) -> Div {
         div()
             .absolute()
             .rounded(px(14.))
-            .bg(background)
             .border_1()
             .border_color(self.palette.line)
             // GPUI paints the shadow under the entire fill. It would darken
             // translucent video overlays even at zero background opacity.
-            .when(background.a >= 1., |el| el.shadow(self.palette.elevation()))
+            .map(|panel| {
+                if background.a >= 1. {
+                    panel.bg(background).shadow(self.palette.elevation())
+                } else {
+                    super::widgets::chrome_fill(panel, background, window)
+                }
+            })
             .occlude()
     }
 
@@ -313,7 +318,7 @@ impl PlayerView {
                 cx,
             ))
         };
-        self.playback_panel_shell(palette.playback_panel)
+        self.playback_panel_shell(palette.playback_panel, window)
             .right(if width < COMPACT_WIDTH {
                 px(10.)
             } else {
@@ -419,7 +424,7 @@ impl PlayerView {
         } else {
             palette.playback_panel
         };
-        self.playback_panel_shell(background)
+        self.playback_panel_shell(background, window)
             .left(if viewport.width < COMPACT_WIDTH {
                 px(10.)
             } else {

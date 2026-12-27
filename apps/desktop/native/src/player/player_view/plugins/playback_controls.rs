@@ -896,7 +896,7 @@ impl PlayerView {
             PlaybackControlPopup::Plugin { id, .. } => self.plugin_panel_background(id),
         };
         Some(
-            self.playback_panel_shell(color)
+            self.playback_panel_shell(color, window)
                 .right(side)
                 .bottom(bottom - px(motion.target().y_px()))
                 .opacity(motion.target().alpha())

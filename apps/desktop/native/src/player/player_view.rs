@@ -1482,7 +1482,7 @@ impl PlayerView {
                 }
             })),
         );
-        caption_strip(palette, 10.)
+        caption_strip(palette, 10., window)
             .child(
                 div()
                     .id("titlebar-actions")
@@ -1898,6 +1898,10 @@ impl Render for PlayerView {
             && let Some(frame) = self.renderer.as_ref().and_then(VideoRenderer::frame)
         {
             overlay = overlay.child(gpui::img(frame).absolute().inset_0().size_full());
+            #[cfg(target_os = "macos")]
+            if window.scale_factor() == 1. && !window.is_fullscreen() {
+                overlay = overlay.child(super::unix_window::video_corners());
+            }
         }
         let grid = self.video_grid(window, cx);
         let wall_open = grid.is_some();
@@ -2197,7 +2201,7 @@ fn motion(
     super::motion::request_frame(state.sample(transition, now, reduced), window)
 }
 
-fn caption_strip(palette: Palette, top: f32) -> Div {
+fn caption_strip(palette: Palette, top: f32, window: &Window) -> Div {
     div()
         .absolute()
         .top(px(top))
@@ -2206,7 +2210,7 @@ fn caption_strip(palette: Palette, top: f32) -> Div {
         .flex()
         .rounded(px(9.))
         .overflow_hidden()
-        .bg(palette.titlebar)
+        .map(|panel| super::widgets::chrome_fill(panel, palette.titlebar, window))
         .occlude()
 }
 

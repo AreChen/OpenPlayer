@@ -11,13 +11,14 @@ The [theme SDK](../plugins/native-sdk.md#static-themes-and-icon-packs-37) descri
 | Platform | Video presentation | Installed update |
 | --- | --- | --- |
 | Windows | D3D11 swap chain composed with the GPUI window | The verified NSIS installer closes the matching installation, updates silently and relaunches it on success. |
-| macOS | libmpv software render buffer uploaded into the GPUI scene | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
+| macOS | A dedicated software render thread delivers the latest libmpv frame to GPUI | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
 | Linux | The same frame upload in a GPUI X11 or Wayland window | The Debian package uses apt with PolicyKit. The AppImage is replaced atomically. The player restarts after installation. |
 
 The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. The Linux and macOS packages ship the unified native interface starting with 2.0.1. [Updater](../../crates/openplayer-updater/src/lib.rs) · [2.0.1 release notes](../releases/v2.0.1.md)
 
 ## Changing playback code
 
+- On macOS the [render worker](../../apps/desktop/native/src/player/video_unix/macos.rs) owns the main software context. Window resizes and frame notifications are coalesced. GPUI only consumes matching frames and owns image lifetimes. Do not wait for a GPUI paint to service mpv. Software contexts disable VO rotation before loading: libmpv 0.41 can crop an unrotated buffer with rotated dimensions. A named video filter applies quarter turns before scaling, independently of preview selection filters.
 - [openplayer-media](../../crates/openplayer-media/src/lib.rs) defines media entries, tracks and clock samples. [openplayer-core](../../crates/openplayer-core/src/lib.rs) owns playback commands, queue navigation, clock decisions, pending seeks, end-of-file transitions and session privacy. Test both with `cargo test --locked -p openplayer-core -p openplayer-media` without GPUI or libmpv.
 - [openplayer-backend-mpv](../../crates/openplayer-backend-mpv/src/lib.rs) configures the main mpv instance, translates file options, batches notifications and samples playback properties. It owns [native link discovery](../../crates/openplayer-backend-mpv/build.rs). The desktop still uses mpv directly for playback controls, subtitle selection, capture and previews.
 - [PlayerView](../../apps/desktop/native/src/player/player_view.rs) requests the main instance on demand and attaches the renderer before passing the handle to the [controller](../../apps/desktop/native/src/player/controller.rs). Resume a replacement after it loads, as keep-open can still pause the outgoing file. On stop, cancel render notifications and detach the renderer before releasing the playback core. The [render context](../../crates/openplayer-renderer/src/lib.rs) unregisters its callback before freeing the context.

@@ -1,6 +1,55 @@
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(target_os = "macos")]
+pub(super) fn video_corners() -> impl gpui::IntoElement {
+    use gpui::{Bounds, BoxShadow, ContentMask, Styled, canvas, point, px, size};
+    use objc2_foundation::NSProcessInfo;
+
+    // Leave the window mask, shadow and resize handles to AppKit. Soften
+    // only the four small patches where bright video meets the native curve.
+    static CORNER: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        if NSProcessInfo::processInfo()
+            .operatingSystemVersion()
+            .majorVersion
+            >= 26
+        {
+            20.
+        } else {
+            10.
+        }
+    });
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            // AppKit uses a continuous curve. Place the circular fade
+            // outside the straight sides so there is no second outline.
+            let reach = px(*CORNER);
+            let radius = reach + px(4.);
+            let edge = BoxShadow::new(px(0.), px(0.), gpui::rgba(0x0000009a).into())
+                .spread_radius(px(1.25))
+                .blur_radius(px(1.))
+                .inset();
+            for x in [bounds.left(), bounds.right() - reach] {
+                for y in [bounds.top(), bounds.bottom() - reach] {
+                    let mask = ContentMask {
+                        bounds: Bounds::new(point(x, y), size(reach, reach)),
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        window.paint_inset_shadows(
+                            bounds.dilate(px(3.)),
+                            radius.into(),
+                            std::slice::from_ref(&edge),
+                        );
+                    });
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 pub(super) fn set_above(window: &Window, above: bool) -> anyhow::Result<()> {
     let handle = HasWindowHandle::window_handle(window)
         .map_err(|error| anyhow::anyhow!("OpenPlayer window handle is unavailable: {error}"))?

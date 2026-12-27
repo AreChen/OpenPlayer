@@ -25,6 +25,8 @@ pub fn create_d3d11_player() -> libmpv2::Result<Mpv> {
 fn primary(interop: Option<&str>) -> libmpv2::Result<Mpv> {
     let mpv = Mpv::with_initializer(|init| {
         init.set_option("vo", "libmpv")?;
+        #[cfg(target_os = "macos")]
+        init.set_option("video-rotate", "no")?;
         if let Some(backend) = interop {
             let _ = init.set_option("gpu-hwdec-interop", backend);
             // With config disabled, ~~cache may have no absolute expansion.
@@ -65,6 +67,8 @@ fn primary(interop: Option<&str>) -> libmpv2::Result<Mpv> {
 /// direct decoding once its dedicated D3D11 render context is available.
 pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
     Mpv::with_initializer(|init| {
+        #[cfg(target_os = "macos")]
+        init.set_option("video-rotate", "no")?;
         for (key, value) in [
             ("vo", "libmpv"),
             ("config", "no"),
@@ -153,6 +157,38 @@ pub fn loadfile(mpv: &Mpv, media: &Media, resume: f64) -> libmpv2::Result<()> {
         }
         Some(options) => mpv.command("loadfile", &[&media.source, "replace", &options]),
         None => mpv.command("loadfile", &[&media.source, "replace"]),
+    }
+}
+
+// libmpv 0.41 advertises rotation even for its software renderer. Its crop
+// rectangle then uses the rotated dimensions against the unrotated image.
+// Keep the VO transform disabled and rotate pixels before scaling and OSD.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct SoftwareRotation(i64);
+
+#[cfg(target_os = "macos")]
+impl SoftwareRotation {
+    pub fn sync(&mut self, mpv: &Mpv) -> libmpv2::Result<()> {
+        let angle = mpv
+            .get_property::<i64>("current-tracks/video/demux-rotation")
+            .or_else(|_| mpv.get_property::<i64>("video-dec-params/rotate"))
+            .unwrap_or_default()
+            .rem_euclid(360);
+        if angle == self.0 {
+            return Ok(());
+        }
+        match angle {
+            90 => mpv.command("vf", &["add", "@op-rotate:lavfi=[transpose=clock]"])?,
+            180 => mpv.command("vf", &["add", "@op-rotate:lavfi=[hflip,vflip]"])?,
+            270 => mpv.command("vf", &["add", "@op-rotate:lavfi=[transpose=cclock]"])?,
+            _ if matches!(self.0, 90 | 180 | 270) => {
+                mpv.command("vf", &["remove", "@op-rotate"])?
+            }
+            _ => {}
+        }
+        self.0 = angle;
+        Ok(())
     }
 }
 

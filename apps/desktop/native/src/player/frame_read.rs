@@ -27,6 +27,8 @@ pub(super) struct Decoder {
     stride: usize,
     started: bool,
     loaded: bool,
+    #[cfg(target_os = "macos")]
+    rotation: openplayer_backend_mpv::SoftwareRotation,
 }
 
 impl Decoder {
@@ -36,6 +38,8 @@ impl Decoder {
         }
         let stride = (width * 4).next_multiple_of(64);
         let mpv = Mpv::with_initializer(|init| {
+            #[cfg(target_os = "macos")]
+            init.set_option("video-rotate", "no")?;
             for (key, value) in [
                 ("vo", "libmpv"),
                 ("config", "no"),
@@ -77,6 +81,8 @@ impl Decoder {
             size: [width as i32, height as i32],
             started: false,
             loaded: false,
+            #[cfg(target_os = "macos")]
+            rotation: Default::default(),
         })
     }
 
@@ -110,7 +116,11 @@ impl Decoder {
                 match event.event_id {
                     sys::mpv_event_id_MPV_EVENT_NONE => break,
                     sys::mpv_event_id_MPV_EVENT_START_FILE => self.started = true,
-                    sys::mpv_event_id_MPV_EVENT_FILE_LOADED if self.started => self.loaded = true,
+                    sys::mpv_event_id_MPV_EVENT_FILE_LOADED if self.started => {
+                        #[cfg(target_os = "macos")]
+                        self.rotation.sync(&self.mpv)?;
+                        self.loaded = true;
+                    }
                     sys::mpv_event_id_MPV_EVENT_END_FILE if self.started => {
                         bail!("no frame at requested time")
                     }
@@ -360,6 +370,22 @@ impl FrameRequest {
     }
 }
 
+// Writing into fixed-size rows lets LLVM interleave the three channels on
+// Apple Silicon without growing the vector one pixel at a time.
+#[cfg(target_os = "macos")]
+fn cropped_rgb(pixels: &[u8], stride: usize, crop: Crop, rgb: &mut Vec<[u8; 3]>) {
+    let width = crop.width as usize;
+    rgb.resize(width * crop.height as usize, [0; 3]);
+    for (y, dst) in rgb.chunks_exact_mut(width).enumerate() {
+        let start = (crop.y as usize + y) * stride + crop.x as usize * 4;
+        let src = pixels[start..start + width * 4].as_chunks::<4>().0;
+        for (out, &[b, g, r, _]) in dst.iter_mut().zip(src) {
+            *out = [r, g, b];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn cropped_rgb(pixels: &[u8], stride: usize, crop: Crop, rgb: &mut Vec<[u8; 3]>) {
     rgb.clear();
     for y in crop.y..crop.y + crop.height {
@@ -456,6 +482,94 @@ mod tests {
             rgb,
             [[22, 21, 20], [26, 25, 24], [38, 37, 36], [42, 41, 40]]
         );
+    }
+
+    #[test]
+    fn crop_matches_scalar_pixels_for_padded_and_unaligned_rows() {
+        let stride = 1984 * 4;
+        let data = (0..stride * 4)
+            .map(|i| (i ^ (i >> 7)) as u8)
+            .collect::<Vec<_>>();
+        let mut rgb = Vec::new();
+        for width in [1920, 1, 15, 16, 17, 65, 1878] {
+            let crop = Crop {
+                x: 3,
+                y: 1,
+                width,
+                height: 3,
+            };
+            cropped_rgb(&data, stride, crop, &mut rgb);
+            assert_eq!(rgb.len(), 3 * width as usize);
+            for (i, pixel) in rgb.iter().enumerate() {
+                let pos = stride * (1 + i / width as usize) + 4 * (3 + i % width as usize);
+                assert_eq!(*pixel, [data[pos + 2], data[pos + 1], data[pos]]);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires ffmpeg with -display_rotation"]
+    fn rotated_movies_keep_orientation_on_paused_seeks_and_replacements() -> Result<()> {
+        use std::process::Command;
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source.mov");
+        ensure!(
+            Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:s=128x64:r=10:d=2,drawbox=w=64:h=64:color=white:t=fill",
+                    "-c:v",
+                    "mpeg4"
+                ])
+                .arg(&source)
+                .status()?
+                .success()
+        );
+        let mut decoder = Decoder::new(128, 128).unwrap();
+        for angle in [90, 270, 180, 0, 90] {
+            let movie = dir.path().join(format!("{angle}.mov"));
+            ensure!(
+                Command::new("ffmpeg")
+                    .args([
+                        "-v",
+                        "error",
+                        "-y",
+                        "-display_rotation",
+                        &angle.to_string(),
+                        "-i"
+                    ])
+                    .arg(&source)
+                    .args(["-c", "copy"])
+                    .arg(&movie)
+                    .status()?
+                    .success()
+            );
+            let path = CString::new(movie.to_str().unwrap())?;
+            for options in [c"start=0.2,pause=yes", c"start=1.3,pause=yes"] {
+                assert!(decoder.begin(&path, options));
+                let now = Instant::now();
+                let (pixels, _) =
+                    decoder.next_frame(now, now + Duration::from_secs(3), &|| false)?;
+                let samples = [(44, 44), (84, 44), (44, 84), (84, 84)]
+                    .map(|(x, y)| pixels[4 * (128 * y + x)] > 128);
+                assert_eq!(
+                    samples,
+                    match angle {
+                        90 => [false, false, true, true],
+                        180 => [false, true, false, true],
+                        270 => [true, true, false, false],
+                        _ => [true, false, true, false],
+                    },
+                    "{angle} degrees at {options:?}"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
