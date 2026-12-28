@@ -219,6 +219,21 @@ fn cascade(rect: Rect, screen: &Screen) -> Rect {
     rect
 }
 
+/// Move a new window to its remembered place. GPUI asks for that position when it creates the
+/// window, but GNOME's window manager places a new X11 window itself unless told otherwise.
+#[cfg(target_os = "linux")]
+pub(in crate::player) fn settle(bounds: &WindowBounds, window: &Window) {
+    if let WindowBounds::Windowed(b) = bounds
+        && position_supported(window)
+    {
+        let _ = crate::player::unix_window::place(
+            window,
+            b.origin.x.into(),
+            b.origin.y.into(),
+            b.size.height.into(),
+        );
+    }
+}
 fn current<'a>(window: &Window, cx: &App, list: &'a [Screen]) -> Option<&'a Screen> {
     window
         .display(cx)
@@ -236,10 +251,17 @@ pub(in crate::player) fn snapshot(window: &Window, cx: &App) -> Option<Saved> {
     {
         return None;
     }
-    let bounds = match window.window_bounds() {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut bounds = match window.window_bounds() {
         WindowBounds::Windowed(b) | WindowBounds::Maximized(b) => b,
         _ => return None,
     };
+    #[cfg(target_os = "linux")]
+    if !window.is_maximized()
+        && let Ok(Some((x, y))) = crate::player::unix_window::origin(window)
+    {
+        bounds.origin = point(px(x), px(y));
+    }
     let list = screens(cx);
     capture(
         bounds.into(),

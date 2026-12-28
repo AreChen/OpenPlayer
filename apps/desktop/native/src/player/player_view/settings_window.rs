@@ -315,6 +315,9 @@ fn settings_options(requested: WindowPreferences, title: String, cx: &App) -> Wi
         window_min_size: Some(size(px(560.), px(390.))),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui::WindowDecorations::Client),
+        // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
+        #[cfg(target_os = "linux")]
+        app_id: Some("dev.openplayer.app".into()),
         #[cfg(target_os = "macos")]
         app_owns_titlebar_drag: true,
         titlebar: Some(TitlebarOptions {

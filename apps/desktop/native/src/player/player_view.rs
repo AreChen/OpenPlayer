@@ -17,6 +17,8 @@ mod mini_player;
 mod monitor;
 pub(super) mod plugins;
 mod quick_open;
+#[cfg(target_os = "linux")]
+mod resize_edges;
 pub(super) use quick_open::browser_cache_bytes;
 mod search_box;
 mod settings_window;
@@ -2108,7 +2110,10 @@ impl Render for PlayerView {
         {
             overlay = overlay.child(panel);
         }
-        root.child(deferred(overlay).priority(1))
+        let root = root.child(deferred(overlay).priority(1));
+        #[cfg(target_os = "linux")]
+        let root = root.children(resize_edges::edges(window));
+        root
     }
 }
 

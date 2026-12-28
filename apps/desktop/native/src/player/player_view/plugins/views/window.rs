@@ -70,6 +70,9 @@ impl PlayerView {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(300.), px(220.))),
+                // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
+                #[cfg(target_os = "linux")]
+                app_id: Some("dev.openplayer.app".into()),
                 titlebar: Some(TitlebarOptions {
                     title: Some(session.title.clone().into()),
                     ..Default::default()

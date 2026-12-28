@@ -270,6 +270,9 @@ fn run_player() -> Result<()> {
                 display_id,
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(gpui::WindowDecorations::Client),
+                // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
+                #[cfg(target_os = "linux")]
+                app_id: Some("dev.openplayer.app".into()),
                 #[cfg(target_os = "macos")]
                 app_owns_titlebar_drag: true,
                 window_min_size: Some(window_layout::minimum_size()),
@@ -283,6 +286,8 @@ fn run_player() -> Result<()> {
             move |window, cx| {
                 #[cfg(target_os = "macos")]
                 window.set_native_titlebar_visibility(false);
+                #[cfg(target_os = "linux")]
+                window_layout::placement::settle(&bounds, window);
                 #[cfg(windows)]
                 window_corners::attach_player(window);
                 let main_id = gpui::Window::window_handle(window).window_id();

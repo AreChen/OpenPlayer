@@ -106,27 +106,56 @@ fn set_level(handle: RawWindowHandle, above: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+fn x11_id(window: &Window) -> anyhow::Result<Option<u32>> {
+    Ok(match HasWindowHandle::window_handle(window)?.as_raw() {
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        RawWindowHandle::Xlib(h) => Some(u32::try_from(h.window)?),
+        _ => None,
+    })
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn place(window: &Window, x: f32, y: f32, _height: f32) -> anyhow::Result<()> {
     use x11rb::{
         connection::Connection,
+        properties::{WmSizeHints, WmSizeHintsSpecification},
         protocol::xproto::{ConfigureWindowAux, ConnectionExt},
     };
-    let xid = match HasWindowHandle::window_handle(window)?.as_raw() {
-        RawWindowHandle::Xcb(h) => h.window.get(),
-        RawWindowHandle::Xlib(h) => u32::try_from(h.window)?,
-        _ => return Ok(()),
+    let Some(xid) = x11_id(window)? else {
+        return Ok(());
     };
     let (conn, _) = x11rb::connect(None)?;
     let scale = window.scale_factor();
-    conn.configure_window(
-        xid,
-        &ConfigureWindowAux::new()
-            .x((x * scale).round() as i32)
-            .y((y * scale).round() as i32),
-    )?
-    .check()?;
+    let (x, y) = ((x * scale).round() as i32, (y * scale).round() as i32);
+    // Window managers such as GNOME's place a new window themselves unless its size hints say
+    // the position was chosen. Keep the other hints (minimum and maximum size) as they are.
+    let mut hints = WmSizeHints::get_normal_hints(&conn, xid)?
+        .reply()?
+        .unwrap_or_default();
+    hints.position = Some((WmSizeHintsSpecification::UserSpecified, x, y));
+    hints.set_normal_hints(&conn, xid)?.check()?;
+    conn.configure_window(xid, &ConfigureWindowAux::new().x(x).y(y))?
+        .check()?;
     conn.flush()?;
     Ok(())
+}
+
+/// Where the window is on the screen. Under a window manager that puts a frame around each
+/// window, GPUI's origin for an X11 window is relative to that frame, not to the screen.
+#[cfg(target_os = "linux")]
+pub(super) fn origin(window: &Window) -> anyhow::Result<Option<(f32, f32)>> {
+    use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
+    let Some(xid) = x11_id(window)? else {
+        return Ok(None);
+    };
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let at = conn.translate_coordinates(xid, root, 0, 0)?.reply()?;
+    let scale = window.scale_factor();
+    Ok(Some((
+        f32::from(at.dst_x) / scale,
+        f32::from(at.dst_y) / scale,
+    )))
 }
 
 #[cfg(target_os = "macos")]

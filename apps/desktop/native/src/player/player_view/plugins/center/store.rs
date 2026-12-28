@@ -225,6 +225,9 @@ impl PlayerView {
             window_min_size: Some(size(px(690.), px(460.))),
             #[cfg(target_os = "linux")]
             window_decorations: Some(gpui::WindowDecorations::Client),
+            // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
+            #[cfg(target_os = "linux")]
+            app_id: Some("dev.openplayer.app".into()),
             #[cfg(target_os = "macos")]
             app_owns_titlebar_drag: true,
             #[cfg(not(windows))]
