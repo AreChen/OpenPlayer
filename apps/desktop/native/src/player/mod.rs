@@ -257,7 +257,7 @@ fn run_player() -> Result<()> {
         // A dropdown fits the viewport. Keep it on its existing swap chain.
         gpui_base::set_popups_beyond_window(false, cx);
         let controller = Controller::new(Vec::new());
-        let (bounds, display_id) = window_layout::placement::launch(
+        let launch = window_layout::placement::launch(
             &controller.snapshot().layout,
             stream.is_some() || startup_files.is_some(),
             cx,
@@ -266,8 +266,8 @@ fn run_player() -> Result<()> {
             WindowOptions {
                 // A visible video must retain its presentation cadence after focus changes.
                 inactive_frame_interval: None,
-                window_bounds: Some(bounds),
-                display_id,
+                window_bounds: Some(launch.bounds),
+                display_id: launch.display_id,
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(gpui::WindowDecorations::Client),
                 // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
@@ -287,7 +287,7 @@ fn run_player() -> Result<()> {
                 #[cfg(target_os = "macos")]
                 window.set_native_titlebar_visibility(false);
                 #[cfg(target_os = "linux")]
-                window_layout::placement::settle(&bounds, window);
+                window_layout::placement::settle(&launch, window);
                 #[cfg(windows)]
                 window_corners::attach_player(window);
                 let main_id = gpui::Window::window_handle(window).window_id();

@@ -19,6 +19,14 @@ pub(super) mod plugins;
 mod quick_open;
 #[cfg(target_os = "linux")]
 mod resize_edges;
+
+/// Keep hit targets above overlays without adding a layout node. Server-decorated
+/// windows and platforms with native resize borders keep their existing frame.
+fn window_frame<T: gpui::ParentElement>(root: T, _window: &gpui::Window) -> T {
+    #[cfg(target_os = "linux")]
+    let root = root.children(resize_edges::edges(_window));
+    root
+}
 pub(super) use quick_open::browser_cache_bytes;
 mod search_box;
 mod settings_window;
@@ -126,6 +134,8 @@ pub(super) struct PlayerView {
     window_handle: AnyWindowHandle,
     manually_resized: Rc<Cell<bool>>,
     layout_changed: Rc<Cell<bool>>,
+    #[cfg(target_os = "linux")]
+    pending_layout: Option<Task<()>>,
     #[cfg(unix)]
     suppress_layout: Instant,
     #[cfg(unix)]
@@ -307,21 +317,15 @@ impl PlayerView {
             if let Some(renderer) = &mut view.renderer {
                 renderer.display_changed(window);
             }
-            if view.layout_changed.replace(false)
-                && view.ui.layout.enabled
-                && view.ui.media.is_none()
-                && !view.ui.loading
-                && !view.ui.loaded
-                && view.pending_files.is_none()
-                && !view.controller.has_queue()
-                && let Some(saved) = super::window_layout::placement::snapshot(window, cx)
-            {
-                view.controller
-                    .set_layout(super::window_layout::placement::Layout {
-                        enabled: true,
-                        saved: Some(saved),
-                    });
-                view.ui = view.controller.snapshot();
+            if view.layout_changed.replace(false) && view.can_save_layout() {
+                #[cfg(target_os = "linux")]
+                if super::window_layout::placement::position_supported(window) {
+                    view.defer_x11_layout(cx);
+                } else {
+                    view.save_layout(window, cx);
+                }
+                #[cfg(not(target_os = "linux"))]
+                view.save_layout(window, cx);
             }
             view.schedule_window_fit(cx)
         })
@@ -366,6 +370,8 @@ impl PlayerView {
             window_handle: window.window_handle(),
             manually_resized: observe_manual_resize(window, layout_changed.clone()),
             layout_changed,
+            #[cfg(target_os = "linux")]
+            pending_layout: None,
             #[cfg(unix)]
             suppress_layout: Instant::now() + Duration::from_millis(500),
             #[cfg(unix)]
@@ -841,6 +847,50 @@ impl PlayerView {
         self.manually_resized.set(false);
         self.fit_pending = self.ui.video_aspect_ratio.is_some();
         self.schedule_window_fit(cx);
+    }
+
+    fn can_save_layout(&self) -> bool {
+        self.ui.layout.enabled
+            && self.ui.media.is_none()
+            && !self.ui.loading
+            && !self.ui.loaded
+            && self.pending_files.is_none()
+            && !self.controller.has_queue()
+    }
+
+    fn save_layout(&mut self, window: &Window, cx: &App) {
+        use super::window_layout::placement;
+        if let Some(saved) = placement::snapshot(window, cx) {
+            self.controller.set_layout(placement::Layout {
+                enabled: true,
+                saved: Some(saved),
+            });
+            self.ui = self.controller.snapshot();
+        }
+    }
+
+    // TranslateCoordinates requires an X11 round trip. Drop the previous timer on each
+    // ConfigureNotify and sample only the final geometry of an interactive resize.
+    #[cfg(target_os = "linux")]
+    fn defer_x11_layout(&mut self, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        let delay = cx.background_executor().timer(Duration::from_millis(160));
+        self.pending_layout = Some(cx.spawn(async move |view, cx| {
+            delay.await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |v, cx| v.flush_x11_layout(window, cx));
+            });
+        }));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn flush_x11_layout(&mut self, window: &Window, cx: &App) {
+        if self.pending_layout.take().is_some()
+            && self.can_save_layout()
+            && Instant::now() > self.suppress_layout
+        {
+            self.save_layout(window, cx);
+        }
     }
 
     fn schedule_window_fit(&mut self, cx: &Context<Self>) {
@@ -2111,9 +2161,7 @@ impl Render for PlayerView {
             overlay = overlay.child(panel);
         }
         let root = root.child(deferred(overlay).priority(1));
-        #[cfg(target_os = "linux")]
-        let root = root.children(resize_edges::edges(window));
-        root
+        window_frame(root, window)
     }
 }
 

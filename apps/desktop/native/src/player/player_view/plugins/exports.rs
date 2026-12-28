@@ -428,6 +428,8 @@ impl PlayerView {
     ) -> bool {
         use gpui::{PromptButton, PromptLevel};
         if !self.exports_block_close() {
+            #[cfg(target_os = "linux")]
+            self.flush_x11_layout(window, cx);
             return true;
         }
         let q = &mut self.plugins.exports;

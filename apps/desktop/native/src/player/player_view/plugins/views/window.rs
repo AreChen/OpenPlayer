@@ -1,9 +1,7 @@
 //! A separate OS window presents the same validated session as an inline panel.
 //! Weak ownership keeps a late close callback from reviving a player or closing a newer view.
 use super::*;
-use gpui::{
-    Bounds, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, px, size,
-};
+use gpui::{TitlebarOptions, WeakEntity, Window, WindowOptions, div, px, size};
 use openplayer_plugin_sdk::Placement;
 
 struct GuestWindow {
@@ -65,48 +63,44 @@ impl PlayerView {
         let identity = session.identity.clone();
         let ticket = identity.clone();
         let title = session.title.clone();
-        let bounds = Bounds::centered(None, size(px(432.), px(520.)), cx);
-        let task = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(300.), px(220.))),
-                // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
-                #[cfg(target_os = "linux")]
-                app_id: Some("dev.openplayer.app".into()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(session.title.clone().into()),
-                    ..Default::default()
-                }),
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some(session.title.clone().into()),
                 ..Default::default()
-            },
-            move |window, cx| {
-                if let Some(parent) = owner.upgrade() {
-                    return cx.new(|cx| {
-                        cx.on_release(|root: &mut GuestWindow, cx| {
-                            let _ = root.owner.update(cx, |player, cx| {
-                                if player.matches_guest(&root.identity) {
-                                    player.plugins.view = None;
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
-                        cx.observe(&parent, |_, _, cx| cx.notify()).detach();
-                        GuestWindow {
-                            owner,
-                            identity,
-                            title,
-                        }
-                    });
-                }
-                window.remove_window();
-                cx.new(|_| GuestWindow {
-                    owner,
-                    identity,
-                    title,
-                })
-            },
-        );
+            }),
+            ..crate::player::window_layout::auxiliary_options(
+                size(px(432.), px(520.)),
+                size(px(300.), px(220.)),
+                cx,
+            )
+        };
+        let task = cx.open_window(options, move |window, cx| {
+            if let Some(parent) = owner.upgrade() {
+                return cx.new(|cx| {
+                    cx.on_release(|root: &mut GuestWindow, cx| {
+                        let _ = root.owner.update(cx, |player, cx| {
+                            if player.matches_guest(&root.identity) {
+                                player.plugins.view = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                    cx.observe(&parent, |_, _, cx| cx.notify()).detach();
+                    GuestWindow {
+                        owner,
+                        identity,
+                        title,
+                    }
+                });
+            }
+            window.remove_window();
+            cx.new(|_| GuestWindow {
+                owner,
+                identity,
+                title,
+            })
+        });
         cx.spawn(async move |player, cx| {
             if let Err(error) = task.await {
                 let _ = player.update(cx, |player, cx| {
@@ -148,7 +142,7 @@ impl Render for GuestWindow {
         if body.is_none() {
             window.remove_window();
         }
-        div()
+        let root = div()
             .size_full()
             .on_key_down(cx.listener(|root, e: &gpui::KeyDownEvent, window, cx| {
                 if root
@@ -162,6 +156,7 @@ impl Render for GuestWindow {
                     cx.stop_propagation();
                 }
             }))
-            .children(body)
+            .children(body);
+        crate::player::player_view::window_frame(root, window)
     }
 }

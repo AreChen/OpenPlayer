@@ -22,6 +22,55 @@ const MIN_WIDTH: f32 = 340.;
 const MIN_HEIGHT: f32 = 360.;
 pub(super) const COMPACT_WIDTH: Pixels = px(520.);
 
+#[cfg(any(target_os = "linux", test))]
+fn fit_auxiliary(
+    requested: Size<Pixels>,
+    minimum: Size<Pixels>,
+    work: Size<Pixels>,
+) -> (Size<Pixels>, Size<Pixels>) {
+    // Some Wayland compositors expose the full output here, including the panel.
+    let available = size(
+        (work.width - px(28.)).max(minimum.width).min(work.width),
+        (work.height - px(80.)).max(minimum.height).min(work.height),
+    );
+    let limit =
+        |s: Size<Pixels>| size(s.width.min(available.width), s.height.min(available.height));
+    (limit(requested), limit(minimum))
+}
+
+pub(super) fn auxiliary_options(
+    requested: Size<Pixels>,
+    minimum: Size<Pixels>,
+    cx: &gpui::App,
+) -> gpui::WindowOptions {
+    #[cfg(target_os = "linux")]
+    let display = cx
+        .active_display()
+        .or_else(|| cx.primary_display())
+        .or_else(|| cx.displays().into_iter().next());
+    #[cfg(target_os = "linux")]
+    let (requested, minimum) = display
+        .as_ref()
+        .map(|d| d.visible_bounds().size)
+        .filter(|s| s.width > px(0.) && s.height > px(0.))
+        .map(|work| fit_auxiliary(requested, minimum, work))
+        .unwrap_or((requested, minimum));
+    #[cfg(target_os = "linux")]
+    let display_id = display.map(|d| d.id());
+    #[cfg(not(target_os = "linux"))]
+    let display_id = None;
+    gpui::WindowOptions {
+        display_id,
+        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+            display_id, requested, cx,
+        ))),
+        window_min_size: Some(minimum),
+        #[cfg(target_os = "linux")]
+        app_id: Some("dev.openplayer.app".into()),
+        ..Default::default()
+    }
+}
+
 pub(super) fn minimum_size() -> Size<Pixels> {
     size(px(MIN_WIDTH), px(MIN_HEIGHT))
 }
@@ -240,4 +289,20 @@ mod tests {
         assert_eq!(fit_client(16. / 9., 720, min, (1024, 620)), (1024, 576));
         assert_eq!(fit_client(1. / 3., 720, min, (1024, 620)), (340, 620));
     }
+}
+
+#[test]
+fn auxiliary_windows_fit_small_logical_displays() {
+    let preferred = size(px(960.), px(696.));
+    let min = size(px(560.), px(390.));
+    assert_eq!(
+        fit_auxiliary(preferred, min, size(px(1280.), px(720.))),
+        (size(px(960.), px(640.)), min)
+    );
+    let tiny = size(px(480.), px(320.));
+    assert_eq!(fit_auxiliary(preferred, min, tiny), (tiny, tiny));
+    assert_eq!(
+        fit_auxiliary(preferred, min, size(px(1920.), px(1080.))),
+        (preferred, min)
+    );
 }

@@ -19,9 +19,8 @@ use crate::{
 };
 use anyhow::Result;
 use gpui::{
-    AnyWindowHandle, Bounds, Context, Div, Entity, IntoElement, PathPromptOptions, Render,
-    SharedString, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, size,
+    AnyWindowHandle, Context, Div, Entity, IntoElement, PathPromptOptions, Render, SharedString,
+    TitlebarOptions, WeakEntity, Window, WindowOptions, div, prelude::*, px, size,
 };
 use openplayer_plugin_runtime::{catalog::LocalPackage, theme::ThemeBundle};
 use openplayer_plugin_sdk::theme::{Appearance, COLORS, ThemeKind};
@@ -108,7 +107,7 @@ impl Render for Editor {
         if body.is_none() {
             window.remove_window();
         }
-        div().size_full().children(body)
+        crate::player::player_view::window_frame(div().size_full().children(body), window)
     }
 }
 
@@ -223,17 +222,8 @@ impl PlayerView {
         });
         let owner = cx.weak_entity();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1112.), px(740.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(720.), px(480.))),
             #[cfg(target_os = "linux")]
             window_decorations: Some(gpui::WindowDecorations::Client),
-            // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
-            #[cfg(target_os = "linux")]
-            app_id: Some("dev.openplayer.app".into()),
             #[cfg(target_os = "macos")]
             app_owns_titlebar_drag: true,
             #[cfg(not(windows))]
@@ -243,7 +233,11 @@ impl PlayerView {
                 title: Some(self.ui.label("design.designer")),
                 ..Default::default()
             }),
-            ..Default::default()
+            ..crate::player::window_layout::auxiliary_options(
+                size(px(1112.), px(740.)),
+                size(px(720.), px(480.)),
+                cx,
+            )
         };
         let task = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "macos")]

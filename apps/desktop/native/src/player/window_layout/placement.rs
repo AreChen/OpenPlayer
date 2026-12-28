@@ -141,21 +141,35 @@ fn restore(saved: Option<&Saved>, screen: &Screen) -> Rect {
     }
     .clamp(work)
 }
-pub(in crate::player) fn launch(
-    layout: &Layout,
-    media: bool,
-    cx: &App,
-) -> (WindowBounds, Option<DisplayId>) {
+pub(in crate::player) struct Launch {
+    pub bounds: WindowBounds,
+    pub display_id: Option<DisplayId>,
+    #[cfg(target_os = "linux")]
+    pub restore_position: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn restore_position(layout: &Layout, screen: &Screen) -> bool {
+    layout.enabled
+        && layout
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.display_id == screen.display_id)
+}
+
+pub(in crate::player) fn launch(layout: &Layout, media: bool, cx: &App) -> Launch {
     let list = screens(cx);
     let saved = layout.saved.as_ref().filter(|_| layout.enabled);
     let Some(screen) = saved
         .and_then(|m| list.iter().find(|d| d.display_id == m.display_id))
         .or_else(|| list.first())
     else {
-        return (
-            WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(720.)), cx)),
-            None,
-        );
+        return Launch {
+            bounds: WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(720.)), cx)),
+            display_id: None,
+            #[cfg(target_os = "linux")]
+            restore_position: false,
+        };
     };
     let rect = restore(saved, screen);
     #[cfg(windows)]
@@ -166,7 +180,12 @@ pub(in crate::player) fn launch(
     } else {
         WindowBounds::Windowed(rect.bounds())
     };
-    (bounds, Some(screen.native))
+    Launch {
+        bounds,
+        display_id: Some(screen.native),
+        #[cfg(target_os = "linux")]
+        restore_position: restore_position(layout, screen),
+    }
 }
 
 #[cfg(windows)]
@@ -222,8 +241,9 @@ fn cascade(rect: Rect, screen: &Screen) -> Rect {
 /// Move a new window to its remembered place. GPUI asks for that position when it creates the
 /// window, but GNOME's window manager places a new X11 window itself unless told otherwise.
 #[cfg(target_os = "linux")]
-pub(in crate::player) fn settle(bounds: &WindowBounds, window: &Window) {
-    if let WindowBounds::Windowed(b) = bounds
+pub(in crate::player) fn settle(launch: &Launch, window: &Window) {
+    if launch.restore_position
+        && let WindowBounds::Windowed(b) = &launch.bounds
         && position_supported(window)
     {
         let _ = crate::player::unix_window::place(
@@ -301,7 +321,7 @@ pub(in crate::player) fn query(window: &Window, cx: &App) -> Value {
     json!({"state":state,"bounds":Rect::from(window.bounds()),"displayId":current.map(|s|&s.display_id),"scaleFactor":window.scale_factor(),"positionSupported":position_supported(window)})
 }
 
-fn position_supported(_window: &Window) -> bool {
+pub(in crate::player) fn position_supported(_window: &Window) -> bool {
     #[cfg(target_os = "linux")]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -495,6 +515,20 @@ mod tests {
                 height: 900.,
             },
         }
+    }
+
+    #[test]
+    fn only_explicit_positions_on_the_remembered_display_override_the_window_manager() {
+        let screen = display("internal", 0., 1280.);
+        let mut layout = Layout::default();
+        assert!(!restore_position(&layout, &screen));
+        layout.enabled = true;
+        assert!(!restore_position(&layout, &screen));
+        layout.saved = capture(restore(None, &screen), &screen, false);
+        assert!(restore_position(&layout, &screen));
+        assert!(!restore_position(&layout, &display("other", 0., 1280.)));
+        layout.enabled = false;
+        assert!(!restore_position(&layout, &screen));
     }
 
     #[test]

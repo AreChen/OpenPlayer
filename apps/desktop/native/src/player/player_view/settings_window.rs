@@ -2,7 +2,7 @@
 //! focus tree, input, scrolling and animations and is closed with its player.
 use super::*;
 use crate::player::settings::{Section, WindowPreferences};
-use gpui::{Bounds, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions, size};
+use gpui::{TitlebarOptions, WeakEntity, WindowOptions, size};
 
 struct SettingsWindow {
     owner: WeakEntity<PlayerView>,
@@ -153,7 +153,7 @@ impl Render for SettingsWindow {
         if surface.is_none() {
             window.remove_window();
         }
-        div().size_full().children(surface)
+        crate::player::player_view::window_frame(div().size_full().children(surface), window)
     }
 }
 
@@ -304,20 +304,20 @@ fn window_title(ui: &UiState) -> String {
 }
 
 fn settings_options(requested: WindowPreferences, title: String, cx: &App) -> WindowOptions {
-    let mut area = size(px(requested.width as f32), px(requested.height as f32));
-    if let Some(display) = cx.primary_display() {
+    let area = size(px(requested.width as f32), px(requested.height as f32));
+    #[cfg(not(target_os = "linux"))]
+    let area = if let Some(display) = cx.primary_display() {
+        let mut area = area;
         let max = display.bounds().size;
         area.width = area.width.min((max.width - px(28.)).max(px(560.)));
         area.height = area.height.min((max.height - px(80.)).max(px(390.)));
-    }
+        area
+    } else {
+        area
+    };
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, area, cx))),
-        window_min_size: Some(size(px(560.), px(390.))),
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui::WindowDecorations::Client),
-        // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
-        #[cfg(target_os = "linux")]
-        app_id: Some("dev.openplayer.app".into()),
         #[cfg(target_os = "macos")]
         app_owns_titlebar_drag: true,
         titlebar: Some(TitlebarOptions {
@@ -325,6 +325,6 @@ fn settings_options(requested: WindowPreferences, title: String, cx: &App) -> Wi
             appears_transparent: true,
             ..Default::default()
         }),
-        ..Default::default()
+        ..crate::player::window_layout::auxiliary_options(area, size(px(560.), px(390.)), cx)
     }
 }
