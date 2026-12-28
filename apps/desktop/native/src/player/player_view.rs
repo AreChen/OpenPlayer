@@ -22,9 +22,9 @@ mod resize_edges;
 
 /// Keep hit targets above overlays without adding a layout node. Server-decorated
 /// windows and platforms with native resize borders keep their existing frame.
-fn window_frame<T: gpui::ParentElement>(root: T, _window: &gpui::Window) -> T {
+fn window_frame<T: gpui::ParentElement + gpui::Styled>(root: T, _window: &gpui::Window) -> T {
     #[cfg(target_os = "linux")]
-    let root = root.children(resize_edges::edges(_window));
+    let root = resize_edges::frame(root, _window);
     root
 }
 pub(super) use quick_open::browser_cache_bytes;
@@ -2160,6 +2160,9 @@ impl Render for PlayerView {
         {
             overlay = overlay.child(panel);
         }
+        // A deferred element paints outside its parent's rounded overflow scope.
+        #[cfg(target_os = "linux")]
+        let overlay = resize_edges::surface(overlay, window);
         let root = root.child(deferred(overlay).priority(1));
         window_frame(root, window)
     }

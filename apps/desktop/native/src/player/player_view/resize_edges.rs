@@ -11,14 +11,40 @@ const REACH: f32 = 6.;
 /// How far along each side a corner reaches.
 const CORNER: f32 = 14.;
 
-/// The resize strips, or none when the window can't be resized from its edges.
-pub(super) fn edges(window: &Window) -> Option<AnyElement> {
-    let Decorations::Client { tiling } = window.window_decorations() else {
-        return None;
-    };
-    if window.is_maximized() || window.is_fullscreen() || tiling.is_tiled() {
-        return None;
+/// Use the same geometry for the window background, deferred video and secondary views.
+const RADIUS: f32 = 12.;
+
+fn floating(window: &Window) -> bool {
+    use_client_frame(
+        window.window_decorations(),
+        window.is_maximized(),
+        window.is_fullscreen(),
+    )
+}
+
+fn use_client_frame(decorations: Decorations, maximized: bool, fullscreen: bool) -> bool {
+    matches!(decorations, Decorations::Client { tiling } if !tiling.is_tiled())
+        && !maximized
+        && !fullscreen
+}
+
+pub(super) fn surface<T: gpui::Styled>(view: T, window: &Window) -> T {
+    if floating(window) {
+        view.rounded(px(RADIUS)).overflow_hidden()
+    } else {
+        view
     }
+}
+
+pub(super) fn frame<T: gpui::ParentElement + gpui::Styled>(root: T, window: &Window) -> T {
+    if floating(window) {
+        root.rounded(px(RADIUS)).overflow_hidden().child(edges())
+    } else {
+        root
+    }
+}
+
+fn edges() -> AnyElement {
     let (reach, corner) = (px(REACH), px(CORNER));
     let strip = |edge: ResizeEdge| {
         div()
@@ -64,7 +90,7 @@ pub(super) fn edges(window: &Window) -> Option<AnyElement> {
                 .size(corner),
         );
     // Above the player's overlays, which draw at priority 1.
-    Some(deferred(frame).priority(2).into_any_element())
+    deferred(frame).priority(2).into_any_element()
 }
 
 fn cursor(edge: ResizeEdge) -> CursorStyle {
@@ -74,4 +100,22 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
         ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
         ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
     }
+}
+
+#[test]
+fn only_floating_client_windows_get_curves_and_resize_targets() {
+    let normal = Decorations::Client {
+        tiling: Default::default(),
+    };
+    let tiled = Decorations::Client {
+        tiling: gpui::Tiling {
+            left: true,
+            ..Default::default()
+        },
+    };
+    assert!(use_client_frame(normal, false, false));
+    assert!(!use_client_frame(Decorations::Server, false, false));
+    assert!(!use_client_frame(normal, true, false));
+    assert!(!use_client_frame(normal, false, true));
+    assert!(!use_client_frame(tiled, false, false));
 }

@@ -67,6 +67,8 @@ pub(super) fn auxiliary_options(
         window_min_size: Some(minimum),
         #[cfg(target_os = "linux")]
         app_id: Some("dev.openplayer.app".into()),
+        #[cfg(target_os = "linux")]
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
         ..Default::default()
     }
 }

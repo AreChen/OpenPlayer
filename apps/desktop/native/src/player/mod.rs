@@ -273,6 +273,8 @@ fn run_player() -> Result<()> {
                 // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
                 #[cfg(target_os = "linux")]
                 app_id: Some("dev.openplayer.app".into()),
+                #[cfg(target_os = "linux")]
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
                 #[cfg(target_os = "macos")]
                 app_owns_titlebar_drag: true,
                 window_min_size: Some(window_layout::minimum_size()),
