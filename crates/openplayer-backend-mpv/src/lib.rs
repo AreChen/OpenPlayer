@@ -10,6 +10,59 @@ pub const AUTO_HWDEC: &str = "auto-copy";
 
 pub const LOCAL_RECORDING_PREROLL: &str = "4MiB";
 
+// FFmpeg 8 added missing frame markers to VC-1 packets before NVDEC submission
+// (FFmpeg/FFmpeg@00c50a29abdd). Older NVDEC can return corrupt frames as success,
+// so mpv's usual fallback on decoder errors never runs.
+#[cfg(any(target_os = "linux", test))]
+fn legacy_nvdec_codecs(version: &str, codecs: &str) -> Option<String> {
+    let major = version
+        .trim_start_matches('n')
+        .split_once('.')?
+        .0
+        .parse::<u32>()
+        .ok()?;
+    if major >= 8 || !codecs.split(',').any(|c| c == "vc1") {
+        return None;
+    }
+    Some(
+        codecs
+            .split(',')
+            .filter(|c| *c != "vc1")
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn guard_legacy_nvdec(mpv: &Mpv) {
+    use std::path::Path;
+    if (Path::new("/dev/nvidiactl").exists()
+        || (Path::new("/dev/dxg").exists()
+            && Path::new("/usr/lib/wsl/lib/libnvcuvid.so.1").exists()))
+        && let Ok(version) = mpv.get_property::<String>("ffmpeg-version")
+        && let Ok(codecs) = mpv.get_property::<String>("hwdec-codecs")
+        && let Some(filtered) = legacy_nvdec_codecs(&version, &codecs)
+        && let Err(err) = mpv.set_property("hwdec-codecs", filtered.as_str())
+    {
+        eprintln!("OpenPlayer could not exclude VC-1 from legacy NVDEC: {err:?}");
+    }
+}
+
+#[test]
+fn legacy_nvdec_only_excludes_vc1_on_older_ffmpeg() {
+    let codecs = "h264,vc1,hevc,vp9,av1";
+    for version in ["6.1.1-3ubuntu5", "7.1.5-0+deb13u1", "n7.1"] {
+        assert_eq!(
+            legacy_nvdec_codecs(version, codecs).as_deref(),
+            Some("h264,hevc,vp9,av1")
+        );
+    }
+    for version in ["8.0", "n8.1.1", "9.1", "git-2026-11-04", ""] {
+        assert_eq!(legacy_nvdec_codecs(version, codecs), None);
+    }
+    assert_eq!(legacy_nvdec_codecs("7.1", "h264,hevc"), None);
+}
+
 /// Configure the main player. The caller must attach a render context before loading.
 pub fn create_player() -> libmpv2::Result<Mpv> {
     primary(None)
@@ -58,6 +111,8 @@ fn primary(interop: Option<&str>) -> libmpv2::Result<Mpv> {
         init.set_option("osc", false)?;
         Ok(())
     })?;
+    #[cfg(target_os = "linux")]
+    guard_legacy_nvdec(&mpv);
     if let Ok(version) = mpv.get_property::<String>("mpv-version") {
         eprintln!("OpenPlayer playback core: {version}");
     }
@@ -68,7 +123,7 @@ fn primary(interop: Option<&str>) -> libmpv2::Result<Mpv> {
 /// Start with copy-back for software rendering. A Windows viewport switches to
 /// direct decoding once its dedicated D3D11 render context is available.
 pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
-    Mpv::with_initializer(|init| {
+    let mpv = Mpv::with_initializer(|init| {
         for (key, value) in [
             ("vo", "libmpv"),
             ("config", "no"),
@@ -104,7 +159,10 @@ pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
             init.set_option("stream-lavf-o", protocols)?;
         }
         Ok(())
-    })
+    })?;
+    #[cfg(target_os = "linux")]
+    guard_legacy_nvdec(&mpv);
+    Ok(mpv)
 }
 
 #[test]

@@ -2,15 +2,16 @@
 set -euo pipefail
 
 # Homebrew stopped producing Intel macOS bottles in September 2026.
-# Reuse the runtime already validated in the preceding Intel release.
+# On Intel only the auxiliary libraries are restored. Build the playback stack below.
 if [[ "$(uname -m)" != x86_64 ]]; then
-  brew install mpv pkg-config
+  unset HOMEBREW_NO_INSTALL_UPGRADE
+  brew install mpv ffmpeg libplacebo pkg-config
   echo "OPENPLAYER_MPV_DIR=$(brew --prefix mpv)" >> "$GITHUB_ENV"
   exit 0
 fi
 
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-prefix="$root/vendor/native/mpv/macos-x64"
+prefix="$root/vendor/native/mpv/macos-x64-support"
 temporary="$(mktemp -d)"
 mountpoint="$temporary/mounted"
 cleanup() {
@@ -27,8 +28,6 @@ echo "fa6593469f31dcfcd61ffa216a61e62022ff9f4655c7a57b39cfd5afc64b824a  $image" 
 hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mountpoint"
 codesign --verify --deep --strict "$mountpoint/OpenPlayer.app"
 ditto "$mountpoint/OpenPlayer.app/Contents/Frameworks" "$prefix/lib"
-test -f "$prefix/lib/libmpv.2.dylib"
-ln -sf libmpv.2.dylib "$prefix/lib/libmpv.dylib"
 
 # Restore absolute development paths before linking the new executable.
 # The packaging script later relocates and signs this complete dependency tree.
@@ -51,8 +50,7 @@ while IFS= read -r -d '' binary; do
   codesign --force --sign - --timestamp=none "$binary"
 done < <(find "$prefix/lib" -type f \( -name '*.dylib' -o -name '*.so' -o -perm +111 \) -print0)
 
-curl --fail --location --retry 3 \
-  https://raw.githubusercontent.com/mpv-player/mpv/v0.42.0/include/mpv/render.h \
-  -o "$prefix/include/mpv/render.h"
-echo "OPENPLAYER_MPV_DIR=$prefix" >> "$GITHUB_ENV"
-echo "Restored Intel macOS libmpv from the verified OpenPlayer 2.0.4 package"
+runtime="$root/vendor/native/mpv/macos-x64-release"
+bash "$root/apps/desktop/scripts/build-media-runtime.sh" "$runtime" "$prefix/lib"
+python3 "$root/apps/desktop/scripts/check-media-runtime.py" "$runtime/lib/libmpv.2.dylib"
+echo "OPENPLAYER_MPV_DIR=$runtime" >> "$GITHUB_ENV"

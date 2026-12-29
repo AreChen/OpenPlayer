@@ -54,6 +54,15 @@ runs:
         sudo apt-get update
         bash apps/desktop/scripts/install-linux-build-deps.sh
         sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
+        sudo apt-get install -y meson ninja-build nasm python3-jinja2 python3-mako liblua5.2-dev \
+          libass-dev libdav1d-dev libva-dev libdrm-dev libpulse-dev libpipewire-0.3-dev \
+          libgnutls28-dev libx264-dev libx265-dev libopus-dev libvpx-dev libvorbis-dev \
+          libmp3lame-dev libsoxr-dev libxml2-dev libbluray-dev libarchive-dev libuchardet-dev \
+          liblcms2-dev libjpeg-dev libzimg-dev libvdpau-dev libxrandr-dev libxpresent-dev \
+          libxss-dev libxv-dev libxkbcommon-dev wayland-protocols libbz2-dev liblzma-dev
+        runtime="$RUNNER_TEMP/appimage-runtime"
+        bash apps/desktop/scripts/build-media-runtime.sh "$runtime"
+        echo "OPENPLAYER_APPIMAGE_RUNTIME=$runtime" >> "$GITHUB_ENV"
 
     - name: Install macOS packaging dependencies
       if: runner.os == 'macOS' && inputs.install-dependencies == 'true'

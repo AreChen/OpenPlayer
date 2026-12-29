@@ -1,5 +1,7 @@
 # Native player checks
 
+- **Linux NVDEC and VC-1.** On NVIDIA, play [the public VC-1 sample](https://samples.ffmpeg.org/V-codecs/WVC1/FlightSimX_720p60_51_15Mbps.wmv) with hardware decoding on. Check moving frames against software decoding. The AppImage should use `nvdec-copy` without green lines. With an older distribution FFmpeg (6 or 7), VC-1 should use software decoding. Open an H.264 video next and confirm that hardware decoding is still enabled.
+
 Run the Rust tests and Clippy on each target. Use a disposable OS account or profile when validating installation and file associations. The [package workflow](../../.github/workflows/package-validation.yml) exercises installed copies and records evidence for the candidate binaries.
 
 - **Linux windows.** At fractional scaling, drag each side and corner of the player and resize Settings, the store and designer. On a contrasting background, check that floating client windows have smooth, transparent corners both when idle and during bright video playback. Maximize, tile and enter fullscreen to verify square corners, then restore the window. Check the desktop ID (`dev.openplayer.app`), work area, maximized, tiled and fullscreen states. In X11 or XWayland, inspect `WM_NORMAL_HINTS` before and after enabling window memory. A fresh profile must have no user position. Resize and move an empty window, close immediately, then reopen and verify size and origin. Under native Wayland the compositor chooses the position.

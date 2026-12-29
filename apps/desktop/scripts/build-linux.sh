@@ -47,7 +47,14 @@ install -Dm644 "$tree/usr/share/mime/packages/$mime" "$appdir/usr/share/mime/pac
 install -Dm755 "$target/release/openplayer-mcp" "$appdir/usr/bin/openplayer-mcp"
 install -Dm644 "$tree/usr/share/doc/open-player/copyright" "$appdir/usr/share/doc/open-player/copyright"
 install -Dm644 "$tree/usr/share/doc/open-player/NOTICE" "$appdir/usr/share/doc/open-player/NOTICE"
-cp -R /usr/share/doc/libmpv2 "$appdir/usr/share/doc/"
-"$tool" --appdir "$appdir" --executable "$target/release/openplayer-desktop" \
+runtime="${OPENPLAYER_APPIMAGE_RUNTIME:-$work/runtime}"
+if [[ -z "${OPENPLAYER_APPIMAGE_RUNTIME:-}" ]]; then
+  bash apps/desktop/scripts/build-media-runtime.sh "$runtime"
+fi
+LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$tool" --appdir "$appdir" --library "$runtime/lib/libmpv.so.2" --executable "$target/release/openplayer-desktop" \
   --desktop-file "$tree/usr/share/applications/$desktop" --icon-file "$tree/usr/share/icons/hicolor/128x128/apps/openplayer.png" --output appimage
+test -f "$appdir/usr/lib/libavcodec.so.63"
+test -f "$appdir/usr/lib/libplacebo.so.387"
+LD_LIBRARY_PATH="$appdir/usr/lib" python3 apps/desktop/scripts/check-media-runtime.py "$appdir/usr/lib/libmpv.so.2"
 test -s "$OUTPUT"
