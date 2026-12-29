@@ -168,6 +168,20 @@ impl Pipe {
         let expected: (Role, AccessMode) =
             serde_json::from_str(&std::env::var("OPENPLAYER_POLICY")?)?;
         if expected.1 == AccessMode::Sandbox {
+            // mpv 0.42 can initialize libcurl even for local files. Let the
+            // system TLS library load its configuration before Seatbelt,
+            // without granting the decoder access to the configuration file.
+            #[link(name = "curl")]
+            unsafe extern "C" {
+                fn curl_global_init(flags: libc::c_long) -> libc::c_int;
+            }
+            const CURL_GLOBAL_DEFAULT: libc::c_long = 3;
+            // SAFETY: One initialization per fresh worker, before libmpv
+            // starts its threads or the broker sends any media descriptors.
+            ensure!(
+                unsafe { curl_global_init(CURL_GLOBAL_DEFAULT) } == 0,
+                "could not initialize system libcurl"
+            );
             restrict(&std::env::var("OPENPLAYER_WORKSPACE")?, expected.0)?;
         }
         configure_access(expected.1)?;
