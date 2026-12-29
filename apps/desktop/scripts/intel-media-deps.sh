@@ -2,6 +2,9 @@
 # The signed support bundle has no development headers or pkg-config files.
 # Link only these three ABI-matched libraries and their transitive dependencies.
 support=$2
+# libplacebo's stub entry points include vulkan.h even with Vulkan disabled.
+source_tree https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.321 \
+  7c1874f9186d9e7d5245e279cdccaa77a66ed8f52871b428630aeb771dc7623c placebo/3rdparty/Vulkan-Headers
 python3 -m venv "$build/tools"
 export PATH="$build/tools/bin:$PATH"
 python3 -m pip install --disable-pip-version-check meson==1.9.1 ninja==1.13.0 jinja2==3.1.6

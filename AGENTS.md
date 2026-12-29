@@ -8,6 +8,8 @@
 
 ## 按改动范围检查
 
+- 用户提供的样片、字幕和附件按不可信输入处理。先按[样片检查流程](docs/architecture/regression-checks.md#untrusted-media)完成隔离和查毒，再在一次性离线虚拟机中解析。禁止在开发主机直接预览、探测、解码或上传送检。
+
 - 平台入口和共享界面目前位于[桌面包](apps/desktop/native/Cargo.toml)。复用[原生主题和控件](apps/desktop/native/src/player/)，同步维护[中英文语言包](apps/desktop/native/src/player/locale/)。新增内部命令优先使用 Rust 类型。
 - GPU 优化先在 Windows D3D11 和增强路径验证。改动呈现时也检查 macOS 和 Linux 的 libmpv 软件渲染，Linux 覆盖 X11 和 Wayland。性能数据只供同机对照，不设 CI 或发布数值门槛。
 - 保留原数据目录、偏好、快捷键、浏览器收藏与续播历史的 redb 键，数据库句柄保持短生命周期。无痕模式保留旧记录可见性，不写本次记录，退出后也不补写。
