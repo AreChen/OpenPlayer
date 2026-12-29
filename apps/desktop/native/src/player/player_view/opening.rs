@@ -37,7 +37,7 @@ impl PlayerView {
             && (request.generation != self.controller.media_generation() || privacy_changed)
         {
             self.pending_files = None;
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if !self.controller.awaiting_playback_core() {
                 self.video_preparation = None;
             }
@@ -55,7 +55,7 @@ impl PlayerView {
             return;
         }
         self.pending_files = None;
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if self.ui.media.is_none()
             && self.renderer.is_none()
             && self.video_preparation.is_none()
@@ -111,7 +111,7 @@ impl PlayerView {
         {
             self.controller.report_error(error);
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if !self.controller.awaiting_playback_core() {
             self.video_preparation = None;
         }

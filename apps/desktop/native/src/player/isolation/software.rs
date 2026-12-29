@@ -21,21 +21,28 @@ pub(in crate::player) enum SoftwareRenderer {
 
 impl SoftwareRenderer {
     pub(in crate::player) fn new(mpv: Arc<Mpv>) -> Result<(Self, Receiver<()>)> {
+        #[cfg(target_os = "macos")]
+        if let Some(worker) = mpv.worker() {
+            return Self::connect(worker, true);
+        }
         let (direct, rx) = Direct::new(mpv)?;
         Ok((Self::Direct(direct), rx))
     }
     pub(in crate::player) fn isolated() -> Result<(Arc<Mpv>, Self, Receiver<()>)> {
         let worker = Arc::new(Worker::start(Role::Playback, cfg!(test))?);
+        let (renderer, rx) = Self::connect(worker.clone(), false)?;
+        Ok((Arc::new(Mpv::remote(worker)), renderer, rx))
+    }
+    fn connect(worker: Arc<Worker>, _main: bool) -> Result<(Self, Receiver<()>)> {
         let (tx, rx) = mpsc::channel(1);
         let (notice, handle) = Subscription::new(&worker.process, move || {
             let _ = tx.try_send(());
         })?;
+        #[cfg(target_os = "macos")]
+        worker.request::<()>(&(handle, _main))?;
+        #[cfg(windows)]
         worker.request::<()>(&super::playback::software_init(handle))?;
-        Ok((
-            Arc::new(Mpv::remote(worker.clone())),
-            Self::Worker(worker, notice),
-            rx,
-        ))
+        Ok((Self::Worker(worker, notice), rx))
     }
 
     pub(in crate::player) fn draw(&mut self, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
@@ -65,14 +72,43 @@ impl SoftwareRenderer {
     }
 }
 
-pub(super) fn serve(io: &mut Pipe, handle: usize) -> Result<()> {
+pub(super) fn serve(
+    io: &mut Pipe,
+    handle: usize,
+    #[cfg(target_os = "macos")] main: bool,
+) -> Result<()> {
+    #[cfg(all(test, target_os = "macos"))]
+    if handle == 0 {
+        let mpv = Mpv::with_initializer(|init| {
+            init.set_option("vo", "null")?;
+            init.set_option("ao", "null")?;
+            init.set_option("sub-auto", "no")?;
+            init.set_option("keep-open", true)
+        })?;
+        let mut server = Server::new(Arc::new(mpv))?;
+        io.send(&())?;
+        while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
+            server.dispatch(request, io)?;
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
     let mpv = Arc::new(openplayer_backend_mpv::create_viewport(false)?);
+    #[cfg(target_os = "macos")]
+    let mpv = Arc::new(if main {
+        openplayer_backend_mpv::create_local_worker(false)?
+    } else {
+        openplayer_backend_mpv::create_viewport(false)?
+    });
     mpv.set_property("video-rotate", "no")?;
     let _ = mpv.set_property("sws-allow-zimg", false);
     let mut server = Server::new(mpv.clone())?;
     let (mut render, mut updates) = Direct::new(mpv)?;
     // SAFETY: one newly transferred notification event, owned by the worker.
+    #[cfg(windows)]
     let signal = unsafe { Signal::receive(handle) };
+    #[cfg(target_os = "macos")]
+    let signal = Signal::receive(handle)?;
     std::thread::Builder::new()
         .name("viewport-notify".into())
         .spawn(move || {

@@ -53,6 +53,7 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn export_grant_is_specific_temporary_and_non_inheritable() -> Result<()> {
     use openplayer_isolation::OutputFile;
@@ -105,6 +106,8 @@ impl Audio {
             *session = None;
             let worker = Worker::start(Role::Export, cfg!(test))?;
             let source = Input::open(&worker.process, path)?;
+            #[cfg(target_os = "macos")]
+            let _pcm = std::fs::File::create_new(worker.process.pcm_path())?;
             worker.request::<()>(&Job::Audio(source, start, aid))?;
             *session = Some(Self {
                 worker,
@@ -140,6 +143,16 @@ pub(in crate::player) fn encode(
     stopped: &AtomicBool,
 ) -> Result<()> {
     let worker = Worker::start(Role::Export, cfg!(test))?;
+    #[cfg(target_os = "macos")]
+    let (options, stage, target) = {
+        let mut options = options;
+        let stage = worker.process.reserve(Path::new(&options.output))?;
+        let target = std::mem::replace(
+            &mut options.output,
+            stage.path().to_string_lossy().into_owned(),
+        );
+        (options, stage, target)
+    };
     let input = Input::open(&worker.process, source)?;
     worker.with_pipe(Duration::from_secs(4), |io| {
         io.send(&Job::Convert(input, options))
@@ -152,7 +165,11 @@ pub(in crate::player) fn encode(
                 Pipe::recv::<Result<Option<u8>, String>>,
             )?
             .map_err(anyhow::Error::msg)?;
-        let Some(value) = progress else { return Ok(()) };
+        let Some(value) = progress else {
+            #[cfg(target_os = "macos")]
+            stage.collect(Path::new(&target))?;
+            return Ok(());
+        };
         if let Some(range) = excerpt {
             range.progress.store(value.min(99), Ordering::Release);
         }

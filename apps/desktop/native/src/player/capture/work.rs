@@ -16,9 +16,9 @@ const MAGIC: &[u8] = b"OpenPlayer pending capture 1\n";
 pub(super) struct WorkingFile {
     #[cfg(windows)]
     access: openplayer_isolation::OutputFile,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     destination: File,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     staging: Option<super::linux_output::Staging>,
     path: TempPath,
     target: PathBuf,
@@ -49,7 +49,7 @@ impl WorkingFile {
         if _mpv.isolated() {
             self.access.allow(openplayer_isolation::Role::Playback)?;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if let Some(worker) = _mpv.worker()
             && let Some(dir) = worker.process.output_directory()
         {
@@ -68,7 +68,7 @@ impl WorkingFile {
 
     /// Run on the capture or recording writer thread, never during stop().
     pub(super) fn collect_playback(&mut self) -> Result<()> {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         if let Some(staging) = &mut self.staging {
             staging.copy_to(&mut self.destination)?;
         }
@@ -106,9 +106,9 @@ pub(super) fn reserve_file(directory: &Path, prefix: &str, extension: &str) -> R
         .context("Invalid capture name")?;
     let target = directory.join(format!("{prefix}{nonce}.{extension}"));
     // Create exclusively. Never turn an existing file into a cleanup candidate.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let destination = File::create_new(&payload)?;
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, unix)))]
     drop(File::create_new(&payload)?);
     #[cfg(windows)]
     let access = openplayer_isolation::OutputFile::reserve(&payload)?;
@@ -117,9 +117,9 @@ pub(super) fn reserve_file(directory: &Path, prefix: &str, extension: &str) -> R
     Ok(WorkingFile {
         #[cfg(windows)]
         access,
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         destination,
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         staging: None,
         path,
         target,
@@ -186,7 +186,12 @@ fn export_cleanup_only_reaps_abandoned_work() -> Result<()> {
     let active = reserve_file(dir.path(), "OpenPlayer-export-", "mp4")?;
     let stale = reserve_file(dir.path(), "OpenPlayer-stream-", "mkv")?;
     let path = stale.path.keep()?;
-    drop(stale._lease.keep()?);
+    let (lease, _) = stale._lease.keep()?;
+    // A concurrent fork can briefly retain the open file description until
+    // exec. Make the abandoned fixture unlocked before invoking cleanup.
+    #[cfg(target_os = "macos")]
+    lease.unlock()?;
+    drop(lease);
     let unknown = dir.path().join(".openplayer-work-123456789012.mp4.lock");
     fs::write(&unknown, b"user")?;
     cleanup(dir.path());

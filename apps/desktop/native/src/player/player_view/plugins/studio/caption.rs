@@ -47,7 +47,7 @@ impl Events {
 impl Drop for Events {
     fn drop(&mut self) {
         // Detach the callback before libmpv2 drops its captured state.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.client.isolated() {
             // Remote::drop detaches the server callback and releases our event.
             return;

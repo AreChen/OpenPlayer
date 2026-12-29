@@ -3,9 +3,11 @@ use std::thread::{self, JoinHandle};
 
 #[cfg(target_os = "linux")]
 use crate::player::isolation::playback::SoftwareRenderer as Decoder;
+#[cfg(target_os = "macos")]
+use crate::player::isolation::software::SoftwareRenderer as Decoder;
 use anyhow::{Context, Result};
 use openplayer_backend_mpv::Mpv;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use openplayer_renderer::SoftwareRenderer as Decoder;
 use tokio::sync::{mpsc as async_mpsc, watch};
 
@@ -109,6 +111,44 @@ impl Drop for SoftwareRenderer {
             let _ = worker.join();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires native macOS audio output and a generated H.264 + AAC fixture"]
+fn isolated_av_playback() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let path = std::env::var("OPENPLAYER_CLIP_SOURCE")?;
+    let (mpv, mut renderer, _updates) = {
+        let mpv = crate::player::isolation::playback::start()?;
+        let (renderer, updates) = super::VideoRenderer::new(mpv.clone(), None)?;
+        (mpv, renderer, updates)
+    };
+    mpv.set_property("hwdec", openplayer_backend_mpv::AUTO_HWDEC)?;
+    mpv.command("loadfile", &[&path])?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut frames = 0;
+    while Instant::now() < deadline {
+        if renderer.render.draw(640, 360)?.is_some() {
+            frames += 1;
+        }
+        if frames > 8 && mpv.get_property::<f64>("time-pos").is_ok_and(|t| t >= 1.0) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let ao = mpv.get_property::<String>("current-ao")?;
+    let hwdec = mpv.get_property::<String>("hwdec-current")?;
+    let time = mpv.get_property::<f64>("time-pos")?;
+    eprintln!("ao={ao}, hwdec={hwdec}, frames={frames}, time={time}");
+    assert!(
+        matches!(
+            ao.as_str(),
+            "avfoundation" | "coreaudio" | "coreaudio_exclusive"
+        ) && hwdec.starts_with("videotoolbox")
+    );
+    assert!(frames > 8 && time >= 1.0);
+    Ok(())
 }
 
 #[test]

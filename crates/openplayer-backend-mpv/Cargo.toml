@@ -10,12 +10,12 @@ libmpv2 = { version = "7.0.1", default-features = false }
 libmpv2-sys = "4"
 openplayer-media = { path = "../openplayer-media" }
 
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 anyhow = "1"
 openplayer-isolation = { path = "../openplayer-isolation" }
 serde = { version = "1", features = ["derive"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

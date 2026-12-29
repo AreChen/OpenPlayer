@@ -998,6 +998,7 @@
   "media": {
     "unplayable": "Cannot play this media. It may be empty, damaged, or in an unsupported format.",
     "openFailed": "Cannot open this media. Check the file path or URL and your access permissions.",
+    "previewUnavailable": "Could not start the isolated preview process.",
     "workerUnavailable": "Could not start isolated playback. The file was not opened.",
     "linuxWorkerUnavailable": "Couldn’t start the sandbox. The file was not opened. Check that bubblewrap is installed and user namespaces are available.",
     "workerStopped": "The playback process stopped. Reopen the file to retry.",

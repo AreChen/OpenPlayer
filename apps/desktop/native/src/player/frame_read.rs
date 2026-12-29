@@ -27,9 +27,9 @@ enum LoadState {
     Ready(SoftwareRotation),
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(super) use super::isolation::preview::Decoder;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(super) type Decoder = SoftwareDecoder;
 
 #[derive(Default, serde::Serialize, Deserialize)]
@@ -116,7 +116,7 @@ impl SoftwareDecoder {
             Ok(())
         })
         .ok()?;
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         super::isolation::input::register(&mpv).ok()?;
         let render = SoftwareRender::new(&mpv)?;
         // Inspect container orientation before the first frame is waiting

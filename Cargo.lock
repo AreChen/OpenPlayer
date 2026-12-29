@@ -3438,6 +3438,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -4107,6 +4108,8 @@ name = "openplayer-isolation"
 version = "4.0.0"
 dependencies = [
  "anyhow",
+ "libc",
+ "nix",
  "rustix",
  "serde",
  "serde_json",

@@ -998,6 +998,7 @@
   "media": {
     "unplayable": "Não é possível reproduzir o arquivo. Ele pode estar vazio, corrompido ou em um formato não compatível.",
     "openFailed": "Não foi possível abrir a mídia. Verifique o caminho do arquivo ou o URL e as permissões de acesso.",
+    "previewUnavailable": "Não foi possível iniciar o processo isolado de pré-visualização.",
     "workerUnavailable": "Não foi possível iniciar a reprodução isolada. O arquivo não foi aberto.",
     "linuxWorkerUnavailable": "Não foi possível iniciar o ambiente isolado. O arquivo não foi aberto. Confira se o bubblewrap está instalado e se os espaços de nomes de usuário estão disponíveis.",
     "workerStopped": "O processo de reprodução parou. Abra o arquivo novamente.",

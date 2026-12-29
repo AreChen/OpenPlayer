@@ -998,6 +998,7 @@
   "media": {
     "unplayable": "无法播放。文件可能为空、已损坏或格式不受支持。",
     "openFailed": "无法打开媒体。请检查文件路径或网址，以及访问权限。",
+    "previewUnavailable": "无法启动隔离预览进程。",
     "workerUnavailable": "无法启动沙盒播放，文件未打开。",
     "linuxWorkerUnavailable": "无法启动沙盒，文件未打开。请检查是否已安装 bubblewrap，以及系统是否允许使用用户命名空间。",
     "workerStopped": "播放进程已停止，请重新打开文件。",

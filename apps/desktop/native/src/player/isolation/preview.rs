@@ -45,6 +45,13 @@ enum Frame {
 // Never reuse an mpv context across unrelated requests or cache a live input.
 static IDLE: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
 
+#[cfg(target_os = "macos")]
+static START_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+pub(in crate::player) fn take_start_failure() -> bool {
+    START_FAILED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 struct Slot(Option<Worker>);
 
 impl Slot {
@@ -55,7 +62,12 @@ impl Slot {
                 return Ok(Self(Some(worker)));
             }
         }
-        Ok(Self(Some(Worker::start(Role::Preview, cfg!(test))?)))
+        let started = Worker::start(Role::Preview, cfg!(test));
+        #[cfg(target_os = "macos")]
+        if started.is_err() {
+            START_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(Self(Some(started?)))
     }
 
     fn worker(&self) -> &Worker {

@@ -15,7 +15,7 @@ use image::{
 use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{ImageFormat, RecordingCodec, RecordingEncoding, RecordingFormat};
 use serde::Deserialize;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod linux_output;
 mod work;
 pub(in crate::player) use work::cleanup;
@@ -31,7 +31,7 @@ use captions::composite;
 mod encoder;
 #[cfg(windows)]
 pub(in crate::player) use encoder::realtime::EnhancedRecording;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use encoder::serve_encode;
 
 #[cfg(windows)]
@@ -799,15 +799,18 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
-    #[ignore = "requires OPENPLAYER_TEST_BWRAP=1, bubblewrap and user namespaces"]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "requires OPENPLAYER_TEST_BWRAP=1, bubblewrap and user namespaces"
+    )]
     fn sandboxed_capture_saves_screenshots_and_recordings() -> Result<()> {
         fn player() -> Result<Mpv> {
             let (mpv, worker) = crate::player::isolation::playback::headless_worker()?;
             ensure!(
                 worker.process.output_directory().is_some(),
-                "set OPENPLAYER_TEST_BWRAP=1 to exercise the real sandbox"
+                "expected isolated capture output directory"
             );
             mpv.set_property("demuxer-seekable-cache", "yes")?;
             mpv.set_property("demuxer-max-back-bytes", LOCAL_RECORDING_PREROLL)?;

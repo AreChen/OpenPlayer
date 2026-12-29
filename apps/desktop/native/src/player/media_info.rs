@@ -227,9 +227,9 @@ pub(super) fn probe_local(path: &Path) -> Result<MediaInfo> {
     );
     let metadata = fs::metadata(&path).context("Media file is unavailable")?;
     ensure!(metadata.is_file(), "The selected path is not a file");
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let mut info = super::isolation::preview::probe(&path)?;
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let mut info = inspect_input(
         &CString::new(path.to_str().context("Media path is not valid UTF-8")?)?,
         "protocol_whitelist=file",
@@ -278,7 +278,7 @@ pub(super) fn inspect_input(path: &CStr, protocols: &str) -> Result<MediaInfo> {
     })
     .context("Could not initialize media inspection")?;
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     super::isolation::input::register(&mpv)?;
     let info = inspect_headers(&mpv, path)?;
     ensure!(

@@ -998,6 +998,7 @@
   "media": {
     "unplayable": "No se puede reproducir el archivo. Puede estar vacío, dañado o tener un formato no compatible.",
     "openFailed": "No se puede abrir el contenido. Comprueba la ruta del archivo o la URL y los permisos de acceso.",
+    "previewUnavailable": "No se pudo iniciar el proceso aislado de vista previa.",
     "workerUnavailable": "No se pudo iniciar la reproducción aislada. No se abrió el archivo.",
     "linuxWorkerUnavailable": "No se pudo iniciar el entorno aislado. No se abrió el archivo. Comprueba que bubblewrap esté instalado y que los espacios de nombres de usuario estén disponibles.",
     "workerStopped": "El proceso de reproducción se detuvo. Vuelve a abrir el archivo.",

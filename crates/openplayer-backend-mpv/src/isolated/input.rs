@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use libmpv2_sys as sys;
 use openplayer_isolation::Process;
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -28,7 +28,7 @@ pub struct Input {
 
 struct SharedFile {
     file: File,
-    // Windows uses a synchronous file pointer. Linux pread has no shared offset.
+    // Windows uses a synchronous file pointer. Unix pread has no shared offset.
     #[cfg(windows)]
     position_lock: Mutex<()>,
 }
@@ -65,7 +65,7 @@ impl Input {
         static SEQUENCE: AtomicU64 = AtomicU64::new(1);
         #[cfg(windows)]
         let file = unsafe { File::from_raw_handle(self.handle as _) };
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let file = openplayer_isolation::receive_file(self.handle)?;
         ensure!(file.metadata()?.is_file(), "invalid media handle");
         let shared = Arc::new(SharedFile {
@@ -136,7 +136,7 @@ unsafe extern "C" fn read(cookie: *mut c_void, data: *mut c_char, len: u64) -> i
     n
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
     let Ok(offset) = libc::off_t::try_from(cursor.position) else {
         return -1;

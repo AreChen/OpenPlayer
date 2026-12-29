@@ -2,18 +2,18 @@
 use libmpv2::events::Event;
 mod overlay;
 pub use overlay::measure_overlay;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod isolated;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use isolated::{Mpv, ReadValue as GetData};
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub use libmpv2::{GetData, Mpv};
 
 /// Only for direct FFI calls on locally constructed contexts.
 pub fn local(mpv: &Mpv) -> &libmpv2::Mpv {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     return mpv.local().expect("local mpv context required for FFI");
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     mpv
 }
 use libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF;
@@ -91,7 +91,7 @@ pub fn create_d3d11_player() -> libmpv2::Result<Mpv> {
     primary(Some("d3d11va"), false)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn create_local_worker(direct: bool) -> libmpv2::Result<Mpv> {
     primary((cfg!(windows) && direct).then_some("d3d11va"), true)
 }
@@ -335,7 +335,7 @@ pub fn track_count(mpv: &Mpv) -> i64 {
 }
 
 pub fn tracks(mpv: &Mpv) -> Vec<Track> {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if let Some(tracks) = mpv.remote_tracks() {
         return tracks;
     }
@@ -426,7 +426,7 @@ pub fn poll_events(mpv: &Mpv) -> PlaybackEvents {
 }
 
 pub fn clock(mpv: &Mpv, ended: bool) -> ClockSample {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if mpv.isolated() {
         return mpv.remote_clock(ended).unwrap_or(ClockSample {
             paused: true,

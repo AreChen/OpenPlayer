@@ -15,6 +15,7 @@ Treat user-provided samples, subtitles, playlists and archives as untrusted. Pre
 
 ## Playback checks
 
+- **macOS media isolation.** Follow the [worker and hardware checks](macos-isolation.md) on both architectures. Run `cargo test --locked -p openplayer-isolation sandbox_workers -- --nocapture` and `cargo test --locked -p openplayer-isolation full_access_workers -- --ignored --nocapture` separately. Use a generated file and disposable profile for the consent/restart check. Verify a packaged app as well as the developer build.
 - **Windows worker permissions.** Run each command in a separate process using a private local temp directory. The first test checks the AppContainer identities and job limits for playback, preview, export and effects. Each worker reads a synthetic fixture by handle. Opening the input by name, reading or writing the neighboring file and creating a new file must return access denied. Playback and export may write the temporary output only after a grant. A new open must fail again after revocation. The second test checks the same operations under ordinary user permissions. The supplied input handle remains read-only in both modes. The local TCP listener is diagnostic only, as loopback policy varies. No user media or external service is involved.
 
   ```powershell

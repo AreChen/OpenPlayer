@@ -998,6 +998,7 @@
   "media": {
     "unplayable": "無法播放。檔案可能是空的、已損毀或格式不受支援。",
     "openFailed": "無法開啟媒體。請檢查檔案路徑或網址，以及存取權限。",
+    "previewUnavailable": "無法啟動隔離預覽程序。",
     "workerUnavailable": "無法啟動沙盒播放，檔案未開啟。",
     "linuxWorkerUnavailable": "無法啟動沙盒，檔案未開啟。請檢查是否已安裝 bubblewrap，以及系統是否支援使用者命名空間。",
     "workerStopped": "播放程序已停止，請重新開啟檔案。",

@@ -998,6 +998,7 @@
   "media": {
     "unplayable": "Wiedergabe nicht möglich. Die Datei könnte leer oder beschädigt sein oder ein nicht unterstütztes Format haben.",
     "openFailed": "Das Medium lässt sich nicht öffnen. Prüfen Sie den Dateipfad oder die URL sowie die Zugriffsrechte.",
+    "previewUnavailable": "Der isolierte Vorschauprozess konnte nicht gestartet werden.",
     "workerUnavailable": "Die isolierte Wiedergabe konnte nicht gestartet werden. Die Datei wurde nicht geöffnet.",
     "linuxWorkerUnavailable": "Die Sandbox konnte nicht gestartet werden. Die Datei wurde nicht geöffnet. Prüfen Sie, ob bubblewrap installiert ist und Benutzer-Namensräume verfügbar sind.",
     "workerStopped": "Der Wiedergabeprozess wurde beendet. Öffne die Datei erneut.",

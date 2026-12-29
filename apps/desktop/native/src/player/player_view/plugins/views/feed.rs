@@ -4,7 +4,7 @@
 //! Dropping the last sender closes the worker.
 #[cfg(target_os = "linux")]
 use crate::player::isolation::playback::SoftwareRenderer;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::player::isolation::software::SoftwareRenderer;
 #[cfg(windows)]
 use crate::player::video::Viewport;
@@ -14,7 +14,7 @@ use image::{Frame, RgbaImage};
 use libmpv2::events::Event;
 use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{VideoSession, VideoState};
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use openplayer_renderer::SoftwareRenderer;
 use std::{
     sync::{Arc, Mutex},
@@ -321,7 +321,7 @@ impl Worker {
         }
         // A Windows viewport can fall back to software after a device error.
         // Only that path needs manual rotation, before the first loadfile.
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if !self.network {
             let (mpv, sw, rx) = SoftwareRenderer::isolated()?;
             return Ok((mpv, Renderer::Software(sw), rx));
@@ -368,7 +368,7 @@ impl Worker {
         let waker = std::task::Waker::from(Arc::new(WorkerWake(std::thread::current())));
         let mut context = std::task::Context::from_waker(&waker);
         loop {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             anyhow::ensure!(mpv.alive(), "viewport decoder stopped");
             if self.rx.has_changed().is_err() {
                 return Ok(());

@@ -1,8 +1,12 @@
 //! Private media broker. Both access modes use explicit file grants and the
 //! same bounded control channel. The platform launcher applies isolation.
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[cfg(target_os = "linux")]
 mod bubblewrap;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{Output, Process, Signal, Subscription, receive_file};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -18,17 +22,20 @@ pub use notice::{Signal, Subscription};
 #[cfg(windows)]
 pub use security::{OutputFile, allow_gpu_directory, allow_gpu_image};
 
-use anyhow::{Context, Result, ensure};
+#[cfg(not(target_os = "macos"))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::{
     fs::File,
-    io::{self, Read, Write},
-    path::Path,
+    io::{Read, Write},
     sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
+#[cfg(not(target_os = "macos"))]
+use std::{io, path::Path};
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::*,
@@ -40,7 +47,7 @@ use windows_sys::Win32::{
 pub enum Role {
     Preview,
     Playback,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Export,
     #[cfg(windows)]
     Effects,
@@ -235,7 +242,7 @@ impl Process {
                             let deadline = process.deadline.lock().unwrap();
                             if deadline.is_some_and(|t| t <= Instant::now()) {
                                 process.terminate();
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 return false;
                             }
                             // Cached Unix workers can outlive their child. Reap
@@ -286,6 +293,9 @@ impl Worker {
     /// The unit-test harness uses the same IPC implementation as the
     /// product, with an exact libtest entry point in place of main().
     pub fn start(role: Role, harness: bool) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        let worker = macos::launch(role, harness)?;
+        #[cfg(not(target_os = "macos"))]
         let worker = Self::launch(role, harness)?;
         worker.process.supervise()?;
         let expected = (role, access_mode());

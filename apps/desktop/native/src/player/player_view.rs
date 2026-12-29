@@ -28,7 +28,7 @@ fn window_frame<T: gpui::ParentElement + gpui::Styled>(root: T, _window: &gpui::
     root
 }
 pub(super) use quick_open::browser_cache_bytes;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod restart;
 mod search_box;
 mod settings_window;
@@ -110,16 +110,16 @@ pub(super) struct PlayerView {
     render_updates: Option<Task<()>>,
     #[cfg(all(test, windows))]
     video_updates: cadence_probe::settings::VideoUpdates,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) video_preparation: Option<super::video::Preparation>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     preparing_video: Option<Task<()>>,
     #[cfg(windows)]
     reveal_on_frame: bool,
     pending_files: Option<opening::PendingFiles>,
     video_adapter: Option<u32>,
     pub(super) controller: Controller,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     access_restart: restart::Restart,
     pub(super) layout_editor: super::settings::layout_editor::State,
     pub(super) preferences: super::settings::PreferencesView,
@@ -352,9 +352,9 @@ impl PlayerView {
             render_updates: None,
             #[cfg(all(test, windows))]
             video_updates: Default::default(),
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             video_preparation: None,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             preparing_video: None,
             #[cfg(windows)]
             reveal_on_frame: false,
@@ -362,7 +362,7 @@ impl PlayerView {
             video_adapter,
             plans: control::plans::Plans::new(&controller.control_profile(), cx),
             control: control::Control::load(controller.control_profile(), mcp_request),
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             access_restart: Default::default(),
             controller,
             plugins: plugins::PluginPanel::default(),
@@ -527,7 +527,7 @@ impl PlayerView {
             return;
         }
 
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             if self.preparing_video.is_some() {
                 return;
@@ -568,15 +568,6 @@ impl PlayerView {
                 self.video_adapter,
                 &mut self.controller,
             );
-            self.install_core(core, window, cx);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let core = (|| -> anyhow::Result<_> {
-                let mpv = Arc::new(openplayer_backend_mpv::create_player()?);
-                let (renderer, updates) = VideoRenderer::new(mpv.clone(), self.video_adapter)?;
-                Ok((mpv, renderer, updates))
-            })();
             self.install_core(core, window, cx);
         }
     }
@@ -1760,6 +1751,10 @@ impl PlayerView {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.icons.flush(window);
+        #[cfg(target_os = "macos")]
+        if super::isolation::preview::take_start_failure() {
+            self.show_indicator("info", self.ui.label("media.previewUnavailable"), cx);
+        }
         if !window.has_active_prompt() {
             if std::mem::take(&mut self.restore_quick_focus) {
                 self.focus.focus(window, cx);
@@ -2210,7 +2205,7 @@ impl Render for PlayerView {
                         .child(message.clone()),
                 )
             });
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if self.controller.media_access.notice
             && !modal
             && self.ui.settings.is_none()

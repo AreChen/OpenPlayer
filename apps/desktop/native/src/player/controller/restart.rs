@@ -60,7 +60,7 @@ fn local(path: &str) -> bool {
     let p = Path::new(path);
     #[cfg(windows)]
     let absolute = crate::media_paths::disk_letter(p).is_some();
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let absolute = p.is_absolute() && !path.starts_with("//");
     absolute && crate::media_paths::is_supported_media_path(p) && !path.contains('\0')
 }
@@ -181,7 +181,7 @@ mod tests {
         assert!(ResumePlayback::read(&b"null\n"[..]).unwrap().is_none());
         assert!(!local("https://example.org/file.mp4"));
         assert!(!local(r"C:\Temp\plugin.opplugin"));
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             assert!(local("/home/demo/媒体/clip.mp4"));
             assert!(!local("//server/share/clip.mp4"));

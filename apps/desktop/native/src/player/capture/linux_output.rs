@@ -23,11 +23,19 @@ impl Staging {
             .rand_bytes(12)
             .suffix(&format!(".{extension}"))
             .tempfile_in(directory)?;
+        #[cfg(target_os = "linux")]
         let name = source
             .path()
             .file_name()
             .and_then(|n| n.to_str())
             .context("Invalid staging name")?;
+        #[cfg(target_os = "macos")]
+        let guest = source
+            .path()
+            .to_str()
+            .context("Invalid staging path")?
+            .to_owned();
+        #[cfg(not(target_os = "macos"))]
         let guest = format!("/run/openplayer-output/{name}");
         Ok(Self {
             source,

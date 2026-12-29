@@ -1,7 +1,7 @@
 use std::{
     env,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         LazyLock,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -22,6 +22,8 @@ use openplayer_plugin_sdk::{
 pub(in crate::player) mod export;
 #[cfg(windows)]
 mod filter;
+#[cfg(target_os = "macos")]
+mod macos;
 mod pause;
 use super::{MediaInfo, file_path, playable, reserve_file};
 
@@ -312,9 +314,10 @@ fn encode_with_mpv(
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join(",");
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         use crate::player::isolation::export::{self, Encode};
+        #[cfg(windows)]
         output.allow_export()?;
         export::encode(
             source,
@@ -328,7 +331,7 @@ fn encode_with_mpv(
             cancelled,
         )
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     transcode(
         file_path(source)?,
         file_path(output)?,
@@ -339,7 +342,7 @@ fn encode_with_mpv(
     )
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(in crate::player) fn serve_encode(
     io: &mut openplayer_isolation::Pipe,
     source: &str,
@@ -368,7 +371,7 @@ fn transcode(
     quality: String,
     cancelled: &AtomicBool,
     excerpt: Option<&Excerpt>,
-    #[cfg(windows)] io: &mut openplayer_isolation::Pipe,
+    #[cfg(any(windows, target_os = "macos"))] io: &mut openplayer_isolation::Pipe,
 ) -> Result<()> {
     let mpv = Mpv::with_initializer(|init| {
         for (key, value) in [
@@ -403,15 +406,15 @@ fn transcode(
         }
         Ok(())
     })?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     crate::player::isolation::input::register(&mpv)?;
     mpv.command("loadfile", &[input])?;
     let mut last_change = Instant::now();
     let mut last_position = None;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let mut heartbeat = Instant::now();
     while !cancelled.load(Ordering::Relaxed) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if heartbeat.elapsed() >= Duration::from_millis(125) {
             io.send(&Ok::<_, String>(Some(
                 excerpt.map_or(0, |e| e.progress.load(Ordering::Relaxed)),
@@ -461,7 +464,10 @@ fn encode_with_ffmpeg(
     cancelled: &AtomicBool,
     excerpt: Option<&Excerpt>,
 ) -> Result<()> {
-    let mut command = Command::new(binary);
+    #[cfg(target_os = "macos")]
+    let mut command = macos::command(binary, export::Input::Local(source), Some(output), None)?;
+    #[cfg(not(target_os = "macos"))]
+    let mut command = std::process::Command::new(binary);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

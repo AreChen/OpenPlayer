@@ -998,6 +998,7 @@
   "media": {
     "unplayable": "Lecture impossible. Le fichier est peut-être vide, endommagé ou dans un format non pris en charge.",
     "openFailed": "Impossible d’ouvrir le média. Vérifiez le chemin du fichier ou l’URL ainsi que les droits d’accès.",
+    "previewUnavailable": "Impossible de démarrer le processus isolé d’aperçu.",
     "workerUnavailable": "Impossible de démarrer la lecture isolée. Le fichier n’a pas été ouvert.",
     "linuxWorkerUnavailable": "Impossible de démarrer le bac à sable. Le fichier n’a pas été ouvert. Vérifiez que bubblewrap est installé et que les espaces de noms utilisateur sont disponibles.",
     "workerStopped": "Le processus de lecture s’est arrêté. Rouvrez le fichier pour réessayer.",

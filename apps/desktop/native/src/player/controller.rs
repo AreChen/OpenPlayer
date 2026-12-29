@@ -1,8 +1,8 @@
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod access;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod restart;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(super) use restart::ResumePlayback;
 mod capture;
 mod media;
@@ -136,7 +136,7 @@ pub(super) struct Controller {
     pending_resume: Option<f64>,
     first_frame_deadline: Option<Instant>,
     resume_paused: bool,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     file_loops: Option<i64>,
     ui: UiState,
     queue: PlaybackQueue,
@@ -150,7 +150,7 @@ pub(super) struct Controller {
     stream_history: Arc<Vec<NetworkStreamHistoryEntry>>,
     store_path: PathBuf,
     preferences: Preferences,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) media_access: access::MediaAccess,
     stream_cache: super::capture::cache::Pool,
     pending_exports: Option<String>,
@@ -200,7 +200,7 @@ impl Controller {
             pending_resume: None,
             first_frame_deadline: None,
             resume_paused: false,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             file_loops: None,
             ui: UiState::default(),
             queue: PlaybackQueue::default(),
@@ -214,7 +214,7 @@ impl Controller {
             stream_history: Arc::default(),
             store_path,
             preferences,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             media_access: Default::default(),
             stream_cache: Default::default(),
             pending_exports: None,
@@ -260,7 +260,7 @@ impl Controller {
         self.pending_resume.is_some()
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) fn needs_local_worker(&self) -> bool {
         self.current.as_ref().is_some_and(|media| !media.network)
     }
@@ -333,7 +333,7 @@ impl Controller {
         let resume = self.pending_resume.context("no pending playback request")?;
         // The user may replace a URL with a local item while GPU setup is in flight.
         // Check the selected context again at the last hand-off before loadfile.
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         anyhow::ensure!(
             mpv.isolated() != media.network,
             "wrong media process for this source"
@@ -361,9 +361,9 @@ impl Controller {
         if preloaded {
             mpv.set_property("volume", self.playback.volume)?;
         } else {
-            // A paused session handed over after changing Linux permissions
+            // A paused session handed over after changing media permissions
             // must stay silent even before the first FileLoaded event.
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             if self.resume_paused {
                 mpv.set_property("pause", true)?;
             }
@@ -380,10 +380,10 @@ impl Controller {
 
     pub(super) fn playback_core_failed(&mut self, error: anyhow::Error) {
         self.clear_media();
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if error.is::<super::video::WorkerUnavailable>() {
             eprintln!("OpenPlayer: {error:#}");
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let key = "media.workerUnavailable";
             #[cfg(target_os = "linux")]
             let key = match openplayer_isolation::access_mode() {
@@ -1024,7 +1024,7 @@ impl Controller {
         if let Some(mpv) = self.mpv.clone()
             && self.pending_resume.is_none()
         {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if !mpv.alive() {
                 self.clear_media();
                 anyhow::bail!(
@@ -1052,7 +1052,7 @@ impl Controller {
         // The VO may be waiting for our next draw while the core seeks.
         // Don't synchronously read properties across that wait. The next
         // playback-restart event is the point to inspect the loop counter.
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if events.seeked
             && !events.restarted
             && self.file_loops.is_some_and(|n| n > 0)
@@ -1125,7 +1125,7 @@ impl Controller {
                         self.release_first_frame()?;
                     }
                 }
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 if self.update_file_loop(mpv, events.restarted)? {
                     self.finish_episode();
                     self.session.cancel_seek();
@@ -1173,7 +1173,7 @@ impl Controller {
         self.persist_history();
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn update_file_loop(&mut self, mpv: &Mpv, restarted: bool) -> Result<bool> {
         // mpv loops at EOF without waiting for the next UI poll. A finite count
         // (the largest mpv accepts) lets us distinguish this from a manual seek.
@@ -1274,9 +1274,9 @@ impl Controller {
         self.stream_cache.reset();
         self.stop_capture_recording();
         let compatible = self.mpv.as_ref().filter(|_mpv| {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             return _mpv.isolated() != media.network && _mpv.alive();
-            #[cfg(not(any(windows, target_os = "linux")))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             true
         });
         let prepare = compatible.is_none();
@@ -1310,7 +1310,7 @@ impl Controller {
     }
 
     fn clear_media(&mut self) {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             self.file_loops = None;
         }

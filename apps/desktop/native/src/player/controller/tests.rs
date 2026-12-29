@@ -149,9 +149,9 @@ fn pending_history_resumes_immediately_and_cannot_refill_a_cleared_list() -> Res
 }
 
 fn headless() -> Result<Mpv> {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     return crate::player::isolation::playback::headless();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Ok(Mpv::with_initializer(|init| {
         init.set_option("vo", "null")?;
         init.set_option("ao", "null")?;
@@ -425,7 +425,7 @@ fn native_loop_skips_streams_audio_and_unseekable_sources() -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[test]
 fn local_video_loops_without_polling_and_only_reports_automatic_wraps() -> Result<()> {
     let profile = tempfile::tempdir()?;
@@ -535,7 +535,7 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     fs::write(&a, &data)?;
     fs::write(&b, data)?;
     let mut controller = Controller::with_storage(profile.path().into(), vec![a, b.clone()]);
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let network_core = Arc::new(backend::create_player()?);
         assert!(
@@ -566,7 +566,7 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     assert!(media::same_local_path(Path::new(&path), &b));
     controller.execute(PlaybackCommand::TogglePlayback)?;
     wait_until(&mut controller, |c| !c.ui.playing)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         let session = controller
             .restart_snapshot()
@@ -612,7 +612,7 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     attach(&mut controller)?;
     wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
     assert_eq!(controller.ui.queue_index, Some(1));
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         // A decoder exit must keep the host and its queue intact, and must
         // never retry the failed input on the in-process network backend.

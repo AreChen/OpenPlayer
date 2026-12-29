@@ -28,7 +28,7 @@ pub(super) enum Target {
     Shortcut(String),
     Plugin(String, String, bool),
     Layout(bool),
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     MediaAccess,
     #[cfg(windows)]
     Picture(&'static str),
@@ -473,7 +473,7 @@ impl PlayerView {
                 Switch,
             );
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         rows.push(Entry::new(
             ui,
             Playback,
@@ -681,7 +681,7 @@ impl PlayerView {
         self.preferences.invalidate();
         self.preferences.conflict = None;
         match target {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Target::MediaAccess => {
                 return self.request_media_access(value.as_bool(), _window, cx);
             }

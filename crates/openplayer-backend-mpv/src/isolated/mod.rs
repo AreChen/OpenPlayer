@@ -360,8 +360,8 @@ impl Mpv {
         matches!(self.0, Inner::Remote(_))
     }
 
-    /// Share the playback connection with the Linux software renderer.
-    #[cfg(target_os = "linux")]
+    /// Share the playback connection with the Unix software renderer.
+    #[cfg(unix)]
     pub fn worker(&self) -> Option<Arc<Worker>> {
         match &self.0 {
             Inner::Local(_) => None,

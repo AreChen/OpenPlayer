@@ -11,7 +11,7 @@ The [theme SDK](../plugins/native-sdk.md#static-themes-and-icon-packs-37) descri
 | Platform | Video presentation | Installed update |
 | --- | --- | --- |
 | Windows | D3D11 swap chain composed with the GPUI window | The verified NSIS installer closes the matching installation, updates silently and relaunches it on success. |
-| macOS | A dedicated software render thread delivers the latest libmpv frame to GPUI | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
+| macOS | A dedicated software render thread delivers [isolated local frames](macos-isolation.md) to GPUI | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
 | Linux | The same frame upload in a GPUI X11 or Wayland window | The Debian package uses apt with PolicyKit. The AppImage is replaced atomically. The player restarts after installation. |
 
 The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. The Linux and macOS packages ship the unified native interface starting with 2.0.1. [Updater](../../crates/openplayer-updater/src/lib.rs) · [2.0.1 release notes](../releases/v2.0.1.md)
@@ -19,6 +19,10 @@ The release checker filters the stable GitHub releases by installed major versio
 ## Windows media isolation
 
 On Windows 4.0 the desktop acts as the broker for local media. [openplayer-isolation](../../crates/openplayer-isolation/src/lib.rs) starts restricted processes by default, [the mpv adapter](../../crates/openplayer-backend-mpv/src/isolated/mod.rs) routes typed commands, and [the desktop](../../apps/desktop/native/src/player/isolation/mod.rs) composes the resulting surfaces and manages captures. Network playback retains its existing path. See the [isolation model and limitations](windows-isolation.md).
+
+## macOS media isolation
+
+The [macOS broker](macos-isolation.md) passes read-only descriptors for local playback, inspection, previews and PCM extraction. Separate Seatbelt policies cover the media workers and external local FFmpeg jobs. These policies do not sandbox the whole desktop or network playback.
 
 ## Linux media isolation
 
@@ -28,7 +32,7 @@ The [broker](../../crates/openplayer-isolation/src/linux.rs) passes read-only me
 
 ## Changing playback code
 
-- On macOS and Linux the [render thread](../../apps/desktop/native/src/player/video_unix/worker.rs) coalesces window resizes and frame notifications without waiting for a GPUI paint. It uses the software context directly on macOS and for Linux network playback. For local playback on Linux the worker process owns the context. GPUI owns image lifetimes and consumes only frames that match the current viewport.
+- On macOS and Linux the [render thread](../../apps/desktop/native/src/player/video_unix/worker.rs) coalesces window resizes and frame notifications without waiting for a GPUI paint. It uses the software context directly for network playback. For local playback on both platforms the worker process owns the context. GPUI owns image lifetimes and consumes only frames that match the current viewport.
 - Software contexts disable mpv output rotation before loading because some libmpv versions crop an unrotated buffer using rotated dimensions. Software playback and plugin views use a named video filter before subtitle compositing. The [frame reader](../../apps/desktop/native/src/player/frame_read.rs) reads orientation during preload and rotates scaled pixels, preserving the preview selection filter and paused first frame. Windows D3D11 output keeps native rotation.
 - [openplayer-media](../../crates/openplayer-media/src/lib.rs) defines media entries, tracks and clock samples. [openplayer-core](../../crates/openplayer-core/src/lib.rs) owns playback commands, queue navigation, clock decisions, pending seeks, end-of-file transitions and session privacy. Test both with `cargo test --locked -p openplayer-core -p openplayer-media` without GPUI or libmpv.
 - [openplayer-backend-mpv](../../crates/openplayer-backend-mpv/src/lib.rs) configures the main mpv instance, translates file options, batches notifications and samples playback properties. It owns [native link discovery](../../crates/openplayer-backend-mpv/build.rs). The desktop still uses mpv directly for playback controls, subtitle selection, capture and previews.

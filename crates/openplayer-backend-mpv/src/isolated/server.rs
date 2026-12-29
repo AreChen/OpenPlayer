@@ -160,7 +160,7 @@ impl Server {
                 // SAFETY: the broker sends a freshly duplicated event handle.
                 #[cfg(windows)]
                 let signal = unsafe { Signal::receive(handle) };
-                #[cfg(target_os = "linux")]
+                #[cfg(unix)]
                 let signal = Signal::receive(handle).map_err(|_| failed())?;
                 client.set_wakeup_callback(move || signal.wake());
             }

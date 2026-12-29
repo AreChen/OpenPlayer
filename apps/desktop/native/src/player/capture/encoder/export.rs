@@ -72,8 +72,15 @@ pub(in crate::player) fn available() -> bool {
     FFMPEG.is_some()
 }
 
-fn worker(priority: ExportPriority) -> Result<Command> {
-    let mut cmd = base_command(priority)?;
+fn worker(
+    priority: ExportPriority,
+    #[cfg(target_os = "macos")] grants: (Input<'_>, Option<&Path>, Option<&Path>),
+) -> Result<Command> {
+    let mut cmd = base(
+        priority,
+        #[cfg(target_os = "macos")]
+        Some(grants),
+    )?;
     cmd.args(["-progress", "pipe:1"]);
     Ok(cmd)
 }
@@ -83,7 +90,11 @@ pub(in crate::player) fn preview(
     position_ms: u64,
     cancel: &AtomicBool,
 ) -> Result<image::RgbaImage> {
-    let mut cmd = base_command(ExportPriority::Playback)?;
+    let mut cmd = base(
+        ExportPriority::Playback,
+        #[cfg(target_os = "macos")]
+        Some((input, None, None)),
+    )?;
     cmd.args(["-threads", "2", "-filter_threads", "1"]);
     input.add(&mut cmd, position_ms)?;
     // Keep the display aspect ratio, including non-square pixels. Padding to
@@ -146,7 +157,27 @@ fn priority_flag(priority: ExportPriority) -> u32 {
     }
 }
 
+#[cfg(any(windows, test))]
 fn base_command(priority: ExportPriority) -> Result<Command> {
+    base(
+        priority,
+        #[cfg(target_os = "macos")]
+        None,
+    )
+}
+fn base(
+    priority: ExportPriority,
+    #[cfg(target_os = "macos")] grants: Option<(Input<'_>, Option<&Path>, Option<&Path>)>,
+) -> Result<Command> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let tool = FFMPEG.as_ref().context("Video export requires FFmpeg")?;
+        match grants {
+            Some((input, out, subtitle)) => super::macos::command(tool, input, out, subtitle)?,
+            None => Command::new(tool),
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
     let mut cmd = Command::new(FFMPEG.as_ref().context("Video export requires FFmpeg")?);
     #[cfg(windows)]
     {
@@ -486,7 +517,15 @@ fn encode(
             subtitle_grant.allow(openplayer_isolation::Role::Export)?;
         }
         // Use a constant relative filter filename. Source paths never enter filter syntax.
-        let mut extract = worker(spec.priority)?;
+        #[cfg(target_os = "macos")]
+        let cues = temp.path().join("cues.ass");
+        #[cfg(target_os = "macos")]
+        std::fs::File::create_new(&cues)?;
+        let mut extract = worker(
+            spec.priority,
+            #[cfg(target_os = "macos")]
+            (source, Some(&cues), None),
+        )?;
         source.add(&mut extract, range.start_ms)?;
         extract
             .args([
@@ -512,7 +551,17 @@ fn encode(
         let mut quality = spec.quality;
         loop {
             let out = reserve_file(directory, "OpenPlayer-export-", spec.format.extension())?;
-            let mut cmd = worker(spec.priority)?;
+            let mut cmd = worker(
+                spec.priority,
+                #[cfg(target_os = "macos")]
+                (
+                    source,
+                    Some(&out),
+                    spec.burn_subtitle
+                        .map(|_| temp.path().join("cues.ass"))
+                        .as_deref(),
+                ),
+            )?;
             cmd.current_dir(temp.path());
             source.add(&mut cmd, range.start_ms)?;
             #[cfg(windows)]
@@ -697,7 +746,11 @@ mod tests {
             std::fs::canonicalize(std::env::var_os("OPENPLAYER_CLIP_SOURCE").context("fixture")?)?;
         let dir = tempfile::tempdir()?;
         let clock = Instant::now();
-        let mut cmd = worker(ExportPriority::Playback)?;
+        let mut cmd = worker(
+            ExportPriority::Playback,
+            #[cfg(target_os = "macos")]
+            (Input::Local(&input), None, None),
+        )?;
         cmd.arg("-re");
         Input::Local(&input).add(&mut cmd, 0)?;
         cmd.args(["-t", "2", "-map", "0:v", "-f", "null", "-"]);
