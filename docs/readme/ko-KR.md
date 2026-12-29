@@ -109,7 +109,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 [모든 기여자](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [번역 참여](../../CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
 
-처음으로 외부 PR [#9](https://github.com/AreChen/OpenPlayer/pull/9) 를 통해 스페인어 번역과 언어 전환 기능을 제공해 주신 [TuXEKRO](https://github.com/TuXEKRO) 님께 감사드립니다.
+<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> 처음으로 외부 PR [#9](https://github.com/AreChen/OpenPlayer/pull/9) 를 통해 스페인어 번역과 언어 전환 기능을 제공해 주신 [TuXEKRO](https://github.com/TuXEKRO) 님께 감사드립니다.
+
+<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> PR [#13](https://github.com/AreChen/OpenPlayer/pull/13)에서 Linux의 창 크기 조절, 독 아이콘 표시 및 창 위치 복원 문제를 해결해 주신 [takagen99](https://github.com/takagen99) 님께 감사드립니다.
 
 <a name="stars"></a>
 

@@ -109,7 +109,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 [Todos os colaboradores](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [Ajude a traduzir](../../CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
 
-Agradecemos a [TuXEKRO](https://github.com/TuXEKRO) pela primeira contribuição externa, o PR [#9](https://github.com/AreChen/OpenPlayer/pull/9), que trouxe a tradução para o espanhol e a seleção de idioma.
+<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> Agradecemos a [TuXEKRO](https://github.com/TuXEKRO) pela primeira contribuição externa, o PR [#9](https://github.com/AreChen/OpenPlayer/pull/9), que trouxe a tradução para o espanhol e a seleção de idioma.
+
+<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> Agradecemos a [takagen99](https://github.com/takagen99) pelo PR [#13](https://github.com/AreChen/OpenPlayer/pull/13), que corrigiu o redimensionamento de janelas, o ícone no dock e a restauração da posição da janela no Linux.
 
 <a name="stars"></a>
 

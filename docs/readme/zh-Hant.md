@@ -109,7 +109,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 [所有貢獻者](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [協助翻譯](../../CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
 
-特別感謝 [TuXEKRO](https://github.com/TuXEKRO) 提交專案第一個外部 PR [#9](https://github.com/AreChen/OpenPlayer/pull/9)，為 OpenPlayer 帶來西班牙文翻譯及語言切換功能。
+<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> 特別感謝 [TuXEKRO](https://github.com/TuXEKRO) 提交專案第一個外部 PR [#9](https://github.com/AreChen/OpenPlayer/pull/9)，為 OpenPlayer 帶來西班牙文翻譯及語言切換功能。
+
+<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> 感謝 [takagen99](https://github.com/takagen99) 在 PR [#13](https://github.com/AreChen/OpenPlayer/pull/13) 中修正 Linux 下的視窗大小調整、Dock 圖示辨識和視窗位置還原問題。
 
 <a name="stars"></a>
 

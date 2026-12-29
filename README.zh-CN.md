@@ -109,7 +109,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 [全部贡献者](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [参与翻译](CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
 
-特别感谢 [TuXEKRO](https://github.com/TuXEKRO) 提交项目首个外部 PR [#9](https://github.com/AreChen/OpenPlayer/pull/9)，为 OpenPlayer 带来西班牙语翻译和语言切换功能。
+<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> 特别感谢 [TuXEKRO](https://github.com/TuXEKRO) 提交项目首个外部 PR [#9](https://github.com/AreChen/OpenPlayer/pull/9)，为 OpenPlayer 带来西班牙语翻译和语言切换功能。
+
+<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> 感谢 [takagen99](https://github.com/takagen99) 在 PR [#13](https://github.com/AreChen/OpenPlayer/pull/13) 中修复 Linux 下的窗口缩放、程序坞图标识别和窗口位置恢复问题。
 
 <a name="stars"></a>
 
