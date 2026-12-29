@@ -127,8 +127,10 @@ pub(super) fn launch(role: Role, harness: bool) -> Result<Worker> {
         )
         .stdin(Stdio::from(OwnedFd::from(child)))
         .stdout(Stdio::from(OwnedFd::from(receiver)));
-    cmd.stderr(Stdio::null());
     if harness {
+        // Surface startup and Seatbelt errors on test runners. Otherwise the
+        // broker only sees EOF when the worker exits before its handshake.
+        cmd.stderr(Stdio::inherit());
         let entry = if cfg!(test) {
             "macos::tests::worker_entry"
         } else {
@@ -136,7 +138,7 @@ pub(super) fn launch(role: Role, harness: bool) -> Result<Worker> {
         };
         cmd.args(["--exact", entry, "--ignored", "--nocapture"]);
     } else {
-        cmd.arg(WORKER_ARG);
+        cmd.arg(WORKER_ARG).stderr(Stdio::null());
     }
     let input = File::from(OwnedFd::from(host));
     let output = input.try_clone()?;

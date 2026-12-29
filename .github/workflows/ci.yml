@@ -103,6 +103,9 @@ jobs:
           cargo tree --locked -p openplayer-plugin-runtime -p openplayer-plugin -p openplayer-updater -p openplayer-storage -p openplayer-sources -p openplayer-metadata -e normal,build --prefix none > "$RUNNER_TEMP/plugin-deps.txt"
           if grep -E '^(gpui|libmpv2|openplayer-desktop|openplayer-renderer|openplayer-backend-mpv)(-| )' "$RUNNER_TEMP/plugin-deps.txt"; then exit 1; fi
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Check macOS sandbox grants independently of libmpv
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p openplayer-isolation sandbox_workers -- --nocapture
       - run: cargo test --locked --workspace
       - name: Verify isolated local playback, resize and seek on Linux
         if: runner.os == 'Linux'
