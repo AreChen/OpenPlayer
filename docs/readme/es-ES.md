@@ -105,13 +105,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 ## Colaboradores
 
-<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer" alt="Colaboradores"></a>
+<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer&amp;columns=12" alt="Colaboradores"></a>
 
 [Todos los colaboradores](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [Ayuda a traducir](../../CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
-
-<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> Gracias a [TuXEKRO](https://github.com/TuXEKRO) por la primera contribución externa, el PR [#9](https://github.com/AreChen/OpenPlayer/pull/9), que añadió la traducción al español y el selector de idioma.
-
-<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> Gracias a [takagen99](https://github.com/takagen99) por corregir el cambio de tamaño de las ventanas, el icono del dock y la restauración de la posición de la ventana en Linux en el PR [#13](https://github.com/AreChen/OpenPlayer/pull/13).
 
 <a name="stars"></a>
 

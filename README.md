@@ -105,13 +105,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 ## Contributors
 
-<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer" alt="Contributors"></a>
+<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer&amp;columns=12" alt="Contributors"></a>
 
 [All contributors](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [Help translate](CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
-
-<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> Thank you to [TuXEKRO](https://github.com/TuXEKRO) for our first external pull request, [#9](https://github.com/AreChen/OpenPlayer/pull/9), which added the Spanish translation and language selector.
-
-<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> Thanks to [takagen99](https://github.com/takagen99) for fixing window resizing, dock icons and window position restoration on Linux in PR [#13](https://github.com/AreChen/OpenPlayer/pull/13).
 
 <a name="stars"></a>
 

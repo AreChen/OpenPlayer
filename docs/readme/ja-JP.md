@@ -105,13 +105,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 ## 貢献者
 
-<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer" alt="貢献者"></a>
+<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer&amp;columns=12" alt="貢献者"></a>
 
 [貢献者一覧](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [翻訳に参加](../../CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
-
-<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> 初の外部 PR [#9](https://github.com/AreChen/OpenPlayer/pull/9) でスペイン語訳と言語切り替え機能を提供してくださった [TuXEKRO](https://github.com/TuXEKRO) に感謝します。
-
-<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> PR [#13](https://github.com/AreChen/OpenPlayer/pull/13) で Linux のウィンドウのサイズ変更、Dock アイコンの表示、ウィンドウ位置の復元に関する問題を修正してくださった [takagen99](https://github.com/takagen99) に感謝します。
 
 <a name="stars"></a>
 

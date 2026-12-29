@@ -105,13 +105,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 ## Contributeurs
 
-<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer" alt="Contributeurs"></a>
+<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer&amp;columns=12" alt="Contributeurs"></a>
 
 [Tous les contributeurs](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [Participer à la traduction](../../CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
-
-<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> Merci à [TuXEKRO](https://github.com/TuXEKRO) pour la première contribution externe, la PR [#9](https://github.com/AreChen/OpenPlayer/pull/9), qui apporte la traduction en espagnol et le sélecteur de langue.
-
-<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> Merci à [takagen99](https://github.com/takagen99) pour la PR [#13](https://github.com/AreChen/OpenPlayer/pull/13) qui corrige le redimensionnement des fenêtres, l’icône du dock et la restauration de la position des fenêtres sous Linux.
 
 <a name="stars"></a>
 

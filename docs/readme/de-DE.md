@@ -105,13 +105,9 @@ cargo run --locked -p openplayer-desktop -- "/path/to/video.mp4"
 
 ## Mitwirkende
 
-<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer" alt="Mitwirkende"></a>
+<a href="https://github.com/AreChen/OpenPlayer/graphs/contributors"><img src="https://contrib.rocks/image?repo=AreChen/OpenPlayer&amp;columns=12" alt="Mitwirkende"></a>
 
 [Alle Mitwirkenden](https://github.com/AreChen/OpenPlayer/graphs/contributors) · [Bei der Übersetzung helfen](../../CONTRIBUTING.md) · [contrib.rocks](https://contrib.rocks/)
-
-<a href="https://github.com/TuXEKRO"><img src="https://avatars.githubusercontent.com/u/25120872?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="TuXEKRO"></a> Vielen Dank an [TuXEKRO](https://github.com/TuXEKRO) für den ersten externen Beitrag. Mit PR [#9](https://github.com/AreChen/OpenPlayer/pull/9) kamen die spanische Übersetzung und die Sprachauswahl hinzu.
-
-<a href="https://github.com/takagen99"><img src="https://avatars.githubusercontent.com/u/53655239?s=64&amp;v=4" width="24" height="24" align="absmiddle" alt="takagen99"></a> Vielen Dank an [takagen99](https://github.com/takagen99) für PR [#13](https://github.com/AreChen/OpenPlayer/pull/13). Unter Linux lassen sich Fenster wieder in der Größe ändern, das Dock zeigt das richtige Symbol an und die Fensterposition wird wiederhergestellt.
 
 <a name="stars"></a>
 
