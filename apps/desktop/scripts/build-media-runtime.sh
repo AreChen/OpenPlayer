@@ -42,6 +42,15 @@ case "$(uname -s)-$(uname -m)" in
     source_tree https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.1.14.0 \
       2fefaa227d2a3b4170797796425a59d1dd2ed5fd231db9b4244468ba327acd0b headers
     make -C headers PREFIX="$prefix" install
+    # VC-1 skipped pictures can be a single byte. They cannot already contain
+    # a four-byte start code. Recheck this patch on the next FFmpeg update.
+    patch --batch --fuzz=0 -d ffmpeg -p1 <<'PATCH'
+--- a/libavcodec/nvdec_vc1.c
++++ b/libavcodec/nvdec_vc1.c
+@@ -130 +130 @@
+-    marker_size = (size >= sizeof(marker) && AV_RB32(buffer) != marker) ? sizeof(marker) : 0;
++    marker_size = (size < sizeof(marker) || AV_RB32(buffer) != marker) ? sizeof(marker) : 0;
+PATCH
     ff_opts=(--disable-programs --enable-gnutls --enable-ffnvcodec --enable-nvdec --enable-nvenc --enable-cuvid
       --enable-vaapi --enable-libdrm --enable-libopus --enable-libvpx --enable-libvorbis
       --enable-libmp3lame --enable-libass --enable-libsoxr --enable-libxml2)

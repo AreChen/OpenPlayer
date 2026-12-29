@@ -4,6 +4,8 @@ The [media build script](../../apps/desktop/scripts/build-media-runtime.sh) pins
 
 The [Intel helper](../../apps/desktop/scripts/intel-media-deps.sh) builds dav1d and Lua and links libass, x264 and x265 from the verified OpenPlayer 2.0.4 x64 DMG. The restore script verifies the image SHA-256 and app signature, restores development install names and verifies x86_64 libraries before linking. Packaging follows the dependency graph of the new player, relocates and signs the bundle. The support DMG SHA-256 is `fa6593469f31dcfcd61ffa216a61e62022ff9f4655c7a57b39cfd5afc64b824a`.
 
+The AppImage applies one local FFmpeg change in `libavcodec/nvdec_vc1.c`. Packets shorter than a four-byte start code need marker insertion too. Recheck [upstream](https://github.com/FFmpeg/FFmpeg/commits/master/libavcodec/nvdec_vc1.c) before updating. On NVIDIA, compare the first 300 frames of the [VC-1 regression sample](../architecture/regression-checks.md) in NV12 against software decode, including skipped pictures at the beginning.
+
 [Runtime restore script](../../apps/desktop/scripts/restore-macos-mpv.sh) · [Source package](https://github.com/AreChen/OpenPlayer/releases/tag/v2.0.4)
 
 | Platform | libmpv source |
