@@ -5,7 +5,7 @@ mod exports;
 mod install;
 mod job;
 mod models;
-mod speech;
+pub(in crate::player) mod speech;
 mod studio;
 #[cfg(all(test, windows))]
 pub(super) use studio::probe_studio;

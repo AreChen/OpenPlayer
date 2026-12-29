@@ -426,7 +426,6 @@ impl PlayerView {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        use gpui::{PromptButton, PromptLevel};
         if !self.exports_block_close() {
             #[cfg(target_os = "linux")]
             self.flush_x11_layout(window, cx);
@@ -437,19 +436,18 @@ impl PlayerView {
             return false;
         }
         q.confirming = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &self.ui.label("plugins.exportClosing"),
-            Some(&self.ui.label("plugins.exportRecovery")),
-            &[
-                PromptButton::Cancel(self.ui.label("plugins.exportStay")),
-                PromptButton::Other(self.ui.label("plugins.exportQuit")),
-            ],
+        let answer = crate::player::widgets::confirm_action(
+            window,
             cx,
+            self.palette,
+            self.ui.label("plugins.exportClosing"),
+            self.ui.label("plugins.exportRecovery"),
+            self.ui.label("plugins.exportStay"),
+            self.ui.label("plugins.exportQuit"),
         );
         let player = self.playback_window();
         cx.spawn(async move |_, cx| {
-            let leave = matches!(answer.await, Ok(1));
+            let leave = answer.await;
             if player
                 .update(cx, |v, _, _| {
                     let q = &mut v.plugins.exports;

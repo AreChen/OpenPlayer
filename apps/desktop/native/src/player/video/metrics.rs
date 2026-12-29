@@ -41,10 +41,14 @@ pub(in crate::player) struct Report {
     extent: [u32; 2],
 }
 
-fn statistic(chain: &IDXGISwapChain1) -> Option<u32> {
+pub(super) fn sample(chain: &IDXGISwapChain1) -> (usize, Option<DXGI_FRAME_STATISTICS>) {
     let mut stats = DXGI_FRAME_STATISTICS::default();
-    unsafe { chain.GetFrameStatistics(&mut stats) }.ok()?;
-    Some(stats.PresentCount)
+    (
+        chain.as_raw() as usize,
+        unsafe { chain.GetFrameStatistics(&mut stats) }
+            .ok()
+            .map(|_| stats),
+    )
 }
 fn delta(first: Option<u32>, last: Option<u32>, seconds: f64) -> Option<f64> {
     let n = last?.wrapping_sub(first?);
@@ -79,18 +83,18 @@ impl Metrics {
     }
     pub(super) fn submitted(
         &mut self,
-        chain: &IDXGISwapChain1,
+        (id, stats): (usize, Option<DXGI_FRAME_STATISTICS>),
         source: bool,
         nr: bool,
         extra: u32,
         late: bool,
         present: Duration,
     ) {
-        let id = chain.as_raw() as usize;
+        let statistic = stats.map(|s| s.PresentCount);
         let now = Instant::now();
         if id != self.chain || now.duration_since(self.last) > Duration::from_secs(2) {
             self.chain = id;
-            self.first = statistic(chain);
+            self.first = statistic;
             self.start = now;
             self.last = now;
             self.blocked_since = None;
@@ -111,7 +115,7 @@ impl Metrics {
         self.counts.present += present;
         let seconds = now.duration_since(self.start).as_secs_f64();
         if seconds >= 1. {
-            let last = statistic(chain);
+            let last = statistic;
             self.output = Some(Report {
                 data: std::mem::take(&mut self.counts),
                 seconds,

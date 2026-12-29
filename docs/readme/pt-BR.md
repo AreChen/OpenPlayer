@@ -39,6 +39,7 @@
 | Recurso | Como usar |
 | --- | --- |
 | **Reprodução nativa** | Reproduza vídeos com libmpv em uma interface nativa feita em Rust e GPUI Fast. Veja prévias na barra de progresso ou avance quadro a quadro. |
+| **Reprodução isolada** | Na versão de teste 4.0 para Windows, a prévia e a reprodução de vídeos locais usam por padrão processos com permissões restritas. [Alcance e limites da proteção](../architecture/windows-isolation.md) |
 | **Qualidade da imagem** | Use a saída HDR no Windows. Com hardware compatível, gere quadros com LSFG4 ou XeFG e aprimore a imagem com DLSS NR. |
 | **Biblioteca** | Instale o plugin de biblioteca para explorar pastas locais, Jellyfin, OpenList e WebDAV. Continue um episódio de onde parou. |
 | **Extensões** | Adicione IPTV, gravação ou exportação de clipes. Crie suas próprias ferramentas em Rust e WebAssembly. |

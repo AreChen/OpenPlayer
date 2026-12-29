@@ -39,6 +39,7 @@
 | Función | Qué puedes hacer |
 | --- | --- |
 | **Reproducción nativa** | Reproduce vídeos con libmpv en una interfaz nativa creada con Rust y GPUI Fast. Previsualiza escenas en la barra de progreso o avanza fotograma a fotograma. |
+| **Reproducción aislada** | En la versión de prueba 4.0 para Windows, la vista previa y la reproducción de vídeos locales se ejecutan de forma predeterminada en procesos con permisos restringidos. [Alcance y límites](../architecture/windows-isolation.md) |
 | **Calidad de imagen** | Disfruta de HDR en Windows. Con hardware compatible, genera fotogramas con LSFG4 o XeFG y mejora la imagen con DLSS NR. |
 | **Biblioteca** | Instala el plugin de biblioteca para explorar carpetas locales, Jellyfin, OpenList y WebDAV. Retoma el episodio donde lo dejaste. |
 | **Extensiones** | Añade IPTV, grabación o exportación de clips. También puedes crear herramientas con Rust y WebAssembly. |

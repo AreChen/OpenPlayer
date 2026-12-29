@@ -415,9 +415,11 @@ impl Gpu {
         }
     }
 
-    // Poll the last signal on every queue. The presentation fence follows the
-    // upload and processing fences, including any guide initialization.
-    pub(super) fn resize_barrier(&mut self) -> Result<bool> {
+    // Only called after the presentation thread has finished submitting.
+    pub(super) fn resize_barrier(&mut self, sequence: bool) -> Result<bool> {
+        if sequence && let Some(source) = &self.source {
+            self.presentation.fence_sequence(source.released)?;
+        }
         for commands in [
             Some(&self.presentation),
             self.processing.as_ref(),
@@ -621,6 +623,16 @@ impl Commands {
         self.last_signal += 1;
         unsafe { self.queue.Signal(&self.fence, self.last_signal)? };
         Ok(self.last_signal)
+    }
+
+    // The host copy releases the decoder input *before* the provider's
+    // interop waits, generated copies and presents on this same queue. Mark
+    // the tail once per batch when resizing, never on each retry or frame.
+    fn fence_sequence(&mut self, input_released: u64) -> Result<()> {
+        if self.last_signal == input_released {
+            self.signal()?;
+        }
+        Ok(())
     }
 
     fn completed(&self) -> Result<u64> {
@@ -1003,6 +1015,31 @@ mod tests {
         let mut waits = [Ok(false), Err(anyhow!("device removed"))].into_iter();
         let error = wait_for_retirement("presentation", 5, |_| waits.next().unwrap()).unwrap_err();
         assert_eq!(error.to_string(), "device removed");
+    }
+
+    #[test]
+    #[ignore = "requires the Windows D3D12 WARP software adapter"]
+    fn warp_resize_fences_the_provider_after_the_host_copy() -> Result<()> {
+        use windows::Win32::Graphics::Dxgi::CreateDXGIFactory1;
+
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter()? };
+        let device = create_device(&adapter)?;
+        let mut commands = Commands::new(&device, None, "WARP sequence")?;
+        for _ in 0..3 {
+            commands.wait_idle()?;
+            let input = commands.last_signal;
+            let gate: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+            unsafe { commands.queue.Wait(&gate, 1)? };
+            for _ in 0..8 {
+                commands.fence_sequence(input)?;
+            }
+            let completed = commands.completed()?;
+            unsafe { gate.Signal(1)? };
+            assert_eq!(completed, input);
+            assert_eq!(commands.last_signal, input + 1);
+        }
+        commands.wait_idle()
     }
 
     #[test]

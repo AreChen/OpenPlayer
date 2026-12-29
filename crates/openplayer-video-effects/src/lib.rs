@@ -6,6 +6,7 @@
 mod adapters;
 mod frame_generation;
 mod native;
+pub use native::{ApprovedModule, Capabilities};
 mod nr;
 mod sequence;
 pub use xefg::output::OfflineProcessor;
@@ -20,4 +21,5 @@ pub use nr::{
     VerifiedNrRuntime,
 };
 pub use source_pacing::SourcePacing;
+pub use xefg::{EnhancementQueueStalled, NeuralRenderingFailed};
 pub use xefg::{EnhancementSurface, FrameGenerationResolution, GpuTimes, PresentStatus};

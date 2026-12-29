@@ -35,7 +35,7 @@ impl CaptureOptions {
 use crate::player::capture::{CaptureFeed, EnhancedRecording};
 
 enum Writer {
-    Original(Recording),
+    Original(Box<Recording>),
     #[cfg(windows)]
     Enhanced(EnhancedRecording),
 }
@@ -170,6 +170,7 @@ impl Controller {
         let source = mpv.get_property::<String>("path")?;
         let original = || {
             Recording::start_with_encoding(mpv, &source, directory, format, encoding)
+                .map(Box::new)
                 .map(Writer::Original)
         };
         #[cfg(windows)]

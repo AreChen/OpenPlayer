@@ -66,13 +66,13 @@ impl PlayerView {
         let key_target = target.clone();
         Some(
             reset_button(button, self.preferences.modified, p)
-                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
+                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, window, cx| {
                     if matches!(e.keystroke.key.as_str(), "space" | "enter") {
                         cx.stop_propagation();
-                        v.restore_one(&key_target, cx);
+                        v.restore_one(&key_target, window, cx);
                     }
                 }))
-                .on_click(cx.listener(move |v, _, _, cx| v.restore_one(&target, cx))),
+                .on_click(cx.listener(move |v, _, window, cx| v.restore_one(&target, window, cx))),
         )
     }
     fn entry_control(&self, r: &Entry, narrow: bool, cx: &Context<Self>) -> AnyElement {
@@ -87,8 +87,8 @@ impl PlayerView {
                 r.current == true,
                 p,
                 cx,
-                move |v, value, _, cx| {
-                    v.set_entry(&target, json!(value), cx);
+                move |v, value, window, cx| {
+                    v.set_entry(&target, json!(value), window, cx);
                 },
             )
             .skin(skin)
@@ -126,9 +126,9 @@ impl PlayerView {
                     index,
                     (&self.ui, p),
                     cx,
-                    move |v, index, _, cx| {
+                    move |v, index, window, cx| {
                         if let Some(value) = values.get(index) {
-                            v.set_entry(&target, value.clone(), cx);
+                            v.set_entry(&target, value.clone(), window, cx);
                         }
                     },
                 )
@@ -335,6 +335,18 @@ impl PlayerView {
                     }),
             )
             .when(filter, |d| d.child(default_hint()));
+        #[cfg(windows)]
+        let label = label.when(r.target == Target::MediaAccess, |d| {
+            d.when_some(self.controller.media_access.status(), |d, key| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(p.warning)
+                        .child(self.ui.label(key)),
+                )
+            })
+        });
         outer
             .when_some(r.help.clone(), |el, text| tooltip(el, text, p))
             .child(label)
@@ -359,6 +371,7 @@ impl PlayerView {
                 },
                 matches!(r.target, Target::Mouse(_)),
                 matches!(r.target, Target::Native("incognito")),
+                r.key == "settings.access.mode",
             );
             if last != Some(group) {
                 let (glyph, name) = if let Some(owner) = &r.owner {
@@ -370,6 +383,8 @@ impl PlayerView {
                     ("keyboard".into(), self.ui.label("settings.shortcuts.mouse"))
                 } else if group.3 {
                     ("schedule".into(), self.ui.label("preferences.history"))
+                } else if group.4 {
+                    ("info".into(), self.ui.label("settings.access.group"))
                 } else if r.section == Section::Playback {
                     ("tracks".into(), self.ui.label("preferences.controls"))
                 } else {
@@ -475,7 +490,7 @@ impl PlayerView {
                     text_button("undo-setting", self.ui.label("preferences.undo"), p, true)
                         .tab_stop(true)
                         .cursor_pointer()
-                        .on_click(cx.listener(|v, _, _, cx| v.undo_restore(cx))),
+                        .on_click(cx.listener(|v, _, window, cx| v.undo_restore(window, cx))),
                 ),
         )
     }

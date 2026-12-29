@@ -5,9 +5,13 @@ mod metrics;
 mod viewport;
 pub(super) use viewport::{Viewport, ViewportSurface};
 
+use super::{
+    controller::{Controller, StartupFile},
+    isolation::playback::Renderer,
+};
 use anyhow::{Context, Result, anyhow};
 use gpui::{Bounds, DevicePixels, Window, WindowCompositionSurface, point, px};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use openplayer_renderer::{RenderContext, create_device};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tokio::sync::mpsc::Receiver;
@@ -42,7 +46,7 @@ pub(super) struct VideoRenderer {
     // running with the workspace preview folded into its transport bar.
     pub(super) viewport: Option<Bounds<gpui::Pixels>>,
     // The render context must be freed before its owner Mpv is dropped.
-    render: RenderContext,
+    render: Renderer,
     color: color::ColorState,
     device: ID3D11Device,
     immediate: ID3D11DeviceContext,
@@ -59,13 +63,47 @@ pub(super) struct VideoRenderer {
     pub(super) submitted_video: bool,
     #[cfg(test)]
     pub(super) probe_resizes: usize,
+    #[cfg(test)]
+    pub(super) probe_sources: Option<SourceProbe>,
+}
+
+// Track application submissions across both swap chains. DirectComposition
+// statistics reset at each handoff and aren't comparable across devices.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct SourceProbe {
+    last: Option<std::time::Instant>,
+    pub(super) longest: std::time::Duration,
+    pub(super) local: usize,
+    pub(super) enhanced: usize,
+}
+
+#[cfg(test)]
+impl SourceProbe {
+    fn record_source_present(&mut self, enhanced: bool) {
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last.replace(now) {
+            self.longest = self.longest.max(now - last);
+        }
+        if enhanced {
+            self.enhanced += 1;
+        } else {
+            self.local += 1;
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Content {
+    Local(IDXGISwapChain1),
+    Enhanced(super::isolation::effects::GpuVisual),
 }
 
 struct VideoSurface {
     portal: WindowCompositionSurface,
     above: Option<WindowCompositionSurface>,
     swap_chain: IDXGISwapChain1,
-    visible_chain: Rc<RefCell<IDXGISwapChain1>>,
+    visible_chain: Rc<RefCell<Content>>,
     // Enhancement uses the same portal but has its own swap-chain dimensions.
     buffer_size: gpui::Size<DevicePixels>,
     bounds: Bounds<DevicePixels>,
@@ -74,11 +112,13 @@ struct VideoSurface {
 impl VideoSurface {
     fn new(window: &Window, device: &ID3D11Device, alpha: DXGI_ALPHA_MODE) -> Result<Self> {
         let bounds = device_bounds(window);
-        let chain = Self::chain(
+        let chain = Self::chain_for(
             device,
             alpha,
             bounds.size.width.0.max(1) as u32,
             bounds.size.height.0.max(1) as u32,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            alpha == DXGI_ALPHA_MODE_IGNORE,
         )?;
         Self::attach(window, chain, bounds)
     }
@@ -89,7 +129,14 @@ impl VideoSurface {
         width: u32,
         height: u32,
     ) -> Result<IDXGISwapChain1> {
-        Self::chain_for(device, alpha, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)
+        Self::chain_for(
+            device,
+            alpha,
+            width,
+            height,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            false,
+        )
     }
     fn chain_for(
         device: &ID3D11Device,
@@ -97,8 +144,9 @@ impl VideoSurface {
         width: u32,
         height: u32,
         format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+        primary: bool,
     ) -> Result<IDXGISwapChain1> {
-        let desc = DXGI_SWAP_CHAIN_DESC1 {
+        let mut desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
             Height: height,
             Format: format,
@@ -107,7 +155,9 @@ impl VideoSurface {
                 Quality: 0,
             },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
+            // When the HWND moves, DWM can hold both flip buffers for a
+            // second refresh. Keep one free only on the main video layer.
+            BufferCount: if primary { 3 } else { 2 },
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
             AlphaMode: alpha,
@@ -116,7 +166,13 @@ impl VideoSurface {
         let swap_chain = unsafe {
             let dxgi: IDXGIDevice = device.cast()?;
             let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
-            factory.CreateSwapChainForComposition(device, &desc, None)?
+            match factory.CreateSwapChainForComposition(device, &desc, None) {
+                Err(_) if primary => {
+                    desc.BufferCount = 2;
+                    factory.CreateSwapChainForComposition(device, &desc, None)?
+                }
+                result => result?,
+            }
         };
         Ok(swap_chain)
     }
@@ -128,10 +184,10 @@ impl VideoSurface {
     ) -> Result<Self> {
         let composition = window.enable_window_composition()?;
         let portal = composition.create_native_surface()?;
-        let visible_chain = Rc::new(RefCell::new(swap_chain.clone()));
+        let visible_chain = Rc::new(RefCell::new(Content::Local(swap_chain.clone())));
         let attach = (|| {
             let attachment = portal.platform_surface()?;
-            set_visual_content(attachment.platform_handle()?, &swap_chain)?;
+            set_visual_content(attachment.platform_handle()?, &visible_chain.borrow())?;
             let visible_chain = Rc::downgrade(&visible_chain);
             attachment.set_compositor_recreated_callback(Rc::new(move |visual| {
                 if let Some(chain) = visible_chain.upgrade() {
@@ -194,16 +250,23 @@ impl VideoSurface {
             .remove_surface(self.portal.id())
     }
 
-    fn show(&self, window: &Window, chain: &IDXGISwapChain1) -> Result<()> {
+    fn show(&self, window: &Window, chain: Content) -> Result<()> {
         let composition = window.enable_window_composition()?;
         let attachment = self.portal.platform_surface()?;
-        set_visual_content(attachment.platform_handle()?, chain)?;
-        // GPUI skips unchanged bounds. Reapplying layer order commits the new content.
-        let overlay = self.above.as_ref().map_or_else(
-            || composition.overlay_surface(),
-            WindowCompositionSurface::id,
-        );
-        if let Err(error) = composition.place_below(self.portal.id(), overlay) {
+        let attach = || -> Result<()> {
+            set_visual_content(attachment.platform_handle()?, &chain)?;
+            // GPUI skips unchanged bounds. Reapplying layer order commits the new content.
+            let overlay = self.above.as_ref().map_or_else(
+                || composition.overlay_surface(),
+                WindowCompositionSurface::id,
+            );
+            composition.place_below(self.portal.id(), overlay)
+        };
+        if let Err(error) = attach() {
+            let overlay = self.above.as_ref().map_or_else(
+                || composition.overlay_surface(),
+                WindowCompositionSurface::id,
+            );
             let previous = self.visible_chain.borrow();
             if let Ok(handle) = attachment.platform_handle() {
                 let _ = set_visual_content(handle, &previous);
@@ -211,15 +274,16 @@ impl VideoSurface {
             let _ = composition.place_below(self.portal.id(), overlay);
             return Err(error);
         }
-        *self.visible_chain.borrow_mut() = chain.clone();
+        *self.visible_chain.borrow_mut() = chain;
         Ok(())
     }
 }
 
-// Only the pre-playback D3D11 context crosses a thread boundary. The worker
-// has no window, swap chain, active decoder or other users of this device.
+// Only the pre-presentation D3D11 context crosses a thread boundary. An
+// isolated decoder can already be paused on its own device in another process.
 pub(super) struct PreparedVideo {
-    render: RenderContext,
+    preloaded: Option<StartupFile>,
+    render: Renderer,
     mpv: Arc<Mpv>,
     device: ID3D11Device,
     immediate: ID3D11DeviceContext,
@@ -235,17 +299,38 @@ unsafe impl Send for PreparedVideo {}
 
 pub(super) type Preparation = tokio::sync::oneshot::Receiver<Result<PreparedVideo>>;
 
+#[derive(Debug)]
+pub(super) struct WorkerUnavailable;
+
+impl std::fmt::Display for WorkerUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not initialize isolated playback")
+    }
+}
+
 impl PreparedVideo {
-    fn create(adapter: Option<u32>, direct: bool) -> Result<Self> {
+    fn create(adapter: Option<u32>, direct: bool, isolated: bool) -> Result<Self> {
+        if isolated {
+            let ready = Renderer::start(adapter, direct, false).context(WorkerUnavailable)?;
+            return Ok(Self {
+                preloaded: None,
+                device: ready.device,
+                immediate: ready.context,
+                mpv: ready.mpv,
+                render: ready.render,
+                updates: ready.updates,
+            });
+        }
+        let (device, immediate) = create_device(adapter)?;
         let mpv = Arc::new(if direct {
             openplayer_backend_mpv::create_d3d11_player()?
         } else {
             openplayer_backend_mpv::create_player()?
         });
-        let (device, immediate) = create_device(adapter)?;
         let (render, updates) = RenderContext::new(mpv.clone(), &device)?;
         Ok(Self {
-            render,
+            preloaded: None,
+            render: Renderer::Local(render),
             mpv,
             device,
             immediate,
@@ -253,14 +338,31 @@ impl PreparedVideo {
         })
     }
 
-    pub(super) fn start(adapter: Option<u32>) -> Preparation {
+    pub(super) fn start(adapter: Option<u32>, isolated: bool) -> Preparation {
+        Self::start_with_file(adapter, isolated, None)
+    }
+
+    pub(super) fn start_with_file(
+        adapter: Option<u32>,
+        isolated: bool,
+        file: Option<StartupFile>,
+    ) -> Preparation {
         let (tx, rx) = tokio::sync::oneshot::channel();
         // No join from the UI thread. DXGI initialization can send window messages.
         if let Err(error) = std::thread::Builder::new()
             .name("prepare-video".into())
             .spawn(move || {
                 if !tx.is_closed() {
-                    let _ = tx.send(Self::create(adapter, true));
+                    let ready = Self::create(adapter, true, isolated).map(|mut ready| {
+                        if let Some(file) = file
+                            && !tx.is_closed()
+                            && file.preload(&ready.mpv).unwrap_or(false)
+                        {
+                            ready.preloaded = Some(file);
+                        }
+                        ready
+                    });
+                    let _ = tx.send(ready);
                 }
             })
         {
@@ -272,7 +374,9 @@ impl PreparedVideo {
     pub(super) fn finish(
         result: Option<Result<Self>>,
         adapter: Option<u32>,
+        controller: &mut Controller,
     ) -> Result<(Arc<Mpv>, VideoRenderer, Receiver<()>)> {
+        let isolated = controller.needs_local_worker();
         // Drivers which cannot initialize off-thread get one normal UI-thread retry.
         let Self {
             render,
@@ -280,13 +384,22 @@ impl PreparedVideo {
             device,
             immediate,
             updates,
+            ..
         } = match result {
-            Some(Ok(ready)) => ready,
+            Some(Ok(ready))
+                if ready.mpv.isolated() == isolated
+                    && ready
+                        .preloaded
+                        .as_ref()
+                        .is_none_or(|file| controller.accept_preload(file, &ready.mpv)) =>
+            {
+                ready
+            }
             failed => {
                 if let Some(Err(error)) = failed {
                     eprintln!("Video preparation failed: {error:#}");
                 }
-                Self::create(adapter, false)?
+                Self::create(adapter, false, isolated)?
             }
         };
         Ok((
@@ -310,6 +423,8 @@ impl PreparedVideo {
                 submitted_video: false,
                 #[cfg(test)]
                 probe_resizes: 0,
+                #[cfg(test)]
+                probe_sources: None,
             },
             updates,
         ))
@@ -383,7 +498,7 @@ impl VideoRenderer {
     }
     pub(super) fn draw(&mut self, window: &Window) -> Result<()> {
         if let Err(error) = self.draw_primary(window) {
-            if !self.fallback_color(window)? {
+            if !self.fallback_color()? {
                 return Err(error);
             }
             eprintln!("Retrying video on 8-bit output: {error:#}");
@@ -400,37 +515,56 @@ impl VideoRenderer {
         if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
             return Ok(());
         }
+        let updated = self.render.updated();
+        // An empty render context can be invalidated before the first frame
+        // or while seeking. Drawing it would replace the picture with black.
+        // Only inspect frame flags, never filter dark pixels from the source.
+        let info = if updated {
+            let info = self.render.next_frame().ok();
+            if info.is_some_and(|f| !f.new_frame && !f.redraw && !f.repeat) {
+                return self.render.skip_frame();
+            }
+            info
+        } else if !self.submitted_video {
+            return Ok(());
+        } else {
+            None
+        };
         let resized = surface.resize(&self.immediate, bounds)?;
         #[cfg(test)]
         if resized {
             self.probe_resizes += 1;
         }
-        let updated = self.render.updated();
         if std::mem::take(&mut self.redraw) || resized || updated {
             let texture = unsafe { surface.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };
-            let info = if !self.submitted_video || self.metrics.is_some() || self.benchmark_frames {
-                self.render.next_frame().ok()
-            } else {
-                None
-            };
             let source = info.is_some_and(|frame| frame.new_frame);
             self.render.draw(&texture)?;
             let timer = self.metrics.as_ref().map(|_| std::time::Instant::now());
             let presented = unsafe { surface.swap_chain.Present(0, DXGI_PRESENT(0)) };
             presented.ok()?;
             if presented.0 == 0 {
+                // Cover both a color-format transition and the ordinary path
+                // bridging an effects resize. Never expose a stale/empty buffer.
+                if !matches!(&*surface.visible_chain.borrow(), Content::Local(old) if old == &surface.swap_chain)
+                {
+                    surface.show(window, Content::Local(surface.swap_chain.clone()))?;
+                }
                 // A paused decoder can deliver the initial picture as a redraw.
                 // It releases the start barrier but is not a new source sample.
                 self.submitted_video |= source || info.is_some_and(|frame| frame.redraw);
                 if source && self.benchmark_frames {
                     openplayer_renderer::Cadence::record_source_present();
                 }
+                #[cfg(test)]
+                if source && let Some(probe) = &mut self.probe_sources {
+                    probe.record_source_present(false);
+                }
             }
             if let Some(metrics) = &mut self.metrics {
                 metrics.times = Default::default();
                 metrics.extent = [bounds.size.width.0 as u32, bounds.size.height.0 as u32];
                 metrics.submitted(
-                    &surface.swap_chain,
+                    metrics::sample(&surface.swap_chain),
                     source,
                     false,
                     0,
@@ -452,11 +586,168 @@ fn device_bounds(window: &Window) -> Bounds<DevicePixels> {
         .to_device_pixels(window.scale_factor())
 }
 
-fn set_visual_content(handle: Box<dyn std::any::Any>, swap_chain: &IDXGISwapChain1) -> Result<()> {
+#[test]
+#[ignore = "requires D3D11 and ffmpeg"]
+fn isolated_render_resize_seek_and_exit() -> Result<()> {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+    use windows::Win32::Graphics::Direct3D11::*;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("isolated 测试.mp4");
+    let path = path.to_str().unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=640x360:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=stereo:sample_rate=48000",
+            "-c:a",
+            "aac",
+            "-t",
+            "6",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            path,
+        ])
+        .status()?;
+    assert!(status.success());
+    let PreparedVideo {
+        mpv,
+        render,
+        device,
+        immediate,
+        mut updates,
+        ..
+    } = PreparedVideo::create(None, true, true)?;
+    assert!(mpv.isolated());
+    mpv.set_property("pause", true)?;
+    mpv.set_property("hwdec", "auto-safe")?;
+    mpv.command("loadfile", &[path, "replace"])?;
+    let client = mpv.create_client(None)?;
+    client.observe_property("osd-width", libmpv2::Format::Int64, 1)?;
+    let mut loaded = false;
+    for width in [640, 320, 960] {
+        let mut target = None;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: width * 9 / 16,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        };
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut target))? };
+        let texture = target.unwrap();
+        let start = Instant::now();
+        loop {
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(8),
+                "no picture ({width}): loaded={loaded}, path={:?}, vo={:?}",
+                mpv.get_property::<String>("path"),
+                mpv.get_property::<String>("current-vo")
+            );
+            if let Some(result) = openplayer_backend_mpv::poll_events(&mpv).load {
+                result?;
+                loaded = true;
+            }
+            if updates.try_recv().is_ok() && render.updated() {
+                render.draw(&texture)?;
+                render.report_swap();
+                if loaded && captions::count_bright(&device, &immediate, &texture)? > 500 {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(mpv.get_property::<String>("path")?, path);
+        eprintln!(
+            "isolated {width} frame, hwdec={:?}",
+            mpv.get_property::<String>("hwdec-current")
+        );
+        mpv.command(
+            "seek",
+            &[if width == 640 { "2" } else { "4" }, "absolute+exact"],
+        )?;
+    }
+    assert!(client.wait_event(0.).is_some());
+    use crate::player::capture::{Recording, Screenshot};
+    use openplayer_plugin_sdk::{ImageFormat, RecordingFormat};
+    let shot = Screenshot {
+        subtitles: true,
+        enhanced: None,
+        overlay: None,
+    }
+    .save(&mpv, path, temp.path(), ImageFormat::Png)?;
+    assert_eq!(image::image_dimensions(shot)?, (640, 360));
+    mpv.command("seek", &["0", "absolute+exact"])?;
+    mpv.set_property("pause", false)?;
+    let mut recording = None;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        if render.updated() {
+            render.skip_frame()?
+        }
+        let time = mpv.get_property::<f64>("time-pos").unwrap_or_default();
+        if (0.1..0.9).contains(&time) && recording.is_none() {
+            recording = Some(Recording::start(
+                &mpv,
+                path,
+                temp.path(),
+                RecordingFormat::Mkv,
+            )?);
+        }
+        if recording.is_some() && time > 1.5 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let mut recording = recording.context("recording did not start")?;
+    let output = mpv.get_property::<String>("current-ao")?;
+    eprintln!("isolated audio output {output}");
+    assert!(!output.is_empty());
+    if std::env::var_os("OPENPLAYER_TEST_REQUIRE_AUDIO").is_some() {
+        assert_ne!(output, "null", "expected a working audio endpoint");
+    }
+    recording.stop(&mpv)?;
+    let saved = recording.finish()?;
+    assert!(saved.metadata()?.len() > 0);
+    drop(client);
+    drop(render);
+    drop(mpv);
+    Ok(())
+}
+
+fn set_visual_content(handle: Box<dyn std::any::Any>, content: &Content) -> Result<()> {
     let handle = handle
         .downcast::<IUnknown>()
         .map_err(|_| anyhow!("GPUI did not provide a DirectComposition visual"))?;
     let visual: IDCompositionVisual = handle.cast()?;
-    unsafe { visual.SetContent(swap_chain)? };
+    // The portal is private to this video surface. DirectComposition only
+    // supports cross-device references at visual (not content) boundaries.
+    unsafe {
+        visual.RemoveAllVisuals()?;
+        match content {
+            Content::Local(chain) => visual.SetContent(chain)?,
+            Content::Enhanced(v) => {
+                visual.SetContent(None)?;
+                v.attach(&visual)?;
+            }
+        }
+    }
     Ok(())
 }

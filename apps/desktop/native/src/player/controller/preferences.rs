@@ -8,6 +8,10 @@ pub(super) const APPEARANCE: &str = "nativeThemeChoice";
 pub(super) const ACCENT: &str = "accentOverride";
 pub(super) const LANGUAGE: &str = "languageMode";
 pub(super) const INCOGNITO: &str = "incognitoMode";
+#[cfg(windows)]
+pub(super) const MEDIA_ACCESS: &str = "windowsMediaAccess";
+#[cfg(windows)]
+pub(super) const ACCESS_NOTICE: &str = "windowsSandboxNotice";
 pub(super) const MOUSE: &str = "stageMouseBindings";
 pub(super) const HIDE_DELAY: &str = "playbackControlsIdleSeconds";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
@@ -168,6 +172,10 @@ impl Preferences {
                 LAYOUT,
                 LANGUAGE,
                 INCOGNITO,
+                #[cfg(windows)]
+                MEDIA_ACCESS,
+                #[cfg(windows)]
+                ACCESS_NOTICE,
                 QUIET_KEYBOARD,
                 MOUSE,
                 HIDE_DELAY,
@@ -215,6 +223,18 @@ impl Preferences {
 
     pub(super) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    // A failed access change must not sit in the normal write-behind queue
+    // and silently take effect on a later settings flush.
+    #[cfg(windows)]
+    pub(super) fn commit_access(&mut self, value: Option<String>) -> anyhow::Result<()> {
+        openplayer_storage::write_settings(
+            &self.path,
+            &mut BTreeMap::from([(MEDIA_ACCESS, value)]),
+        )?;
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
     }
 
     pub(super) fn load_shortcuts(&self, stored: Option<&str>) -> BTreeMap<String, String> {

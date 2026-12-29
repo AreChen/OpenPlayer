@@ -39,6 +39,7 @@
 | 功能 | 使用场景 |
 | --- | --- |
 | **原生播放** | 用 Rust 和 GPUI Fast 构建原生界面，由 libmpv 播放音视频。拖动进度条预览画面，或逐帧查看细节。 |
+| **沙盒播放** | Windows 4.0 测试版默认将本地视频预览与播放放在受限进程中，降低异常媒体影响主程序的风险。[了解隔离范围](docs/architecture/windows-isolation.zh-CN.md) |
 | **画质增强** | Windows 支持 HDR 输出。在兼容设备上，还可以用 LSFG4 或 XeFG 插帧，用 DLSS NR 增强画质。 |
 | **媒体管理** | 安装媒体库插件后，浏览本地文件夹、Jellyfin、OpenList 和 WebDAV，从上次停下的位置继续观看。 |
 | **插件扩展** | 按需安装 IPTV、录制和片段导出等插件，也可以用 Rust 和 WebAssembly 开发自己的工具。 |

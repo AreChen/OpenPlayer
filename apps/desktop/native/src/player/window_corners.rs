@@ -31,6 +31,33 @@ pub(super) fn attach_player(window: &gpui::Window) {
     attach_frame(window, true);
 }
 
+/// The first frame is already composed when an initially hidden player
+/// appears. Do not fade it in a second time through the desktop compositor.
+pub(super) fn reveal_video(window: &mut gpui::Window) {
+    fn disable_transition(window: &gpui::Window, disable: bool) -> bool {
+        use windows_sys::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED;
+        let Ok(handle) = super::hwnd(window) else {
+            return false;
+        };
+        let value = i32::from(disable);
+        unsafe {
+            DwmSetWindowAttribute(
+                handle as HWND,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                (&raw const value).cast(),
+                size_of_val(&value) as u32,
+            ) >= 0
+        }
+    }
+    let changed = disable_transition(window, true);
+    window.activate_window();
+    if changed {
+        window.on_next_frame(|window, _| {
+            disable_transition(window, false);
+        });
+    }
+}
+
 pub(super) fn attach(window: &gpui::Window) {
     attach_frame(window, false);
 }

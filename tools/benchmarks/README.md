@@ -23,7 +23,7 @@ cargo test --locked --release -p openplayer-desktop --lib measure_large_director
 
 ## Playback
 
-Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [2.1.0 candidate results](windows-2.1.0.md) · [Initial 2.0.5 comparison](windows-2.0.5.md)
+Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [4.0.0 local media isolation](windows-4.0.0.md) · [2.1.0 candidate results](windows-2.1.0.md) · [Initial 2.0.5 comparison](windows-2.0.5.md)
 
 Run from the checkout root in PowerShell 7. Each run briefly opens a player window with fresh data under `target/benchmarks/`. The script closes only the process it started. Use a silent local test clip longer than the measurement period. The player writes its normal test history into the isolated directory, so use synthetic media.
 
@@ -55,9 +55,10 @@ Each directory contains `environment.json` with hardware, driver and binary iden
 | Field | Measurement |
 | --- | --- |
 | `responsiveWindowMs` | Elapsed time from process launch to the first observed main window that responds to Windows. Polling, process creation and cache state affect this estimate. Measure first visible frame separately. |
-| `medianPrivateWorkingSetMiB` | Median private resident memory across the sample interval, including both endpoints. Excludes shared pages and GPU memory. |
+| `medianPrivateWorkingSetMiB` | Median of the summed private working sets of the desktop and its direct media workers, including both endpoints. Excludes shared pages and GPU memory. |
+| `hostPrivateMiB`, `workerPrivateMiB`, `mediaWorkers` | Breakdown of the final sample. The time series is in `memory.csv`. Include child processes when comparing Windows 4.0 with earlier builds. |
 | `privateWorkingSetMiB` | Last reading, retained to compare with older reports. |
-| `cpuPercent` | Process CPU time over the sample interval as a percentage of total logical CPU capacity. |
+| `cpuPercent` | Desktop and sampled worker CPU time over the interval as a percentage of total logical CPU capacity. Short-lived tasks between samples can be missed. |
 | `firstSourcePresentMs` | From Rust main entry to the first successful D3D11 Present return for a new source frame. The display may refresh later. |
 | `sourceIntervalP95Ms`, `sourceIntervalP99Ms`, `sourceIntervals` | Nearest-rank gaps between successful submissions and the sample count. Includes settling, excludes forced redraws and synthetic frames. |
 | `playbackSeconds` | Position read from the isolated history after closing a media run. This verifies clock progress. Use the [presentation checks](../../docs/architecture/regression-checks.md) for visible motion, dropped frames and A/V sync. |
@@ -94,6 +95,17 @@ The harness requests a 16:9 physical viewport and checks the measured size. A la
 
 `-Trace` sets `OPENPLAYER_XEMFG_TRACE=1`. D3D12 timestamps measure command-list execution for NR, presentation copies and cross-adapter transfers when those queues exist. Readback uses retired slots and adds no fence waits. GPU timings exclude vendor work outside these lists. The cadence log separates app submission intervals from DXGI present counts, where supported. Neither proves that every generated image reached the display. Verify visible motion separately using the [regression procedure](../../docs/architecture/regression-checks.md).
 
+### Visible output across processes
+
+Run this check on the interactive Windows desktop with the test window uncovered. Use only a generated FFmpeg `testsrc2` fixture. The optional `-CheckColorBars` switch raises the test window without taking focus, checks six points in its visible client area three times after each measurement, and stores only a pass count. It also checks the final state after `rapid`. A connected decoder and increasing interpolation counts alone cannot verify that the Windows compositor is showing the new visual.
+
+~~~powershell
+rtk proxy ffmpeg -nostdin -n -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=125" -an -c:v libx264 -g 30 -pix_fmt yuv420p target/benchmarks/bars.mp4
+rtk proxy pwsh -NoProfile -File tools/benchmarks/windows-effects.ps1 -Media target/benchmarks/bars.mp4 -Cases nr15fg2,nr15fg4,nr10fg2,nr15fg6 -CheckColorBars
+~~~
+
+Use `-Interpolator` and the provider's declared factors for other plugins. Repeat with `-Cases rapid` and `-Cases loop`. The rapid test uses the active provider's median and maximum factors. Turn this check off when measuring timing without focus.
+
 ### Subtitle isolation on Windows
 
 Run `cargo test --locked -p openplayer-renderer --test check_layer -- --ignored` with the pinned libmpv on PATH to check transparent drawing and clearing. For the integration check, use a dark SDR clip at least 48 seconds long with green below 170 throughout and an auto-selected white SRT track alternating two seconds of text with two seconds of silence. With `OPENPLAYER_TEST_SUBTITLE_LAYER=1`, run `windows-effects.ps1 -Media <clip> -Cases nr15,fg2,nr15fg2` (quote the comma-separated list in PowerShell). This test reads back the enhancement input and subtitle layer, pauses and resumes during a cue, and verifies native visibility after both effects stop. The same variable enables an extra check in the `studio` probe. Use its speech fixture with a dark video track, both GPU runtimes and the local translation mock. The probe switches a visible live translation to combined NR and 2× generation, checks the input and overlay separately, then disables the effects and checks styling. Unset the variable for timing measurements.
@@ -129,11 +141,12 @@ For the network, codec and pause tests, set `OPENPLAYER_CLIP_SOURCE` to a seekab
 
 ### Offline exports on Windows
 
-Build the desktop binary and point `OPENPLAYER_TEST_EXPORT_HOST` at its absolute path.
+On 4.0 set `OPENPLAYER_TEST_EXPORT_HOST=1` to exercise the worker hosted by the
+probe itself. Earlier versions require the absolute path to the desktop binary.
 Use the same `OPENPLAYER_TEST_OUTPUT=1` probe with the LSFG4 provider and NR runtime.
 It exports seconds 0.5 through 2.5 in a separate process while playback owns its
 provider sessions. The test profile must contain only approved local fixtures.
-Inspect the three files in the isolated roaming directory with ffprobe. For a
+Inspect the generated test files in the isolated roaming directory with ffprobe. For a
 24 fps constant-rate source expect 48 source frames, plus 47 intermediate frames
 with 2× interpolation. The first input seeds the optical flow history. Check
 strictly increasing video PTS, a matching audio duration, and a valid final frame.

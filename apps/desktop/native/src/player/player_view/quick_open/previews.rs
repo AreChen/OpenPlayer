@@ -654,7 +654,7 @@ impl Decoder {
         let mut info = CoverInfo::default();
         let mut score = 0;
         while frames.len() < count {
-            let Ok((pixels, mpv, rotation)) =
+            let Ok((pixels, metadata, rotation)) =
                 self.next_frame(next, deadline, &|| request.is_cancelled())
             else {
                 break;
@@ -665,12 +665,11 @@ impl Decoder {
                 info.layout = match &request.reply {
                     Reply::Hover(_, cached) | Reply::Strip(_, _, cached) => cached.layout,
                     Reply::Batch(_) if request.animated => composition::Layout::default(),
-                    _ => composition::Layout::read(mpv, rotation),
+                    _ => composition::Layout::read(metadata.margins, rotation),
                 };
                 if !request.animated {
-                    info.duration_ms = mpv
-                        .get_property::<f64>("duration")
-                        .ok()
+                    info.duration_ms = metadata
+                        .duration
                         .filter(|s| s.is_finite() && *s > 0.0)
                         .map(|s| (s * 1000.0).round() as u64);
                     score = composition::detail(pixels, info.layout);

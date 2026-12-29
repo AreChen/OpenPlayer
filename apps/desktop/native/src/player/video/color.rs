@@ -253,20 +253,28 @@ impl VideoRenderer {
             return false;
         }
         color.sdr_only = sdr_only;
-        let source = Source::read(&color.mpv);
-        let peak = if !sdr_only && source.as_ref().is_some_and(Source::hdr) {
+        // The controller refreshes tracks on MPV_EVENT_VIDEO_RECONFIG.
+        // Reading video-params on a periodic timer can block the render thread
+        // during a loop while mpv is waiting for the very same frame to flip.
+        let changed = color.source.is_none();
+        if changed {
+            color.source = Source::read(&color.mpv);
+        }
+        color.checked = Some(Instant::now());
+        let hdr = color.source.as_ref().is_some_and(Source::hdr);
+        let peak = if !sdr_only && hdr {
             color.display_peak(window)
         } else {
             None
         };
-        let requested = source.as_ref().map_or(Output::Sdr8, |s| s.target(peak));
-        color.checked = Some(Instant::now());
-        if !source.as_ref().is_some_and(Source::hdr) {
+        let Some(source) = color.source.as_ref() else {
+            return false;
+        };
+        let requested = source.target(peak);
+        if !hdr {
             color.monitor = None;
             color.factory = None;
         }
-        let changed = color.source != source;
-        color.source = source;
         if color.requested == Some(requested) {
             return changed;
         }
@@ -276,7 +284,7 @@ impl VideoRenderer {
             if self.color.active == target {
                 return changed;
             }
-            match self.switch_output(window, target) {
+            match self.switch_output(target) {
                 Ok(()) => return changed,
                 Err(e) => eprintln!("Video output {target:?}: {e:#}"),
             }
@@ -291,15 +299,15 @@ impl VideoRenderer {
         }
     }
 
-    pub(super) fn fallback_color(&mut self, window: &Window) -> Result<bool> {
+    pub(super) fn fallback_color(&mut self) -> Result<bool> {
         if self.color.active == Output::Sdr8 {
             return Ok(false);
         }
-        self.switch_output(window, Output::Sdr8)?;
+        self.switch_output(Output::Sdr8)?;
         Ok(true)
     }
 
-    fn switch_output(&mut self, window: &Window, target: Output) -> Result<()> {
+    fn switch_output(&mut self, target: Output) -> Result<()> {
         let surface = self.surface.as_mut().context("Missing primary surface")?;
         let size = surface.buffer_size;
         let chain = VideoSurface::chain_for(
@@ -312,6 +320,7 @@ impl VideoRenderer {
             } else {
                 DXGI_FORMAT_R10G10B10A2_UNORM
             },
+            true,
         )?;
         if target != Output::Sdr8 {
             let dxgi = chain.cast::<IDXGISwapChain3>()?;
@@ -330,15 +339,8 @@ impl VideoRenderer {
                 dxgi.SetColorSpace1(space)?;
             }
         }
-        // Keep the old surface and transfer function paired if activation fails.
-        let activate = || -> Result<()> {
-            target.configure(&self.color.mpv)?;
-            if self.enhancement.is_none() {
-                surface.show(window, &chain)?;
-            }
-            Ok(())
-        };
-        if let Err(e) = activate() {
+        // draw_primary binds the replacement after its first successful present.
+        if let Err(e) = target.configure(&self.color.mpv) {
             self.color.active.configure(&self.color.mpv)?;
             return Err(e);
         }

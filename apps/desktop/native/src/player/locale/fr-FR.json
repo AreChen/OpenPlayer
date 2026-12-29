@@ -305,6 +305,7 @@
     "getVc": "Obtenir l’environnement Microsoft"
   },
   "common": {
+    "confirm": "Confirmer",
     "appName": "OpenPlayer",
     "loading": "Chargement",
     "reset": "Réinitialiser",
@@ -855,6 +856,26 @@
         "de-DE": "Deutsch"
       }
     },
+    "access": {
+      "group": "Sécurité des médias",
+      "mode": "Autorisations des médias locaux",
+      "modeDescription": "Le bac à sable limite l’accès aux fichiers et au réseau lors du décodage, de l’aperçu, de l’export et de l’amélioration de l’image. L’accès complet utilise les droits de votre compte. Redémarrez OpenPlayer pour appliquer les changements.",
+      "sandbox": "Bac à sable (recommandé)",
+      "full": "Accès complet",
+      "sandboxTitle": "Bac à sable activé",
+      "sandboxBody": "Par défaut, des processus restreints traitent les médias locaux. Certaines extensions et certains outils externes peuvent être limités. Le bac à sable ne garantit pas qu’un fichier est sûr. Ce réglage se trouve dans Paramètres › Lecture.",
+      "fullTitle": "Autoriser l’accès complet ?",
+      "fullBody": "Après le redémarrage, les processus de traitement des médias locaux et les extensions d’amélioration de l’image autorisées pourront lire et écrire des fichiers et accéder au réseau avec les droits de votre compte. Des médias ou extensions malveillants pourraient divulguer ou effacer vos données. Réservez cet accès aux sources fiables. Après confirmation, OpenPlayer redémarrera automatiquement. Des tâches en cours peuvent retarder le redémarrage.",
+      "allow": "Autoriser et redémarrer",
+      "cancel": "Annuler",
+      "ack": "Compris",
+      "sandboxActive": "Le bac à sable reste actif. OpenPlayer redémarrera automatiquement à la fin de la tâche en cours.",
+      "fullActive": "Accès complet actif. Le bac à sable sera réactivé au redémarrage.",
+      "fullWarning": "Accès complet activé. Utilisez uniquement des médias et des extensions de confiance.",
+      "blocked": "Accès complet indisponible. Le bac à sable est actif. Lancez OpenPlayer avec un compte standard.",
+      "restartFailed": "Autorisations enregistrées. Le redémarrage automatique a échoué. Veuillez relancer OpenPlayer manuellement.",
+      "saveFailed": "Impossible d’enregistrer les autorisations. Réessayez."
+    },
     "playback": {
       "title": "Lecture",
       "subtitle": "Historique et commandes de lecture",
@@ -972,6 +993,10 @@
     }
   },
   "media": {
+    "unplayable": "Lecture impossible. Le fichier est peut-être vide, endommagé ou dans un format non pris en charge.",
+    "openFailed": "Impossible d’ouvrir le média. Vérifiez le chemin du fichier ou l’URL ainsi que les droits d’accès.",
+    "workerUnavailable": "Impossible de démarrer la lecture isolée. Le fichier n’a pas été ouvert.",
+    "workerStopped": "Le processus de lecture s’est arrêté. Rouvrez le fichier pour réessayer.",
     "speed": "Vitesse de lecture",
     "loopMode": "Mode de répétition",
     "videoLayout": "Affichage vidéo",

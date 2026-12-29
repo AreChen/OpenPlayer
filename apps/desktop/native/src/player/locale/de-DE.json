@@ -305,6 +305,7 @@
     "getVc": "Microsoft-Laufzeitumgebung herunterladen"
   },
   "common": {
+    "confirm": "Bestätigen",
     "appName": "OpenPlayer",
     "loading": "Wird geladen",
     "reset": "Zurücksetzen",
@@ -855,6 +856,26 @@
         "de-DE": "Deutsch"
       }
     },
+    "access": {
+      "group": "Mediensicherheit",
+      "mode": "Rechte für lokale Medien",
+      "modeDescription": "Die Sandbox schränkt den Datei- und Netzwerkzugriff bei Dekodierung, Vorschau, Export und Bildverbesserung ein. Vollzugriff nutzt die Rechte Ihres Kontos. Änderungen gelten nach dem Neustart von OpenPlayer.",
+      "sandbox": "Sandbox (empfohlen)",
+      "full": "Vollzugriff",
+      "sandboxTitle": "Medien-Sandbox ist aktiv",
+      "sandboxBody": "OpenPlayer verarbeitet lokale Medien standardmäßig in Prozessen mit begrenzten Rechten. Einige Plugins oder externe Tools können eingeschränkt sein. Die Sandbox garantiert nicht, dass eine Datei sicher ist. Diese Option finden Sie unter Einstellungen › Wiedergabe.",
+      "fullTitle": "Vollzugriff erlauben?",
+      "fullBody": "Nach dem Neustart können Prozesse für lokale Medien und zugelassene Plugins zur Bildverbesserung mit Ihren Kontorechten Dateien lesen und schreiben sowie auf das Netzwerk zugreifen. Schädliche Medien oder Plugins können Daten offenlegen oder löschen. Nur bei vertrauenswürdigen Quellen erlauben. Nach der Bestätigung startet OpenPlayer automatisch neu. Laufende Aufgaben können den Neustart verzögern.",
+      "allow": "Erlauben und neu starten",
+      "cancel": "Abbrechen",
+      "ack": "Verstanden",
+      "sandboxActive": "Die Sandbox bleibt bis zum automatischen Neustart nach Abschluss der aktuellen Aufgabe aktiv.",
+      "fullActive": "Vollzugriff aktiv. Nach dem Neustart ist die Sandbox wieder aktiv.",
+      "fullWarning": "Vollzugriff aktiv. Verwenden Sie nur vertrauenswürdige Medien und Plugins.",
+      "blocked": "Vollzugriff nicht möglich. Die Sandbox ist aktiv. Starten Sie OpenPlayer als Standardbenutzer.",
+      "restartFailed": "Zugriff gespeichert. Der automatische Neustart ist fehlgeschlagen. Bitte starte OpenPlayer manuell neu.",
+      "saveFailed": "Berechtigungen konnten nicht gespeichert werden. Bitte erneut versuchen."
+    },
     "playback": {
       "title": "Wiedergabe",
       "subtitle": "Verlauf und Wiedergabesteuerung",
@@ -972,6 +993,10 @@
     }
   },
   "media": {
+    "unplayable": "Wiedergabe nicht möglich. Die Datei könnte leer oder beschädigt sein oder ein nicht unterstütztes Format haben.",
+    "openFailed": "Das Medium lässt sich nicht öffnen. Prüfen Sie den Dateipfad oder die URL sowie die Zugriffsrechte.",
+    "workerUnavailable": "Die isolierte Wiedergabe konnte nicht gestartet werden. Die Datei wurde nicht geöffnet.",
+    "workerStopped": "Der Wiedergabeprozess wurde beendet. Öffne die Datei erneut.",
     "speed": "Wiedergabegeschwindigkeit",
     "loopMode": "Wiederholmodus",
     "videoLayout": "Videoansicht",

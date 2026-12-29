@@ -2,7 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, Div, PathPromptOptions, div, prelude::*, px};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{
     CaptureSettings, CaptureSource, ImageFormat, NativePanel, RecordingAcceleration,
     RecordingCodec, RecordingEncoding, RecordingFormat,

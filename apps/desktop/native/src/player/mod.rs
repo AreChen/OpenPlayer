@@ -12,6 +12,8 @@ mod capture;
 mod controller;
 mod frame_read;
 mod interaction;
+#[cfg(windows)]
+mod isolation;
 mod locale;
 mod media_info;
 mod menu;
@@ -50,6 +52,8 @@ const WINDOW_TITLE: &str = "OpenPlayer";
 #[derive(Default)]
 struct Options {
     media: Vec<PathBuf>,
+    #[cfg(windows)]
+    resume: Option<controller::ResumePlayback>,
     packages: Vec<PathBuf>,
     market: Option<String>,
     adapter: Option<u32>,
@@ -60,6 +64,32 @@ struct Options {
 
 impl Options {
     fn parse() -> Result<Option<Self>> {
+        #[cfg(windows)]
+        if std::env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new("--resume-local-session"))
+        {
+            let mut args = std::env::args_os().skip(2);
+            let adapter = match args.next() {
+                None => None,
+                Some(flag) if flag == "--adapter" => Some(
+                    args.next()
+                        .context("Missing GPU index")?
+                        .to_string_lossy()
+                        .parse()?,
+                ),
+                _ => bail!("Invalid session arguments"),
+            };
+            anyhow::ensure!(args.next().is_none(), "Invalid session arguments");
+            // A cancelled transfer simply closes the pipe. The permission
+            // setting is always read from the profile, never from this data.
+            return Ok(
+                controller::ResumePlayback::read(std::io::stdin().lock()).map(|resume| Self {
+                    resume,
+                    adapter,
+                    ..Default::default()
+                }),
+            );
+        }
         Self::parse_args(std::env::args_os().skip(1))
     }
 
@@ -156,10 +186,9 @@ impl Options {
 pub fn run() {
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("--openplayer-offline-video"))
+        == Some(std::ffi::OsStr::new(openplayer_isolation::WORKER_ARG))
     {
-        if let Err(error) = capture::export::offline::process() {
-            eprintln!("Offline processing failed: {error:#}");
+        if isolation::serve().is_err() {
             std::process::exit(1);
         }
         return;
@@ -222,12 +251,30 @@ fn run_player() -> Result<()> {
     let launch_error = Rc::new(RefCell::new(None));
     let result = launch_error.clone();
 
+    // Read the same profile once, before early video preparation can spawn the
+    // first worker. A running player never changes its worker policy in place.
+    #[cfg(windows)]
+    let (controller, resuming) = {
+        let mut controller = Controller::new(Vec::new());
+        controller.configure_media_access()?;
+        if let Some(session) = options.resume {
+            controller.resume_after_restart(session)?;
+        }
+        let resuming = controller.awaiting_playback_core();
+        (controller, resuming)
+    };
     #[cfg(windows)]
     let preference = remote_gpu::Preference::for_remote_session();
-    #[cfg(windows)]
-    let preparation =
-        (!options.media.is_empty()).then(|| video::PreparedVideo::start(options.adapter));
     let stream = startup_stream(&options.media);
+    #[cfg(windows)]
+    let preparation = (resuming || !options.media.is_empty()).then(|| {
+        let file = if resuming || stream.is_some() {
+            None
+        } else {
+            controller.startup_file(&options.media)
+        };
+        video::PreparedVideo::start_with_file(options.adapter, stream.is_none(), file)
+    });
     let startup_files = (stream.is_none() && !options.media.is_empty()).then(|| {
         player_view::FileRequest::start(
             options
@@ -256,14 +303,19 @@ fn run_player() -> Result<()> {
     app.run(move |cx: &mut App| {
         // A dropdown fits the viewport. Keep it on its existing swap chain.
         gpui_base::set_popups_beyond_window(false, cx);
+        #[cfg(not(windows))]
         let controller = Controller::new(Vec::new());
         let launch = window_layout::placement::launch(
             &controller.snapshot().layout,
-            stream.is_some() || startup_files.is_some(),
+            stream.is_some() || startup_files.is_some() || controller.awaiting_playback_core(),
             cx,
         );
+        #[cfg(windows)]
+        let defer_show = startup_files.is_some() || resuming;
         let window = cx.open_window(
             WindowOptions {
+                #[cfg(windows)]
+                show: !defer_show,
                 // A visible video must retain its presentation cadence after focus changes.
                 inactive_frame_interval: None,
                 window_bounds: Some(launch.bounds),
@@ -312,11 +364,16 @@ fn run_player() -> Result<()> {
                     #[cfg(windows)]
                     {
                         player.video_preparation = preparation;
+                        if resuming {
+                            player.begin_file_launch(window, cx);
+                        }
                     }
                     if let Some(address) = stream {
                         player.send("submitStream", serde_json::Value::String(address), cx);
                     } else if let Some(files) = startup_files {
                         player.open_files(files, false, cx);
+                        #[cfg(windows)]
+                        player.begin_file_launch(window, cx);
                     }
                     if let Some(id) = options.market {
                         let owner = cx.weak_entity();

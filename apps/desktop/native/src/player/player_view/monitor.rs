@@ -1,6 +1,6 @@
 //! Ctrl+Shift+P and MCP share one per-window sample of the playing streams.
 use super::*;
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 
 const INTERVAL: Duration = Duration::from_millis(800);
 

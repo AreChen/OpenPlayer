@@ -177,8 +177,8 @@ impl PluginManifest {
             .as_deref()
             .ok_or("missing minimumHostVersion")?;
         let version = Version::parse(minimum).map_err(|e| e.to_string())?;
-        if version.major != 3 || !version.pre.is_empty() {
-            return Err("API 3 requires a stable 3.x host".into());
+        if !(3..=crate::MAX_HOST_MAJOR).contains(&version.major) || !version.pre.is_empty() {
+            return Err("API 3 requires a stable 3.x or 4.x host".into());
         }
         if let Some(ui) = &self.settings_ui {
             if version < Version::new(3, 9, 0) {

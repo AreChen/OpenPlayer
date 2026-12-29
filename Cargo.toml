@@ -7,6 +7,7 @@ members = [
     "crates/openplayer-tasks",
     "crates/openplayer-media-tools",
     "crates/openplayer-integration",
+    "crates/openplayer-isolation",
     "crates/openplayer-automation",
     "crates/openplayer-control",
     "crates/openplayer-media",
@@ -23,7 +24,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "3.10.5"
+version = "4.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["OpenPlayer contributors"]

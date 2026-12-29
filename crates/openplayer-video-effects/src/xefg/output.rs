@@ -28,10 +28,23 @@ pub struct OutputFrame {
 pub struct OutputStream {
     frames: Receiver<Result<OutputFrame>>,
     // Dropping the reader stops submission even if playback is paused.
-    _owner: Arc<Mutex<Producer>>,
+    _owner: Arc<dyn Send + Sync>,
     session: Weak<()>,
 }
 impl OutputStream {
+    /// Adapt a bounded frame receiver to the same consumer API as a GPU
+    /// readback tap. Dropping the stream notifies the broker via the weak token.
+    pub fn from_receiver(
+        frames: Receiver<Result<OutputFrame>>,
+        owner: Arc<dyn Send + Sync>,
+        session: Weak<()>,
+    ) -> Self {
+        Self {
+            frames,
+            _owner: owner,
+            session,
+        }
+    }
     pub fn poll(&self, timeout: Duration) -> Result<Option<OutputFrame>> {
         match self.frames.recv_timeout(timeout) {
             Ok(frame) => frame.map(Some),

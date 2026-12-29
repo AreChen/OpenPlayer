@@ -138,6 +138,70 @@ impl GridScroll {
 }
 
 impl PlayerView {
+    fn confirm_guest_button(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = &self.plugins.view else {
+            return;
+        };
+        let Some((label, detail)) = view
+            .controls
+            .visible(&view.components)
+            .find_map(|c| match c {
+                Component::ConfirmButton {
+                    id: key,
+                    label,
+                    detail,
+                } if key == &id => Some((label.clone(), detail.clone())),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let identity = view.identity.clone();
+        let media = self.controller.media_generation();
+        let state = view.state.clone();
+        let answer = crate::player::widgets::confirm_action(
+            window,
+            cx,
+            self.palette,
+            format!(
+                "{} · {}",
+                self.ui.label("settings.nav.plugins"),
+                view.plugin
+            )
+            .into(),
+            format!("{label}\n{detail}").into(),
+            self.ui.label("common.cancel"),
+            self.ui.label("common.confirm"),
+        );
+        cx.spawn(async move |this, cx| {
+            if !answer.await {
+                return;
+            }
+            let _ = this.update(cx, |v, cx| {
+                let (Some(view), Some(registry)) = (&v.plugins.view, &v.plugins.registry) else {
+                    return;
+                };
+                // An in-flight refresh may have changed the action or its scope.
+                if v.matches_guest(&identity)
+                    && view.state == state
+                    && !view.collapsed
+                    && !v.plugins.busy
+                    && v.controller.media_generation() == media
+                    && v.is_plugin_enabled(registry, &view.plugin)
+                    && registry.approval_key(&view.plugin) == Some(view.approval.as_str())
+                    && view.controls.visible(&view.components).any(|c| {
+                        matches!(c,
+                        Component::ConfirmButton { id: key, label: l, detail: d }
+                            if key == &id && l == &label && d == &detail)
+                    })
+                {
+                    v.guest_event(ViewEvent::Click { id }, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn finish_guest_card(&mut self, open: bool, cx: &mut Context<Self>) -> bool {
         let Some(view) = &self.plugins.view else {
             return false;
@@ -382,7 +446,11 @@ impl PlayerView {
             .map(Some)
             .chain(std::iter::once(None))
         {
-            if !matches!(component, Some(Component::Button { .. })) && !buttons.is_empty() {
+            if !matches!(
+                component,
+                Some(Component::Button { .. } | Component::ConfirmButton { .. })
+            ) && !buttons.is_empty()
+            {
                 body = body.child(
                     div()
                         .flex_none()
@@ -664,6 +732,29 @@ impl PlayerView {
                     } else {
                         body = body.child(actions);
                     }
+                }
+                Some(Component::ConfirmButton { id, label, .. }) => {
+                    let blocked = busy || view.disabled_action(id, cx);
+                    let id = id.clone();
+                    let identity = view.identity.clone();
+                    let button =
+                        text_button(item_id("view-confirm", &id), label.clone(), palette, false)
+                            .max_w_full()
+                            .overflow_hidden()
+                            .when(blocked, disabled)
+                            .when(!blocked, |button| {
+                                button
+                                    .tab_stop(true)
+                                    .aria_label(label.clone())
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if this.matches_guest(&identity) {
+                                            this.confirm_guest_button(id.clone(), window, cx);
+                                        }
+                                    }))
+                            });
+                    buttons.push(button);
                 }
                 Some(Component::Button { id, label, primary }) => {
                     let id = id.clone();

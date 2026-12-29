@@ -131,7 +131,7 @@ struct Live {
     srt: Vec<Cue>,
     next: usize,
     observed: Option<(u64, String)>,
-    hidden: Option<std::sync::Weak<libmpv2::Mpv>>,
+    hidden: Option<std::sync::Weak<openplayer_backend_mpv::Mpv>>,
     delay: f64,
     source: String,
     audio_relay: Option<super::views::library::AudioRelay>,
@@ -494,14 +494,16 @@ fn read_srt(file: &str, delay: f64) -> Option<Vec<Cue>> {
     Some(parse_srt(&text, delay))
 }
 
-fn selected(mpv: &libmpv2::Mpv) -> (i64, i64) {
+fn selected(mpv: &openplayer_backend_mpv::Mpv) -> (i64, i64) {
     (
         mpv.get_property::<i64>("aid").unwrap_or(0),
         mpv.get_property::<i64>("sid").unwrap_or(0),
     )
 }
 impl PlayerView {
-    pub(in crate::player::player_view) fn subtitle_output(&self) -> Option<Arc<libmpv2::Mpv>> {
+    pub(in crate::player::player_view) fn subtitle_output(
+        &self,
+    ) -> Option<Arc<openplayer_backend_mpv::Mpv>> {
         #[cfg(windows)]
         if let Some(renderer) = &self.renderer {
             return renderer.subtitle_target().cloned();

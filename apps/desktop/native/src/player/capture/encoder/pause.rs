@@ -1,5 +1,8 @@
 //! Only pause the dedicated child owned by this export. Keep handles, never
 //! look up old thread IDs when resuming. Dropping the guard balances a pause.
+#[cfg(windows)]
+use super::filter::Child;
+#[cfg(unix)]
 use std::process::Child;
 
 #[cfg(unix)]

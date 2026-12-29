@@ -1,14 +1,15 @@
+use super::Content;
 use super::VideoRenderer;
+use crate::player::isolation::effects::Surface as EnhancementSurface;
 use anyhow::{Context, Result, ensure};
 use gpui::{Bounds, DevicePixels, Window};
 use openplayer_plugin_sdk::FrameGenerationFactor;
 use openplayer_video_effects::{
-    EnhancementConfig, EnhancementSurface, FrameGenerationResolution, NeuralRenderingParameters,
-    SourcePacing,
+    EnhancementConfig, FrameGenerationResolution, NeuralRenderingParameters, SourcePacing,
 };
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows_sys::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
     MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
@@ -17,7 +18,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 pub(in crate::player) struct EnhancementPlayback {
     pub options: [openplayer_plugin_sdk::native::Settings; 2],
     pub advancing: bool,
-    pub capture_clock: Option<std::sync::Arc<libmpv2::Mpv>>,
+    pub capture_clock: Option<std::sync::Arc<openplayer_backend_mpv::Mpv>>,
     pub generation: u64,
     // Inverting a rounded frame interval can make an equal NR cap appear lower.
     pub source_fps: f32,
@@ -88,8 +89,7 @@ pub(in crate::player) struct EnhancementSession {
 
 pub(in crate::player) struct EnhancementInitialization {
     device: ID3D11Device,
-    immediate: ID3D11DeviceContext,
-    hwnd: isize,
+
     bounds: Bounds<DevicePixels>,
 }
 
@@ -97,9 +97,7 @@ impl EnhancementInitialization {
     pub(in crate::player) fn build(&self, config: EnhancementConfig) -> Result<EnhancementSession> {
         let size = self.bounds.size;
         let surface = EnhancementSurface::new(
-            HWND(self.hwnd as *mut _),
             &self.device,
-            &self.immediate,
             &config,
             [size.width.0 as u32, size.height.0 as u32],
         )
@@ -236,11 +234,9 @@ impl VideoRenderer {
             .context("Missing active session")?;
         let layer = self.subtitles.as_ref().context("No subtitle surface")?;
         Ok((
-            super::captions::count_bright(
-                &self.device,
-                &self.immediate,
-                session.surface.input_texture(),
-            )?,
+            session.surface.inspect(|texture| {
+                super::captions::count_bright(&self.device, &self.immediate, texture)
+            })?,
             layer.ink.context("No subtitle frame")?,
         ))
     }
@@ -260,8 +256,6 @@ impl VideoRenderer {
     // Give the worker exclusive ownership of the real session and source
     // fence. No D3D11 immediate-context or GPUI calls are made there.
     fn warm_first_pair(&mut self, window: &mut Window, frame_ms: f32) -> Result<()> {
-        let normal = self.surface.as_ref().context("Missing video surface")?;
-        normal.show(window, &normal.swap_chain)?;
         self.redraw = true;
         let mut session = self.enhancement.take().context("Missing GPU session")?;
         let config = session.config.clone();
@@ -325,8 +319,7 @@ impl VideoRenderer {
         );
         Ok(EnhancementInitialization {
             device: self.device.clone(),
-            immediate: self.immediate.clone(),
-            hwnd: super::super::hwnd(window)? as isize,
+
             bounds,
         })
     }
@@ -338,7 +331,7 @@ impl VideoRenderer {
     ) -> Result<()> {
         let normal = self.surface.as_ref().context("Missing video surface")?;
         normal
-            .show(window, session.surface.composition_chain())
+            .show(window, Content::Enhanced(session.surface.content()?))
             .context("show enhanced video surface")?;
         if let Some((_, factor)) = session.config.frame_generation() {
             eprintln!("Frame generation {}× enabled", factor.multiplier());
@@ -359,7 +352,7 @@ impl VideoRenderer {
         }
         let normal = self.surface.as_ref().context("Missing video surface")?;
         normal
-            .show(window, &normal.swap_chain)
+            .show(window, Content::Local(normal.swap_chain.clone()))
             .context("restore standard video surface")?;
         self.enhancement = None;
         self.redraw = true;
@@ -411,25 +404,48 @@ impl VideoRenderer {
             }
         }
         let resolution = playback.frame_generation_resolution;
-        let resized = bounds.size != generation.bounds.size
+        let resized = generation.surface.resizing()
+            || bounds.size != generation.bounds.size
             || resolution != generation.config.frame_generation_resolution;
+        let primary = self.surface.as_mut().context("Missing video surface")?;
+        primary.position(bounds)?;
         if resized {
-            unsafe {
-                self.immediate.ClearState();
-                self.immediate.Flush();
-            }
+            // The effects process owns this swap chain. The host's D3D11
+            // immediate context holds no back buffers that need flushing.
             let viewport = [bounds.size.width.0 as u32, bounds.size.height.0 as u32];
-            if !generation.surface.resize(viewport, resolution)? {
+            let scale_sequence = playback.advancing
+                && resolution == generation.config.frame_generation_resolution
+                && generation
+                    .config
+                    .frame_generation()
+                    .is_some_and(|(p, _)| p.sequence);
+            let Some(rebuilt) = generation
+                .surface
+                .resize(viewport, resolution, scale_sequence)?
+            else {
+                // Feature creation can take hundreds of milliseconds. Use the
+                // existing decoder and normal swap chain in the meantime. draw
+                // only changes the visible surface after a successful Present.
+                if playback.advancing {
+                    generation.show_after_present = true;
+                    self.draw(window)?;
+                }
                 self.retry_requested = true;
                 return Ok(None);
-            }
+            };
             generation.config.frame_generation_resolution = resolution;
-            generation.timeline_interrupted = true;
+            if rebuilt {
+                // Resize already drained the old presentation queue. Repaint
+                // the current frame without another GPU discontinuity barrier.
+                generation.generation = None;
+                // The CUDA provider lazily prepares each new texture size on
+                // its first generated pair, even with an existing session.
+                generation.warmed = generation
+                    .config
+                    .frame_generation()
+                    .is_none_or(|(runtime, _)| runtime.sequence);
+            }
         }
-        self.surface
-            .as_mut()
-            .context("Missing video surface")?
-            .position(bounds)?;
         generation.bounds = bounds;
         let factor = playback.multiplier;
         let controls = playback.neural_rendering;
@@ -448,6 +464,25 @@ impl VideoRenderer {
         let timeline_changed =
             generation.timeline_interrupted || generation.generation != Some(playback.generation);
         let generation_discontinuity = timeline_changed || generation_rate_changed;
+        // A sequence provider queues an output and presents it on its own
+        // thread. Its first submission after reset isn't yet a visible frame.
+        // Wait for that batch before reattaching, even when playback pauses.
+        let sequence_transition = generation.show_after_present
+            && generation
+                .config
+                .frame_generation()
+                .is_some_and(|(runtime, _)| runtime.sequence);
+        if sequence_transition && !generation_discontinuity {
+            if !generation.surface.prepare()? {
+                self.retry_requested = true;
+                if playback.advancing {
+                    self.draw(window)?;
+                }
+                return Ok(None);
+            }
+            primary.show(window, Content::Enhanced(generation.surface.content()?))?;
+            generation.show_after_present = false;
+        }
         // Complete output generated at the previous cadence before changing vendor timing.
         if generation_discontinuity
             && generation.generation.is_some()
@@ -551,7 +586,7 @@ impl VideoRenderer {
             generation.surface.configure(playback.options)?;
             generation.applied = playback.options;
         }
-        let controls_changed = generation.surface.set_nr_controls(controls) || changed;
+        let controls_changed = generation.surface.set_nr_controls(controls)? || changed;
         let generate = factor.is_some() && playback.advancing && new_frame && !late && !reset;
         let process = reset
             || retrying
@@ -562,26 +597,37 @@ impl VideoRenderer {
         let reset_history = reset || factor_changed || controls_changed || late;
         let drawn = generation
             .surface
-            .stage_input(reset_history, process, |texture| self.render.draw(texture))?;
+            .stage_input(reset_history, process, &self.render)?;
         if !drawn && updated {
             // A repeat still needs consuming. skip_frame reports its own swap.
             self.render.skip_frame()?;
+        }
+        // Warmup also submits a real frame to attached recording taps. Read
+        // its media timestamp before handing the session to another thread.
+        if let Some(mpv) = playback.capture_clock {
+            generation
+                .surface
+                .capture_position(|| mpv.get_property::<f64>("time-pos").ok());
         }
         if generate && !generation.warmed {
             self.render.report_swap();
             self.warm_first_pair(window, frame_ms)?;
             return Ok(None);
         }
-        if let Some(mpv) = playback.capture_clock {
-            generation
-                .surface
-                .capture_position(|| mpv.get_property::<f64>("time-pos").ok());
-        }
         generation.snapshot_requested = false;
         let start = self.metrics.as_ref().map(|_| Instant::now());
         let status = generation
             .surface
             .present(frame_ms, reset_history, generate, process)?;
+        #[cfg(test)]
+        if new_frame {
+            if self.benchmark_frames {
+                openplayer_renderer::Cadence::record_source_present();
+            }
+            if let Some(probe) = &mut self.probe_sources {
+                probe.record_source_present(true);
+            }
+        }
         if let Some(metrics) = &mut self.metrics {
             let extra = if generate && status.generation_enabled {
                 status.frames_presented.saturating_sub(1)
@@ -589,7 +635,7 @@ impl VideoRenderer {
                 0
             };
             metrics.submitted(
-                generation.surface.composition_chain(),
+                generation.surface.sample(),
                 new_frame,
                 nr_active && process,
                 extra,
@@ -601,15 +647,20 @@ impl VideoRenderer {
             self.render.report_swap();
         }
         if let Some(cadence) = &mut self.cadence {
-            cadence.submitted(generation.surface.composition_chain());
+            cadence.submitted_sample(generation.surface.sample());
         }
-        if generation.show_after_present {
+        // Keep the normal path visible through both the reset frame and
+        // CUDA warmup so we don't flash back to NR for just one frame.
+        let bridging = generation.show_after_present
+            && !generation.warmed
+            && factor.is_some()
+            && playback.advancing;
+        if sequence_transition && generation.show_after_present {
+            self.retry_requested = true;
+        } else if generation.show_after_present && !bridging {
             // Only switch back after drawing the current timeline. The warmup
             // pair may belong to an earlier seek, size or playback position.
-            self.surface
-                .as_ref()
-                .context("Missing video surface")?
-                .show(window, generation.surface.composition_chain())?;
+            primary.show(window, Content::Enhanced(generation.surface.content()?))?;
             generation.show_after_present = false;
         }
         if generate {
@@ -634,9 +685,12 @@ impl VideoRenderer {
         generation.last_rendered_controls = nr_active.then_some(controls);
         generation.last_drawn_multiplier = factor;
         let activity = generation.frame_activity(now, late || generate);
-        Ok(Some(
-            generation.frame_report(window, factor, input_fps, activity),
-        ))
+        let report = generation.frame_report(window, factor, input_fps, activity);
+        if bridging {
+            self.redraw = true;
+            self.draw(window)?;
+        }
+        Ok(Some(report))
     }
 }
 

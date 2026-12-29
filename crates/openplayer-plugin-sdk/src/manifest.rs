@@ -658,7 +658,7 @@ impl PluginManifest {
             let version =
                 semver::Version::parse(minimum_host_version).map_err(|e| e.to_string())?;
             if version < semver::Version::new(2, 3, 0)
-                || version.major > 3
+                || version.major > crate::MAX_HOST_MAJOR
                 || !version.pre.is_empty()
             {
                 return Err("Expected a stable service host version >= 2.3.0".into());

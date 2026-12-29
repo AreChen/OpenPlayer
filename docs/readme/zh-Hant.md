@@ -39,6 +39,7 @@
 | 功能 | 使用情境 |
 | --- | --- |
 | **原生播放** | 使用 Rust 與 GPUI Fast 打造原生介面，由 libmpv 播放影音。拖曳進度列預覽畫面，或逐格查看細節。 |
+| **沙盒播放** | Windows 4.0 測試版預設透過權限受限的處理程序預覽及播放本機影片，降低異常媒體影響主程式的風險。[瞭解隔離範圍](../architecture/windows-isolation.zh-CN.md) |
 | **畫質增強** | Windows 支援 HDR 輸出。在相容的硬體上，可使用 LSFG4 或 XeFG 補幀，並透過 DLSS NR 提升畫質。 |
 | **媒體管理** | 安裝媒體庫外掛後，瀏覽本機資料夾、Jellyfin、OpenList 和 WebDAV，從上次中斷處繼續觀看。 |
 | **擴充功能** | 選裝 IPTV、錄影與片段匯出等外掛，也能用 Rust 和 WebAssembly 開發自己的工具。 |

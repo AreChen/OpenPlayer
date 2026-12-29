@@ -94,6 +94,19 @@ fn queued_history_keeps_latest_progress_and_resumes_beyond_recent_entries() -> R
     )?;
     let mut recent = db.list()?;
 
+    assert_eq!(
+        HistoryWriter::cached_resume_position(&[], "new.mp4"),
+        Some(0.)
+    );
+    assert_eq!(
+        HistoryWriter::cached_resume_position(&recent, "older0.mp4"),
+        None
+    );
+    assert_eq!(
+        HistoryWriter::cached_resume_position(&recent, "older1.mp4"),
+        Some(41.)
+    );
+
     // While this handle holds the database, submission and same-file resume
     // must be satisfied by the cache, independent of the writer's progress.
     for i in 1..=20 {

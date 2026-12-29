@@ -3974,7 +3974,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-automation"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3984,16 +3984,20 @@ dependencies = [
 
 [[package]]
 name = "openplayer-backend-mpv"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
+ "anyhow",
  "libmpv2",
  "libmpv2-sys",
+ "openplayer-isolation",
  "openplayer-media",
+ "serde",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "openplayer-catalog"
-version = "3.10.5"
+version = "4.0.0"
 
 [[package]]
 name = "openplayer-control"
@@ -4011,14 +4015,14 @@ dependencies = [
 
 [[package]]
 name = "openplayer-core"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "openplayer-media",
 ]
 
 [[package]]
 name = "openplayer-desktop"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4050,6 +4054,7 @@ dependencies = [
  "openplayer-control",
  "openplayer-core",
  "openplayer-integration",
+ "openplayer-isolation",
  "openplayer-media",
  "openplayer-media-tools",
  "openplayer-metadata",
@@ -4085,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-integration"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "jsonc-parser",
  "serde",
@@ -4096,12 +4101,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "openplayer-isolation"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "openplayer-media"
-version = "3.10.5"
+version = "4.0.0"
 
 [[package]]
 name = "openplayer-media-tools"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "libc",
  "serde",
@@ -4110,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-metadata"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4127,7 +4143,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4140,7 +4156,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-runtime"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4165,7 +4181,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-sdk"
-version = "3.9.0"
+version = "3.9.1"
 dependencies = [
  "semver",
  "serde",
@@ -4174,18 +4190,21 @@ dependencies = [
 
 [[package]]
 name = "openplayer-renderer"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "libmpv2",
  "libmpv2-sys",
+ "openplayer-backend-mpv",
+ "openplayer-isolation",
+ "serde",
  "tokio",
  "windows",
 ]
 
 [[package]]
 name = "openplayer-sources"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "base64",
  "flate2",
@@ -4200,7 +4219,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-storage"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "redb",
@@ -4210,11 +4229,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-tasks"
-version = "3.10.5"
+version = "4.0.0"
 
 [[package]]
 name = "openplayer-updater"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4227,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-video-effects"
-version = "3.10.5"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "hex",

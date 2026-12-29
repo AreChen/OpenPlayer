@@ -1,7 +1,8 @@
 //! Service captions share the host's subtitle style. Only the host constructs
 //! ASS tags. Untrusted text is always a literal, never an ASS event or command.
 use crate::player::subtitle_style::SubtitleStyle;
-use libmpv2::{Format, Mpv, events::Event};
+use libmpv2::{Format, events::Event};
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::service::Cue;
 use std::{
     collections::BTreeMap,
@@ -46,6 +47,11 @@ impl Events {
 impl Drop for Events {
     fn drop(&mut self) {
         // Detach the callback before libmpv2 drops its captured state.
+        #[cfg(windows)]
+        if self.client.isolated() {
+            // Remote::drop detaches the server callback and releases our event.
+            return;
+        }
         self.client.set_wakeup_callback(|| {});
     }
 }

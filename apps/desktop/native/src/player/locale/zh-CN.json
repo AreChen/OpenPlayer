@@ -305,6 +305,7 @@
     "getVc": "获取 Microsoft 运行库"
   },
   "common": {
+    "confirm": "确认",
     "appName": "OpenPlayer",
     "loading": "加载中",
     "reset": "重置",
@@ -855,6 +856,26 @@
         "de-DE": "Deutsch"
       }
     },
+    "access": {
+      "group": "媒体安全",
+      "mode": "本地媒体权限",
+      "modeDescription": "沙盒限制解码、预览、导出和画质增强对文件及网络的访问。完全访问使用当前用户权限，修改后重启生效。",
+      "sandbox": "沙盒（推荐）",
+      "full": "完全访问",
+      "sandboxTitle": "媒体沙盒已开启",
+      "sandboxBody": "本地媒体默认在受限进程中处理。部分插件或外部工具可能受限。沙盒无法保证文件安全。可在「设置 › 播放」中管理。",
+      "fullTitle": "允许完全访问？",
+      "fullBody": "重启后，本地媒体处理进程和已授权的画质插件可用你的账户权限读写文件、访问网络。恶意媒体或插件可能导致数据泄露或丢失。仅在信任来源时使用。确认后 OpenPlayer 将自动重启。如有任务正在运行，重启可能会推迟。",
+      "allow": "允许并重启",
+      "cancel": "取消",
+      "ack": "知道了",
+      "sandboxActive": "仍在使用沙盒。当前任务结束后，播放器将自动重启。",
+      "fullActive": "当前为完全访问，重启后恢复沙盒。",
+      "fullWarning": "完全访问已开启。仅打开可信媒体和插件。",
+      "blocked": "无法启用完全访问，已使用沙盒。请以普通用户身份启动。",
+      "restartFailed": "已保存权限设置。自动重启失败，请手动重启 OpenPlayer。",
+      "saveFailed": "无法保存权限设置，请重试。"
+    },
     "playback": {
       "title": "播放",
       "subtitle": "历史记录与控制体验",
@@ -972,6 +993,10 @@
     }
   },
   "media": {
+    "unplayable": "无法播放。文件可能为空、已损坏或格式不受支持。",
+    "openFailed": "无法打开媒体。请检查文件路径或网址，以及访问权限。",
+    "workerUnavailable": "无法启动沙盒播放，文件未打开。",
+    "workerStopped": "播放进程已停止，请重新打开文件。",
     "speed": "播放速度",
     "loopMode": "循环模式",
     "videoLayout": "视频布局",

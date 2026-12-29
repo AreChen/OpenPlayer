@@ -1,5 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
+mod confirmation;
+pub(super) use confirmation::confirm_action;
+
 use gpui::{
     Bounds, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent, Pixels, Render,
     SharedString, Stateful, Window, canvas, div, prelude::*, px, relative, transparent_black,

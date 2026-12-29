@@ -15,6 +15,32 @@ fn test_controller(directory: &Path) -> Result<Controller> {
 }
 
 #[test]
+fn media_errors_show_localized_guidance_instead_of_raw_mpv_codes() -> Result<()> {
+    use crate::player::locale::{LANGUAGES, label};
+    use libmpv2::{Error::Raw, mpv_error};
+
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    for &language in LANGUAGES {
+        c.ui.language = language.into();
+        for (code, key) in [
+            (mpv_error::UnknownFormat, "media.unplayable"),
+            (mpv_error::Unsupported, "media.unplayable"),
+            (mpv_error::NothingToPlay, "media.unplayable"),
+            (mpv_error::LoadingFailed, "media.openFailed"),
+        ] {
+            c.report_error(anyhow::Error::new(Raw(code)).context("loadfile"));
+            let expected = label(language, key);
+            assert!(!expected.is_empty());
+            assert_eq!(c.ui.error.as_deref(), Some(expected));
+        }
+    }
+    c.report_error(anyhow::anyhow!("other error"));
+    assert_eq!(c.ui.error.as_deref(), Some("other error"));
+    Ok(())
+}
+
+#[test]
 fn mouse_and_idle_preferences_are_independent_of_keyboard_shortcuts() -> Result<()> {
     use crate::player::interaction::{Gesture, MouseAction, MouseBindings};
     let profile = tempfile::tempdir()?;
@@ -122,6 +148,18 @@ fn pending_history_resumes_immediately_and_cannot_refill_a_cleared_list() -> Res
     Ok(())
 }
 
+fn headless() -> Result<Mpv> {
+    #[cfg(windows)]
+    return crate::player::isolation::playback::headless();
+    #[cfg(unix)]
+    Ok(Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")?;
+        init.set_option("sub-auto", "no")?;
+        init.set_option("keep-open", true)
+    })?)
+}
+
 #[test]
 fn late_subtitle_discovery_keeps_manual_selection_and_cancels_on_stop() -> Result<()> {
     let profile = tempfile::tempdir()?;
@@ -133,12 +171,7 @@ fn late_subtitle_discovery_keeps_manual_selection_and_cancels_on_stop() -> Resul
     }
     fs::write(&file, data)?;
     let mut controller = Controller::with_storage(profile.path().into(), vec![file]);
-    let mpv = Arc::new(Mpv::with_initializer(|init| {
-        init.set_option("vo", "null")?;
-        init.set_option("ao", "null")?;
-        init.set_option("sub-auto", "no")?;
-        init.set_option("keep-open", true)
-    })?);
+    let mpv = Arc::new(headless()?);
     controller.attach_playback_core(mpv.clone())?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while !controller.ui.loaded || controller.subtitles_pending() {
@@ -258,14 +291,131 @@ fn failed_startup_can_retry_the_queued_file() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn first_local_file_preloads_paused_and_attaches_only_once() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let file = profile.path().join("startup.y4m");
+    let mut data = b"YUV4MPEG2 W16 H16 F5:1 Ip A1:1 C420jpeg\n".to_vec();
+    for _ in 0..10 {
+        data.extend_from_slice(b"FRAME\n");
+        data.extend([80; 384]);
+    }
+    fs::write(&file, data)?;
+    let mut c = test_controller(profile.path())?;
+    assert!(c.startup_file(&[]).is_none());
+    assert!(c.startup_file(&[file.clone(), file.clone()]).is_none());
+    assert!(c.startup_file(&[PUBLIC_STREAM.into()]).is_none());
+    assert!(
+        c.startup_file(&[r"\\server\share\test.mp4".into()])
+            .is_none()
+    );
+    c.playback.hwdec_mode = "software".into();
+    c.history_writer
+        .remember(
+            Arc::make_mut(&mut c.history),
+            PlaybackHistoryUpdate {
+                path: file.to_string_lossy().into_owned(),
+                name: None,
+                position: 0.625,
+                duration: 2.,
+                updated_at: None,
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+    c.ui.incognito = true;
+    assert_eq!(
+        c.startup_file(std::slice::from_ref(&file)).unwrap().resume,
+        0.
+    );
+    c.ui.incognito = false;
+    let startup = c.startup_file(std::slice::from_ref(&file)).unwrap();
+    assert_eq!(startup.resume, 0.625);
+    let mpv = Arc::new(headless()?);
+    assert!(startup.preload(&mpv)?);
+    assert!(mpv.get_property::<bool>("pause")?);
+    assert_eq!(mpv.get_property::<String>("hwdec")?, "no");
+    let id = mpv.get_property::<i64>("playlist/0/id")?;
+    c.open_ordered(vec![file.to_string_lossy().into_owned()], false)?;
+    assert_eq!(c.pending_resume, Some(startup.resume));
+    c.pending_resume = Some(0.);
+    assert!(!c.accept_preload(&startup, &mpv));
+    c.pending_resume = Some(startup.resume);
+    c.playback.hwdec_mode = "hardware".into();
+    assert!(!c.accept_preload(&startup, &mpv));
+    c.playback.hwdec_mode = "software".into();
+    assert!(c.accept_preload(&startup, &mpv));
+    c.prepare_first_frame(&mpv)?;
+    c.attach_playback_core(mpv.clone())?;
+    assert_eq!(mpv.get_property::<i64>("playlist/0/id")?, id);
+    assert!(mpv.get_property::<bool>("pause")?);
+    c.release_startup_clock();
+    assert!(!mpv.get_property::<bool>("pause")?);
+    c.execute(PlaybackCommand::Stop)?;
+    assert!(!c.accept_preload(&startup, &mpv));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn local_video_loops_without_polling_and_only_reports_automatic_wraps() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let file = profile.path().join("loop.y4m");
+    let mut data = b"YUV4MPEG2 W16 H16 F30:1 Ip A1:1 C420jpeg\n".to_vec();
+    for _ in 0..60 {
+        data.extend_from_slice(b"FRAME\n");
+        data.extend([80; 384]);
+    }
+    fs::write(&file, &data)?;
+    let mut c = Controller::with_storage(profile.path().into(), vec![file]);
+    c.action("loop", json!("one"))?;
+    let mpv = Arc::new(headless()?);
+    c.attach_playback_core(mpv.clone())?;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !c.ui.advancing {
+        c.refresh(Instant::now())?;
+        anyhow::ensure!(Instant::now() < deadline, "media load timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let remaining = || mpv.get_property::<i64>("remaining-file-loops");
+    let initial = remaining()?;
+    assert!(initial > 0);
+    c.execute(PlaybackCommand::SeekTo(0.))?;
+    c.refresh(Instant::now())?;
+    assert!(!c.take_finished_episode());
+    c.execute(PlaybackCommand::SeekTo(1.7))?;
+    while remaining()? == initial {
+        anyhow::ensure!(Instant::now() < deadline, "mpv did not loop autonomously");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    while !c.take_finished_episode() {
+        c.refresh(Instant::now())?;
+        anyhow::ensure!(Instant::now() < deadline, "missing loop notification");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    c.refresh(Instant::now())?;
+    assert!(!c.take_finished_episode() && !c.session.seeking() && c.ui.playing);
+    c.action("loop", json!("all"))?;
+    c.refresh(Instant::now())?;
+    assert!(remaining()? > 0);
+    let second = profile.path().join("next.y4m");
+    fs::write(&second, data)?;
+    c.open_ordered(vec![second.to_string_lossy().into_owned()], true)?;
+    c.refresh(Instant::now())?;
+    assert_eq!(remaining()?, 0);
+    c.action("loop", json!("one"))?;
+    c.refresh(Instant::now())?;
+    assert!(remaining()? > 0);
+    c.action("loop", json!("off"))?;
+    c.refresh(Instant::now())?;
+    assert_eq!(remaining()?, 0);
+    Ok(())
+}
+
 #[test]
 fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     fn attach(controller: &mut Controller) -> Result<()> {
-        let mpv = Mpv::with_initializer(|init| {
-            init.set_option("vo", "null")?;
-            init.set_option("ao", "null")?;
-            init.set_option("keep-open", true)
-        })?;
+        let mpv = headless()?;
         controller.attach_playback_core(Arc::new(mpv))
     }
     fn wait_until(controller: &mut Controller, ready: impl Fn(&Controller) -> bool) -> Result<()> {
@@ -302,6 +452,17 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     fs::write(&a, &data)?;
     fs::write(&b, data)?;
     let mut controller = Controller::with_storage(profile.path().into(), vec![a, b.clone()]);
+    #[cfg(windows)]
+    {
+        let network_core = Arc::new(backend::create_player()?);
+        assert!(
+            controller
+                .attach_playback_core(network_core.clone())
+                .is_err()
+        );
+        assert!(network_core.get_property::<String>("path").is_err());
+        assert!(controller.needs_local_worker());
+    }
     attach(&mut controller)?;
     wait_until(&mut controller, |c| c.ui.loaded && c.ui.duration > 0.)?;
     let before = controller.snapshot();
@@ -349,6 +510,32 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     attach(&mut controller)?;
     wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
     assert_eq!(controller.ui.queue_index, Some(1));
+    #[cfg(windows)]
+    {
+        // A decoder exit must keep the host and its queue intact, and must
+        // never retry the failed input on the in-process network backend.
+        controller.execute(PlaybackCommand::Stop)?;
+        controller.detach_playback_core();
+        controller.execute(PlaybackCommand::Restart)?;
+        let (mpv, child) = crate::player::isolation::playback::headless_worker()?;
+        controller.attach_playback_core(Arc::new(mpv))?;
+        wait_until(&mut controller, |c| c.ui.loaded)?;
+        child.process.terminate();
+        assert!(child.process.exit_status(true)?.is_some());
+        controller.poll();
+        let message = crate::player::locale::label(&controller.ui.language, "media.workerStopped");
+        assert!(!message.is_empty());
+        assert_eq!(controller.ui.error.as_deref(), Some(message));
+        assert!(controller.should_release_playback_core());
+        controller.detach_playback_core();
+        assert!(!controller.awaiting_playback_core());
+        controller.execute(PlaybackCommand::Restart)?;
+        assert!(controller.needs_local_worker());
+        attach(&mut controller)?;
+        wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
+        assert!(controller.mpv.as_ref().unwrap().isolated());
+        assert_eq!(controller.ui.queue_index, Some(1));
+    }
     Ok(())
 }
 

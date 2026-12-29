@@ -32,21 +32,26 @@ impl HistoryWriter {
     }
 
     /// A recent entry can be newer than the last committed transaction.
-    /// Only a truncated list needs a database lookup for an older title.
-    pub fn resume_position(
-        &mut self,
-        recent: &[PlaybackHistoryEntry],
-        path: &str,
-    ) -> Result<f64, String> {
+    /// A miss on a full list is inconclusive. Speculative opens can skip
+    /// that case without waiting for a flush or touching the database.
+    pub fn cached_resume_position(recent: &[PlaybackHistoryEntry], path: &str) -> Option<f64> {
         let key = store_key_for_path(path);
         if let Some(entry) = recent
             .iter()
             .find(|e| e.path == path || store_key_for_path(&e.path) == key)
         {
-            return Ok(resume_position_for_entry(entry.position, entry.duration));
+            return Some(resume_position_for_entry(entry.position, entry.duration));
         }
-        if recent.len() < HISTORY_LIST_LIMIT {
-            return Ok(0.);
+        (recent.len() < HISTORY_LIST_LIMIT).then_some(0.)
+    }
+
+    pub fn resume_position(
+        &mut self,
+        recent: &[PlaybackHistoryEntry],
+        path: &str,
+    ) -> Result<f64, String> {
+        if let Some(position) = Self::cached_resume_position(recent, path) {
+            return Ok(position);
         }
         self.flush();
         PlaybackStore::open(self.path.clone())?.resume_position(path)

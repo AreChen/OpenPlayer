@@ -27,7 +27,7 @@ openplayer-renderer = { path = "../../../crates/openplayer-renderer" }
 openplayer-backend-mpv = { path = "../../../crates/openplayer-backend-mpv" }
 openplayer-core = { path = "../../../crates/openplayer-core" }
 openplayer-media = { path = "../../../crates/openplayer-media" }
-openplayer-plugin-sdk = { path = "../../../crates/openplayer-plugin-sdk" }
+openplayer-plugin-sdk = { path = "../../../crates/openplayer-plugin-sdk", features = ["confirm-button"] }
 dirs = "7"
 anyhow = "1"
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false }
@@ -74,6 +74,7 @@ gpui-apple = { package = "gpui-fast-apple", version = "=0.1.24", default-feature
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+openplayer-isolation = { path = "../../../crates/openplayer-isolation" }
 # Share the scheduler's date types and use Windows' timezone rules.
 time = { version = "0.3", features = ["local-offset"] }
 windows-registry = "0.101"

@@ -4,6 +4,7 @@
 //! asynchronous driver callbacks and retirement threads after DESTROY.
 use anyhow::{Context, Result, bail, ensure};
 use openplayer_plugin_sdk::native::{self, Call, Entry, op};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -11,7 +12,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
 use windows::core::Interface;
@@ -32,7 +33,8 @@ impl Drop for PendingModule {
 }
 
 pub struct Provider {
-    entry: Entry,
+    entry: Option<Entry>,
+    module: ApprovedModule,
     stage: u32,
     directory: Vec<u16>,
     pub sequence: bool,
@@ -40,15 +42,118 @@ pub struct Provider {
     factors: u32,
 }
 
+/// A description is safe to hold in the UI process. All executable entry
+/// points, including DESCRIBE, stay on the other side of the worker boundary.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ApprovedModule {
+    directory: PathBuf,
+    path: PathBuf,
+    digest: String,
+    size: u64,
+    stage: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Capabilities {
+    sequence: bool,
+    outputs: u32,
+    factors: u32,
+}
+
+impl ApprovedModule {
+    pub fn stage(directory: &Path, code: &[u8], stage: u32) -> Result<Self> {
+        ensure!(
+            matches!(stage, native::FILTER | native::INTERPOLATOR),
+            "unknown GPU stage"
+        );
+        let digest = hex::encode(Sha256::digest(code));
+        fs::create_dir_all(directory)?;
+        let directory = directory.canonicalize()?;
+        let cache = directory
+            .parent()
+            .context("Missing storage root")?
+            .join("providers");
+        fs::create_dir_all(&cache)?;
+        let path = cache.canonicalize()?.join(format!("op-{digest}.dll"));
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+        {
+            Ok(mut file) => file.write_all(code)?,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        ensure!(path.canonicalize()? == path, "invalid GPU provider path");
+        Ok(Self {
+            directory,
+            path,
+            digest,
+            size: code.len() as u64,
+            stage,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+    /// Stage only the runtime files needed for this session in a private directory.
+    pub fn use_runtime(&mut self, directory: &Path) -> Result<()> {
+        self.directory = directory.canonicalize()?;
+        Ok(())
+    }
+
+    /// # Safety
+    /// Only use in a GPU worker. The broker must have confirmed package
+    /// approval for this exact digest and selected the runtime directory.
+    pub unsafe fn load(&self) -> Result<Provider> {
+        unsafe { Provider::open(self.clone()) }
+    }
+
+    pub fn remote(self, info: Capabilities) -> Result<Provider> {
+        ensure!(
+            info.outputs & !native::output::ALL == 0 && info.factors & !0b1111100 == 0,
+            "invalid provider description"
+        );
+        Ok(Provider {
+            entry: None,
+            stage: self.stage,
+            directory: Vec::new(),
+            module: self,
+            sequence: info.sequence,
+            outputs: info.outputs,
+            factors: info.factors,
+        })
+    }
+}
+
 impl Provider {
+    pub fn approved(&self) -> &ApprovedModule {
+        &self.module
+    }
+    pub fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            sequence: self.sequence,
+            outputs: self.outputs,
+            factors: self.factors,
+        }
+    }
     /// # Safety
     /// The module executes with the player's full privileges. The caller must
     /// verify approval for these exact bytes before loading.
     pub unsafe fn load(directory: &Path, code: &[u8], stage: u32) -> Result<Self> {
+        unsafe { Self::open(ApprovedModule::stage(directory, code, stage)?) }
+    }
+
+    unsafe fn open(module: ApprovedModule) -> Result<Self> {
         static LOADED: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
-        let digest = hex::encode(Sha256::digest(code));
-        fs::create_dir_all(directory)?;
-        let directory = directory.canonicalize()?;
+        let digest = module.digest.clone();
+        let stage = module.stage;
+        let directory = &module.directory;
         let registry = || {
             LOADED
                 .get_or_init(Default::default)
@@ -59,29 +164,13 @@ impl Provider {
         let (entry, pending) = if let Some(entry) = loaded.get(&digest) {
             (*entry, None)
         } else {
-            let cache = directory
-                .parent()
-                .context("Missing storage root")?
-                .join("providers");
-            fs::create_dir_all(&cache)?;
-            let cache = cache.canonicalize()?;
-            let path = cache.join(format!("op-{digest}.dll"));
-            match OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .share_mode(0)
-                .open(&path)
-            {
-                Ok(mut file) => file.write_all(code)?,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
+            let path = module.path.clone();
             let mut file = OpenOptions::new()
                 .read(true)
                 .share_mode(FILE_SHARE_READ)
                 .open(&path)?;
             ensure!(
-                path.canonicalize()? == path && file.metadata()?.len() == code.len() as u64,
+                path.canonicalize()? == path && file.metadata()?.len() == module.size,
                 "Invalid native module path or size"
             );
             let mut hash = Sha256::new();
@@ -145,7 +234,7 @@ impl Provider {
             entry
         };
         Ok(Self {
-            entry,
+            entry: Some(entry),
             stage,
             sequence: info.result == native::TEXTURE_SEQUENCE,
             outputs: native::output::available(stage, info.result, info.enabled),
@@ -155,6 +244,7 @@ impl Provider {
                 info.value
             },
             directory: directory.as_os_str().encode_wide().collect(),
+            module,
         })
     }
 
@@ -162,7 +252,10 @@ impl Provider {
         let mut call = Call::new(op::ADAPTER);
         call.stage = self.stage;
         call.parameters = source.to_le_bytes();
-        invoke(self.entry, &mut call)?;
+        invoke(
+            self.entry.context("remote module cannot run in host")?,
+            &mut call,
+        )?;
         Ok(u64::from_le_bytes(call.parameters))
     }
     pub fn supports_factor(&self, factor: openplayer_plugin_sdk::FrameGenerationFactor) -> bool {
@@ -172,13 +265,14 @@ impl Provider {
         call.stage = self.stage;
         call.directory = self.directory.as_ptr();
         call.directory_len = self.directory.len() as u32;
-        invoke(self.entry, &mut call)?;
+        let entry = self.entry.context("remote module cannot run in host")?;
+        invoke(entry, &mut call)?;
         ensure!(
             !call.session.is_null(),
             "Provider returned an empty session"
         );
         Ok(Session {
-            entry: self.entry,
+            entry,
             stage: self.stage,
             handle: call.session,
         })

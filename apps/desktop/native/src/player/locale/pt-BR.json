@@ -305,6 +305,7 @@
     "getVc": "Obter ambiente da Microsoft"
   },
   "common": {
+    "confirm": "Confirmar",
     "appName": "OpenPlayer",
     "loading": "Carregando",
     "reset": "Redefinir",
@@ -855,6 +856,26 @@
         "de-DE": "Deutsch"
       }
     },
+    "access": {
+      "group": "Segurança de mídia",
+      "mode": "Permissões de mídia local",
+      "modeDescription": "O modo isolado limita o acesso a arquivos e à rede na decodificação, prévia, exportação e melhoria de imagem. O acesso total usa as permissões da sua conta. Reinicie o OpenPlayer para aplicar as alterações.",
+      "sandbox": "Modo isolado (recomendado)",
+      "full": "Acesso total",
+      "sandboxTitle": "Modo isolado de mídia ativado",
+      "sandboxBody": "Por padrão, processos com permissões restritas tratam a mídia local. Alguns plugins e ferramentas externas podem ter limitações. O isolamento não garante que um arquivo seja seguro. Altere essa opção em Configurações › Reprodução.",
+      "fullTitle": "Permitir acesso total?",
+      "fullBody": "Após reiniciar o OpenPlayer, os processos de mídia local e os plugins de melhoria de imagem autorizados poderão ler e gravar arquivos e acessar a rede com as permissões da sua conta. Mídias ou plugins maliciosos podem causar perda ou vazamento de dados. Só permita se confiar na origem. Ao confirmar, o OpenPlayer será reiniciado automaticamente. Tarefas em andamento podem adiar a reinicialização.",
+      "allow": "Permitir e reiniciar",
+      "cancel": "Cancelar",
+      "ack": "Entendi",
+      "sandboxActive": "O isolamento continua ativo. O OpenPlayer será reiniciado ao concluir a tarefa atual.",
+      "fullActive": "Acesso total ativo. O modo isolado será restaurado ao reiniciar.",
+      "fullWarning": "Acesso total ativado. Use apenas mídias e plugins de confiança.",
+      "blocked": "Não foi possível ativar o acesso total. O modo isolado está ativo. Inicie o OpenPlayer como usuário padrão.",
+      "restartFailed": "Permissões salvas. Falha ao reiniciar automaticamente. Reinicie o OpenPlayer manualmente.",
+      "saveFailed": "Não foi possível salvar as permissões. Tente novamente."
+    },
     "playback": {
       "title": "Reprodução",
       "subtitle": "Histórico e controles",
@@ -972,6 +993,10 @@
     }
   },
   "media": {
+    "unplayable": "Não é possível reproduzir o arquivo. Ele pode estar vazio, corrompido ou em um formato não compatível.",
+    "openFailed": "Não foi possível abrir a mídia. Verifique o caminho do arquivo ou o URL e as permissões de acesso.",
+    "workerUnavailable": "Não foi possível iniciar a reprodução isolada. O arquivo não foi aberto.",
+    "workerStopped": "O processo de reprodução parou. Abra o arquivo novamente.",
     "speed": "Velocidade de reprodução",
     "loopMode": "Modo de repetição",
     "videoLayout": "Ajuste do vídeo",

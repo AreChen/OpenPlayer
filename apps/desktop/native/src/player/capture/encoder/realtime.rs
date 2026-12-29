@@ -1,12 +1,13 @@
 //! Encode the rendered stream on a dedicated thread. The player keeps no
 //! uncompressed history. Only the selected audio track is read at mux time.
+use super::filter::{self, Child, Mode};
 use super::{Encoder, FFMPEG, HARDWARE, rgba::Matroska};
 use crate::player::capture::WorkingFile;
 use crate::player::capture::{
     Recording, SavedRecording, captions::RecordingCaptions, playable, reserve_file,
 };
 use anyhow::{Context, Result, bail, ensure};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{
     RecordingAcceleration, RecordingCodec, RecordingEncoding, RecordingFormat,
 };
@@ -14,7 +15,7 @@ use openplayer_video_effects::{OutputFrame, OutputStream};
 use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -146,7 +147,9 @@ impl EnhancedRecording {
         }
         mux.args(["-c:v", "copy", "-t", &format!("{:.6}", video.duration)])
             .arg(&output);
-        let mut child = Process(mux.spawn()?);
+        video.path.allow_export()?;
+        output.allow_export()?;
+        let mut child = Process(filter::spawn(&mut mux, Mode::Mux, None, 0)?);
         child.finish(
             cancel,
             Duration::from_secs(60).max(Duration::from_secs_f64(video.duration / 2.)),
@@ -223,23 +226,24 @@ fn select(binary: &Path, encoding: RecordingEncoding, stop: &AtomicBool) -> Resu
             !stop.load(Ordering::Acquire),
             "Recording stopped before encoder initialization"
         );
-        let mut probe = Process(
-            command(binary)
-                .args([
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=size=640x360:rate=30",
-                    "-frames:v",
-                    "1",
-                    "-c:v",
-                    encoder.name(hevc),
-                    "-f",
-                    "null",
-                    "-",
-                ])
-                .spawn()?,
-        );
+        let mut probe = Process(filter::spawn(
+            command(binary).args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=640x360:rate=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                encoder.name(hevc),
+                "-f",
+                "null",
+                "-",
+            ]),
+            Mode::Probe,
+            None,
+            0,
+        )?);
         if probe.finish(stop, Duration::from_secs(5)).is_ok() {
             return Ok(encoder);
         }
@@ -378,7 +382,8 @@ fn encode(
         })
         .arg(value);
     }
-    let mut child = Process(cmd.arg(&path).spawn()?);
+    path.allow_export()?;
+    let mut child = Process(filter::spawn(cmd.arg(&path), Mode::Realtime, None, 0)?);
     let mut input = child.0.stdin.take();
     *process.lock().unwrap() = Some(child);
     let mut writer = None;

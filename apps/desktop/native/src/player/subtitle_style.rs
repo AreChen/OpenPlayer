@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Error, Result};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::SubtitleStyleSetting;
 use serde::{Deserialize, Serialize};
 

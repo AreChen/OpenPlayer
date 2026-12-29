@@ -7,12 +7,16 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+openplayer-backend-mpv = { path = "../openplayer-backend-mpv" }
 libmpv2 = { version = "7.0.1", default-features = false }
 libmpv2-sys = "4"
 tokio = { version = "1", features = ["sync"] }
 
 [target.'cfg(windows)'.dependencies]
+openplayer-isolation = { path = "../openplayer-isolation" }
+serde = { version = "1", features = ["derive"] }
 windows = { version = "0.62", features = [
+  "Win32_Security",
   "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
 ] }

@@ -47,8 +47,8 @@ impl View {
     pub(crate) fn validate(&self, permissions: &[Permission]) -> Result<(), String> {
         let version =
             semver::Version::parse(&self.minimum_host_version).map_err(|e| e.to_string())?;
-        if version < semver::Version::new(2, 1, 0) || version.major > 3 {
-            return Err("native views require a 2.x or 3.x host from 2.1.0".into());
+        if version < semver::Version::new(2, 1, 0) || version.major > crate::MAX_HOST_MAJOR {
+            return Err("native views require a supported host from 2.1.0".into());
         }
         if self.localized && version < semver::Version::new(3, 6, 0) {
             return Err("localized views require host 3.6".into());
@@ -248,6 +248,13 @@ pub enum Component {
         #[serde(default)]
         primary: bool,
     },
+    /// API 3, host 4.0+. Only the host's positive response delivers a Click.
+    #[cfg(feature = "confirm-button")]
+    ConfirmButton {
+        id: String,
+        label: String,
+        detail: String,
+    },
     Row {
         id: String,
         label: String,
@@ -379,6 +386,21 @@ impl ViewResponse {
             id: id.into(),
             label: label.into(),
             primary,
+        });
+    }
+    /// Ask the user before sending this button's ordinary click event.
+    /// The host owns the decision and supplies both dialog actions.
+    #[cfg(feature = "confirm-button")]
+    pub fn confirm_button(
+        &mut self,
+        id: &str,
+        label: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
+        self.components.push(Component::ConfirmButton {
+            id: id.into(),
+            label: label.into(),
+            detail: detail.into(),
         });
     }
     pub fn input(&mut self, id: &str, label: &str, value: impl Into<String>) {
@@ -632,6 +654,23 @@ impl ViewResponse {
                 Component::Control(control) if control.valid() => (&control.id, &control.label),
                 Component::Label { text } if valid(text) => continue,
                 Component::Button { id, label, .. } => (id, label),
+                #[cfg(feature = "confirm-button")]
+                Component::ConfirmButton { id, label, detail } => {
+                    require(Permission::NativeView)?;
+                    if !valid(detail)
+                        || detail.trim().is_empty()
+                        || matches!(request.event, ViewEvent::Tool { .. })
+                        || label.trim().is_empty()
+                        || label.chars().count() > 48
+                        || label
+                            .chars()
+                            .chain(detail.chars())
+                            .any(|c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+                    {
+                        return Err("invalid confirmation text".into());
+                    }
+                    (id, label)
+                }
                 Component::Row { id, label, detail } if valid(detail) => (id, label),
                 Component::SessionRow {
                     id,
@@ -882,6 +921,28 @@ pub fn dispatch_view(bytes: &[u8], handle: fn(ViewRequest) -> ViewResponse) -> V
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "confirm-button")]
+    #[test]
+    fn confirmation_is_a_bounded_button_without_a_command() {
+        let mut response = ViewResponse::default();
+        let request = ViewRequest::default();
+        let permissions = [Permission::NativeView];
+        response.confirm_button("erase", "Remove", "Remove this entry?");
+        assert!(response.validate(&request, &permissions).is_ok());
+        assert!(response.validate(&request, &[]).is_err());
+        let mut json = serde_json::to_value(&response.components[0]).unwrap();
+        assert_eq!(json["type"], "confirmButton");
+        json["command"] = serde_json::json!({"type":"seek","milliseconds":0});
+        assert!(serde_json::from_value::<Component>(json).is_err());
+        response.button("erase", "Duplicate", false);
+        assert!(response.validate(&request, &permissions).is_err());
+        for detail in [" ", "a\nb", "a\u{202e}b", &"a".repeat(513)] {
+            response.components.clear();
+            response.confirm_button("erase", "Remove", detail);
+            assert!(response.validate(&request, &permissions).is_err());
+        }
+    }
 
     #[test]
     fn language_refresh_has_no_click_or_storage_authority() {

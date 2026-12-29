@@ -4,9 +4,9 @@
 
 ## Choose an execution model
 
-Use the existing Wasm view API for ordinary extensions. A DLL is appropriate for a trusted Windows x64 provider that needs direct D3D12 access. DLLs execute in the player's process with the user's account permissions. Manifest permissions limit host actions. They cannot sandbox native code or recover from a driver crash.
+Use the Wasm view API for ordinary extensions. A DLL is appropriate for a trusted Windows x64 provider that needs direct D3D12 access. In OpenPlayer 4.0, the desktop loads the provider inside an [effects process](../architecture/windows-isolation.md) that runs in an AppContainer by default. Only the user can opt into full access in the Windows player settings. Neither mode grants a new plugin permission. A combined neural rendering and interpolation session shares one process. The driver and the GPU remain shared system resources. Only enable providers you trust. Earlier hosts can load DLLs directly in the player.
 
-The player checks the package during discovery without loading it. Under **Settings → Plugins**, review the source and choose **Trust and enable DLL** for an external package. Approval covers the normalized manifest and exact module bytes. Changing either requires approval again. The host loads a digest-verified private copy when starting the effect. Loaded modules remain resident until exit. Restart to release all modules. Vendor runtimes are supplied separately.
+The player checks the package during discovery without loading it. Under **Settings → Plugins**, review the source and choose **Trust and enable DLL** for an external package. Approval covers the normalized manifest and exact module bytes. Changing either requires approval again. Capability discovery and active sessions each validate the staged module in a worker. Keep runtime libraries in the dedicated runtime directory. Providers cannot assume access to the user's home, network, player window, GPUI state or process globals from a previous session. Vendor runtimes are supplied separately.
 
 ## Build and check a filter
 

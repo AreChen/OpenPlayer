@@ -305,6 +305,7 @@
     "getVc": "Obtener el entorno de ejecución de Microsoft"
   },
   "common": {
+    "confirm": "Confirmar",
     "appName": "OpenPlayer",
     "loading": "Cargando",
     "reset": "Restablecer",
@@ -855,6 +856,26 @@
         "de-DE": "Deutsch"
       }
     },
+    "access": {
+      "group": "Seguridad multimedia",
+      "mode": "Permisos de medios locales",
+      "modeDescription": "El entorno aislado limita el acceso a los archivos y a la red al decodificar, previsualizar, exportar y mejorar la imagen. El acceso completo usa los permisos de tu cuenta. Reinicia OpenPlayer para aplicar los cambios.",
+      "sandbox": "Entorno aislado (recomendado)",
+      "full": "Acceso completo",
+      "sandboxTitle": "Entorno aislado activo",
+      "sandboxBody": "Por defecto, los medios locales se procesan con permisos restringidos. Algunos plugins y herramientas externas pueden tener limitaciones. El aislamiento no garantiza que un archivo sea seguro. Puedes cambiarlo en Ajustes › Reproducción.",
+      "fullTitle": "¿Permitir el acceso completo?",
+      "fullBody": "Al reiniciar, los procesos de medios locales y los plugins de mejora de imagen autorizados podrán leer y escribir archivos y acceder a la red con los permisos de tu cuenta. Los medios o plugins maliciosos podrían filtrar o borrar tus datos. Permítelo solo si confías en el origen. Al confirmar, OpenPlayer se reiniciará automáticamente. Si hay tareas en curso, el reinicio puede demorarse.",
+      "allow": "Permitir y reiniciar",
+      "cancel": "Cancelar",
+      "ack": "Entendido",
+      "sandboxActive": "El entorno aislado sigue activo. OpenPlayer se reiniciará al terminar la tarea actual.",
+      "fullActive": "Acceso completo activo. Al reiniciar se restaurará el entorno aislado.",
+      "fullWarning": "Acceso completo activo. Usa solo medios y plugins de confianza.",
+      "blocked": "No se pudo activar el acceso completo. Se usa el entorno aislado. Inicia OpenPlayer como usuario estándar.",
+      "restartFailed": "Se guardaron los permisos. El reinicio automático falló. Reinicia OpenPlayer manualmente.",
+      "saveFailed": "No se pudieron guardar los permisos. Vuelve a intentarlo."
+    },
     "playback": {
       "title": "Reproducción",
       "subtitle": "Historial y experiencia de control",
@@ -972,6 +993,10 @@
     }
   },
   "media": {
+    "unplayable": "No se puede reproducir el archivo. Puede estar vacío, dañado o tener un formato no compatible.",
+    "openFailed": "No se puede abrir el contenido. Comprueba la ruta del archivo o la URL y los permisos de acceso.",
+    "workerUnavailable": "No se pudo iniciar la reproducción aislada. No se abrió el archivo.",
+    "workerStopped": "El proceso de reproducción se detuvo. Vuelve a abrir el archivo.",
     "speed": "Velocidad de reproducción",
     "loopMode": "Modo de repetición",
     "videoLayout": "Diseño de vídeo",

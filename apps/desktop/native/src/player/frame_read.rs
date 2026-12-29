@@ -3,8 +3,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use base64::prelude::*;
 use image::codecs::jpeg::JpegEncoder;
-use libmpv2::Mpv;
 use libmpv2_sys as sys;
+use openplayer_backend_mpv::Mpv;
 use openplayer_backend_mpv::SoftwareRotation;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,8 +27,38 @@ enum LoadState {
     Ready(SoftwareRotation),
 }
 
+#[cfg(windows)]
+pub(super) use super::isolation::preview::Decoder;
+#[cfg(not(windows))]
+pub(super) type Decoder = SoftwareDecoder;
+
+#[derive(Default, serde::Serialize, Deserialize)]
+pub(super) struct FrameMeta {
+    pub duration: Option<f64>,
+    pub position: Option<f64>,
+    pub margins: [i64; 4],
+}
+
+impl FrameMeta {
+    fn read(mpv: &Mpv, paused: bool) -> Self {
+        // Never wait for an mpv property while a running decoder is waiting
+        // on us to draw the next frame.
+        if !paused {
+            return Self::default();
+        }
+        Self {
+            duration: mpv.get_property("duration").ok(),
+            position: mpv.get_property("time-pos").ok(),
+            margins: ["ml", "mr", "mt", "mb"].map(|side| {
+                mpv.get_property(&format!("osd-dimensions/{side}"))
+                    .unwrap_or_default()
+            }),
+        }
+    }
+}
+
 // Field order releases the software render context before its owning mpv core.
-pub(super) struct Decoder {
+pub(super) struct SoftwareDecoder {
     render: SoftwareRender,
     mpv: Mpv,
     pixels: Vec<u8>,
@@ -36,16 +66,17 @@ pub(super) struct Decoder {
     stride: usize,
     state: LoadState,
     upright: Vec<u8>,
+    paused: bool,
 }
 
-impl Drop for Decoder {
+impl Drop for SoftwareDecoder {
     fn drop(&mut self) {
         // Detach before libmpv2 drops the callback's captured sender.
         self.mpv.set_wakeup_callback(|| {});
     }
 }
 
-impl Decoder {
+impl SoftwareDecoder {
     pub(super) fn new(width: usize, height: usize) -> Option<Self> {
         if !(1..=1920).contains(&width) || !(1..=1080).contains(&height) {
             return None;
@@ -85,10 +116,20 @@ impl Decoder {
             Ok(())
         })
         .ok()?;
+        #[cfg(windows)]
+        super::isolation::input::register(&mpv).ok()?;
         let render = SoftwareRender::new(&mpv)?;
         // Inspect container orientation before the first frame is waiting
         // for us. A synchronous property read during that wait stalls mpv.
-        if unsafe { sys::mpv_hook_add(mpv.ctx.as_ptr(), 2, c"on_preloaded".as_ptr(), 0) } < 0 {
+        if unsafe {
+            sys::mpv_hook_add(
+                openplayer_backend_mpv::local(&mpv).ctx.as_ptr(),
+                2,
+                c"on_preloaded".as_ptr(),
+                0,
+            )
+        } < 0
+        {
             return None;
         }
         let wake = render.wake.as_ref().clone();
@@ -103,6 +144,7 @@ impl Decoder {
             size: [width as i32, height as i32],
             state: LoadState::Waiting,
             upright: Vec::new(),
+            paused: false,
         })
     }
 
@@ -111,6 +153,10 @@ impl Decoder {
     }
 
     pub(super) fn begin(&mut self, path: &CStr, options: &CStr) -> bool {
+        self.paused = options
+            .to_bytes()
+            .split(|b| *b == b',')
+            .any(|s| s == b"pause=yes");
         self.state = LoadState::Waiting;
         loop {
             let event = self.event();
@@ -134,7 +180,7 @@ impl Decoder {
         due: Instant,
         deadline: Instant,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(&[u8], &Mpv, SoftwareRotation)> {
+    ) -> Result<(&[u8], FrameMeta, SoftwareRotation)> {
         while Instant::now() < deadline {
             ensure!(!cancelled(), "frame read cancelled");
             loop {
@@ -193,7 +239,7 @@ impl Decoder {
                 if self.render.draw(pixels, size, stride, capture) {
                     let pixels = &self.pixels[offset..offset + bytes];
                     if rotation == SoftwareRotation::None {
-                        return Ok((pixels, &self.mpv, rotation));
+                        return Ok((pixels, FrameMeta::read(&self.mpv, self.paused), rotation));
                     }
                     self.upright.resize(self.stride * height as usize, 0);
                     orient_bgr0(
@@ -204,7 +250,11 @@ impl Decoder {
                         self.size,
                         rotation,
                     );
-                    return Ok((&self.upright, &self.mpv, rotation));
+                    return Ok((
+                        &self.upright,
+                        FrameMeta::read(&self.mpv, self.paused),
+                        rotation,
+                    ));
                 }
             }
             // Decode completion wakes us immediately. Keep a bounded wait for
@@ -218,7 +268,12 @@ impl Decoder {
     fn resume_preload(&self, event: sys::mpv_event) -> bool {
         // Only HOOK events reach this call, before the next mpv_wait_event.
         let hook = unsafe { &*event.data.cast::<sys::mpv_event_hook>() };
-        unsafe { sys::mpv_hook_continue(self.mpv.ctx.as_ptr(), hook.id) >= 0 }
+        unsafe {
+            sys::mpv_hook_continue(
+                openplayer_backend_mpv::local(&self.mpv).ctx.as_ptr(),
+                hook.id,
+            ) >= 0
+        }
     }
 
     fn command(&self, id: u64, args: &[&CStr]) -> bool {
@@ -229,13 +284,19 @@ impl Decoder {
             .collect();
         // The asynchronous API copies the arguments before returning and does not
         // block waiting for the renderer to acknowledge a pending frame.
-        unsafe { sys::mpv_command_async(self.mpv.ctx.as_ptr(), id, args.as_mut_ptr()) >= 0 }
+        unsafe {
+            sys::mpv_command_async(
+                openplayer_backend_mpv::local(&self.mpv).ctx.as_ptr(),
+                id,
+                args.as_mut_ptr(),
+            ) >= 0
+        }
     }
 
     fn event(&self) -> sys::mpv_event {
         // A zero timeout makes polling safe on the renderer thread. The event
         // address remains valid only through the next call to mpv_wait_event.
-        unsafe { *sys::mpv_wait_event(self.mpv.ctx.as_ptr(), 0.0) }
+        unsafe { *sys::mpv_wait_event(openplayer_backend_mpv::local(&self.mpv).ctx.as_ptr(), 0.0) }
     }
 }
 
@@ -317,7 +378,11 @@ impl SoftwareRender {
             param(0, ptr::null_mut()),
         ];
         let status = unsafe {
-            sys::mpv_render_context_create(&mut context, mpv.ctx.as_ptr(), params.as_mut_ptr())
+            sys::mpv_render_context_create(
+                &mut context,
+                openplayer_backend_mpv::local(mpv).ctx.as_ptr(),
+                params.as_mut_ptr(),
+            )
         };
         if status < 0 {
             return None;
@@ -554,10 +619,9 @@ pub(super) fn read(
         ))?;
         ensure!(decoder.begin(&path, &options), "cannot start frame decode");
         let now = Instant::now();
-        let (pixels, mpv, _) = decoder.next_frame(now, now + Duration::from_secs(3), cancelled)?;
-        let pts = mpv
-            .get_property::<f64>("time-pos")
-            .context("frame timestamp unavailable")?;
+        let (pixels, metadata, _) =
+            decoder.next_frame(now, now + Duration::from_secs(3), cancelled)?;
+        let pts = metadata.position.context("frame timestamp unavailable")?;
         ensure!(pts.is_finite() && pts >= 0.0, "invalid frame timestamp");
         let actual_ms = (pts * 1000.0).round() as u64;
         cropped_rgb(pixels, stride, crop, &mut rgb);

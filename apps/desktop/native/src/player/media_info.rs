@@ -9,13 +9,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use serde::Serialize;
+use openplayer_backend_mpv::Mpv;
+use serde::{Deserialize, Serialize};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct MediaInfo {
     pub(super) format: Option<String>,
     pub(super) size_bytes: Option<u64>,
@@ -26,7 +26,7 @@ pub(super) struct MediaInfo {
     pub(super) tracks: Vec<MediaTrackInfo>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct VideoInfo {
     pub(super) codec: Option<String>,
     pub(super) decoder: Option<String>,
@@ -37,7 +37,7 @@ pub(super) struct VideoInfo {
     pub(super) bitrate_bps: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct AudioInfo {
     pub(super) codec: Option<String>,
     pub(super) decoder: Option<String>,
@@ -47,7 +47,7 @@ pub(super) struct AudioInfo {
     pub(super) bitrate_bps: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct MediaTrackInfo {
     pub(super) id: i64,
     pub(super) kind: String,
@@ -176,7 +176,7 @@ struct TrackProperties<'a> {
 }
 
 impl TrackProperties<'_> {
-    fn get<T: libmpv2::GetData>(&self, name: &str) -> Option<T> {
+    fn get<T: openplayer_backend_mpv::GetData>(&self, name: &str) -> Option<T> {
         self.mpv
             .get_property(&format!("{}/{name}", self.prefix))
             .ok()
@@ -227,9 +227,13 @@ pub(super) fn probe_local(path: &Path) -> Result<MediaInfo> {
     );
     let metadata = fs::metadata(&path).context("Media file is unavailable")?;
     ensure!(metadata.is_file(), "The selected path is not a file");
-    let path = CString::new(path.to_str().context("Media path is not valid UTF-8")?)?;
-
-    let mut info = inspect_input(&path, "protocol_whitelist=file")?;
+    #[cfg(windows)]
+    let mut info = super::isolation::preview::probe(&path)?;
+    #[cfg(not(windows))]
+    let mut info = inspect_input(
+        &CString::new(path.to_str().context("Media path is not valid UTF-8")?)?,
+        "protocol_whitelist=file",
+    )?;
     info.size_bytes = Some(metadata.len());
     info.bitrate_bps = average_bitrate(info.size_bytes, info.duration_seconds).or(info.bitrate_bps);
     Ok(info)
@@ -248,7 +252,7 @@ pub(super) fn probe_relay(url: &str) -> Result<MediaInfo> {
     )
 }
 
-fn inspect_input(path: &CStr, protocols: &str) -> Result<MediaInfo> {
+pub(super) fn inspect_input(path: &CStr, protocols: &str) -> Result<MediaInfo> {
     let mpv = Mpv::with_initializer(|initializer| {
         for (name, value) in [
             ("config", "no"),
@@ -274,6 +278,8 @@ fn inspect_input(path: &CStr, protocols: &str) -> Result<MediaInfo> {
     })
     .context("Could not initialize media inspection")?;
 
+    #[cfg(windows)]
+    super::isolation::input::register(&mpv)?;
     let info = inspect_headers(&mpv, path)?;
     ensure!(
         info.tracks
@@ -285,7 +291,7 @@ fn inspect_input(path: &CStr, protocols: &str) -> Result<MediaInfo> {
 }
 
 fn inspect_headers(mpv: &Mpv, path: &CStr) -> Result<MediaInfo> {
-    let handle = mpv.ctx.as_ptr();
+    let handle = openplayer_backend_mpv::local(mpv).ctx.as_ptr();
     let mut args = [c"loadfile".as_ptr(), path.as_ptr(), ptr::null()];
     // At on_preloaded, the demuxer has opened the file and decoders have not started.
     unsafe {

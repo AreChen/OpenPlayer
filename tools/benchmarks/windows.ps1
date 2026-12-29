@@ -59,6 +59,7 @@ $machine = @{
     settleSeconds = $SettleSeconds
     sampleSeconds = $SampleSeconds
     sampleIntervalMs = 250
+    processScope = 'Player and direct child media/GPU workers, using private resident bytes to avoid double counting shared pages'
     frameTimings = $FrameTimings.IsPresent
     frameTimingScope = 'main to first new source frame Present return; nearest-rank intervals between subsequent returns, including settling. Not display refreshes.'
 }
@@ -93,6 +94,8 @@ function Measure-PlayerRun([int]$Run) {
         Start-Sleep -Seconds $SettleSeconds
         $process.Refresh()
         $cpu = $process.TotalProcessorTime
+        $lastWorkerCpu = @{}
+        $workerSeconds = 0.0
         $interval = [Diagnostics.Stopwatch]::StartNew()
         $series = for ($tick = 0; $tick -le 4 * $SampleSeconds; $tick++) {
             $wait = 250 * $tick - $interval.ElapsedMilliseconds
@@ -103,14 +106,36 @@ function Measure-PlayerRun([int]$Run) {
                 $resident = (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess = $($process.Id)").WorkingSetPrivate
             }
             if (!$resident) { throw 'Could not read the private working set' }
+            # Include workers belonging to this run only. An already open
+            # copy of OpenPlayer or a parallel benchmark must not bias it.
+            $workerCount = 0
+            $workerBytes = 0L
+            foreach ($worker in [Diagnostics.Process]::GetProcessesByName($process.ProcessName)) {
+                try {
+                    if ($worker.Id -eq $process.Id -or $worker.Parent.Id -ne $process.Id) { continue }
+                    $bytes = [OpenPlayerBench.Memory]::PrivateBytes($worker.Handle)
+                    $seconds = $worker.TotalProcessorTime.TotalSeconds
+                    if ($worker.HasExited) { continue }
+                    if (!$bytes) { throw 'Could not read worker private working set' }
+                    $workerCount++
+                    $workerBytes += $bytes
+                    if ($tick) { $workerSeconds += [Math]::Max(0.0, $seconds - $lastWorkerCpu[$worker.Id]) }
+                    $lastWorkerCpu[$worker.Id] = $seconds
+                } catch [InvalidOperationException] {
+                    if (!$worker.HasExited) { throw }
+                } finally { $worker.Dispose() }
+            }
             [pscustomobject]@{
                 run = $Run
                 sinceWindowMs = $clock.ElapsedMilliseconds - $windowMs
-                privateWorkingSetMiB = [math]::Round($resident / 1MB, 3)
+                hostPrivateMiB = [math]::Round($resident / 1MB, 3)
+                mediaWorkers = $workerCount
+                workerPrivateMiB = [math]::Round($workerBytes / 1MB, 3)
+                privateWorkingSetMiB = [math]::Round(($resident + $workerBytes) / 1MB, 3)
             }
         }
         $process.Refresh()
-        $cpuSeconds = ($process.TotalProcessorTime - $cpu).TotalSeconds
+        $cpuSeconds = ($process.TotalProcessorTime - $cpu).TotalSeconds + $workerSeconds
         $cpuPercent = 100 * $cpuSeconds / $interval.Elapsed.TotalSeconds / [Environment]::ProcessorCount
         if ($process.HasExited -or !$process.Responding) {
             throw 'Could not sample a responsive player process'
@@ -163,6 +188,9 @@ function Measure-PlayerRun([int]$Run) {
     [pscustomobject]@{
         run = $Run
         responsiveWindowMs = $windowMs
+        mediaWorkers = $series[-1].mediaWorkers
+        hostPrivateMiB = $series[-1].hostPrivateMiB
+        workerPrivateMiB = $series[-1].workerPrivateMiB
         privateWorkingSetMiB = $series[-1].privateWorkingSetMiB
         medianPrivateWorkingSetMiB = $sorted[2 * $SampleSeconds]
         cpuPercent = [math]::Round($cpuPercent, 3)

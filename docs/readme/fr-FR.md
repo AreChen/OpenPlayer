@@ -39,6 +39,7 @@
 | Fonction | Utilisation |
 | --- | --- |
 | **Lecture native** | Regardez vos vidéos avec libmpv dans une interface native en Rust et GPUI Fast. Prévisualisez les scènes sur la barre de lecture ou avancez image par image. |
+| **Lecture en bac à sable** | Dans la version de test 4.0 pour Windows, l’aperçu et la lecture des vidéos locales s’exécutent par défaut dans des processus aux droits limités. [Portée et limites](../architecture/windows-isolation.md) |
 | **Qualité d’image** | Profitez du HDR sous Windows. Avec un GPU compatible, générez des images intermédiaires via LSFG4 ou XeFG et améliorez le rendu avec DLSS NR. |
 | **Médiathèque** | Installez l’extension de médiathèque pour parcourir vos dossiers locaux, Jellyfin, OpenList et WebDAV. Reprenez un épisode là où vous l’avez laissé. |
 | **Extensions** | Ajoutez l’IPTV, l’enregistrement et l’export de clips, ou créez vos propres outils en Rust et WebAssembly. |

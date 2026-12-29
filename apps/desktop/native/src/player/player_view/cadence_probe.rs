@@ -14,6 +14,7 @@ use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
 
 use super::PlayerView;
+mod color_bars;
 mod interaction;
 mod memory;
 pub(super) mod package_drop;
@@ -114,7 +115,9 @@ fn probe_xemfg_cadence() -> Result<()> {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     display_id: Some(display.id()),
-                    focus: variant == "audio-focus" || meter,
+                    focus: variant == "audio-focus"
+                        || meter
+                        || std::env::var_os("OPENPLAYER_TEST_COLOR_BARS").is_some(),
                     inactive_frame_interval: if variant == "background-default" {
                         WindowOptions::default().inactive_frame_interval
                     } else {
@@ -767,7 +770,7 @@ async fn exercise(
         })?;
     }
     if variant == "rapid" {
-        return rapid_switches(window, cx).await;
+        return rapid_switches(window, cx, &interpolation).await;
     }
     let modes = [
         ("plain", 0, None),
@@ -870,6 +873,13 @@ async fn exercise(
             probe_output(window, cx, fg.is_some()).await?;
         }
         let first = sample(window, cx)?;
+        let trace_sources =
+            std::env::var_os("OPENPLAYER_TEST_SOURCE_GAPS").is_some_and(|v| v == "1");
+        if trace_sources {
+            window.update(cx, |view, _, _| {
+                view.renderer.as_mut().unwrap().probe_sources = Some(Default::default());
+            })?;
+        }
         eprintln!("CADENCE begin {name} {:.3} {first:?}", tick_ms());
         if std::env::var_os("OPENPLAYER_TEST_SUBTITLE_LAYER").is_some() && (nr > 0 || fg.is_some())
         {
@@ -921,6 +931,21 @@ async fn exercise(
         }
         let last = sample(window, cx)?;
         eprintln!("CADENCE end {name} {:.3} {last:?}", tick_ms());
+        if trace_sources {
+            let trace = window
+                .update(cx, |view, _, _| {
+                    view.renderer.as_mut()?.probe_sources.take()
+                })?
+                .context("missing source probe")?;
+            eprintln!(
+                "CADENCE submissions {name} local={} enhanced={} total={} longest_ms={:.2}",
+                trace.local,
+                trace.enhanced,
+                trace.local + trace.enhanced,
+                trace.longest.as_secs_f64() * 1000.
+            );
+        }
+        color_bars::check(window, cx).await?;
         ensure!(
             last.position > first.position,
             "{name} playback clock stopped"
@@ -1149,15 +1174,25 @@ async fn probe_output(
     Ok(())
 }
 
-async fn rapid_switches(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> Result<()> {
+async fn rapid_switches(
+    window: WindowHandle<PlayerView>,
+    cx: &mut AsyncApp,
+    provider: &str,
+) -> Result<()> {
+    // Exercise each provider's actual range. LSFG4 supports 2/3/4, unlike XeMFG's 2/4/6.
+    let mut factors = window
+        .update(cx, |v, _, _| {
+            let manifest = v.plugins.registry.as_ref()?.plugin(provider)?;
+            Some(manifest.interpolation_factors().to_vec())
+        })?
+        .context("no interpolation manifest for the rapid-switch test")?;
+    factors.sort_unstable();
+    let high = *factors.last().context("no interpolation factors")?;
+    ensure!(factors.first() == Some(&FrameGenerationFactor::X2));
+    let middle = factors[factors.len() / 2];
     command(window, cx, "setNeuralRenderingRate", json!(15))?;
     command(window, cx, "setNeuralRendering", json!(true))?;
-    command(
-        window,
-        cx,
-        "setFrameGeneration",
-        json!(FrameGenerationFactor::X6),
-    )?;
+    command(window, cx, "setFrameGeneration", json!(high))?;
     let start = Instant::now();
     loop {
         let state = sample(window, cx)?;
@@ -1179,9 +1214,9 @@ async fn rapid_switches(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> 
     for round in 0..28 {
         let (cap, factor) = [
             (10, FrameGenerationFactor::X2),
-            (15, FrameGenerationFactor::X4),
+            (15, middle),
             (10, FrameGenerationFactor::X2),
-            (30, FrameGenerationFactor::X6),
+            (30, high),
         ][round % 4];
         eprintln!(
             "CADENCE rapid round {round} NR={cap} MFG={factor:?} {:.3}",
@@ -1244,6 +1279,7 @@ async fn rapid_switches(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> 
     for [(key, value), (other, second)] in report.rows() {
         eprintln!("CADENCE metrics {key} {value}  {other} {second}");
     }
+    color_bars::check(window, cx).await?;
     let first = first
         .effects
         .context("effects stopped before the final sample")?;

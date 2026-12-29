@@ -34,7 +34,7 @@ impl SettingsWindow {
         cx.observe_window_activation(window, |this, window, cx| {
             let _ = this.owner.update(cx, |player, cx| {
                 if window.is_window_active() {
-                    if !player.focus.contains_focused(window, cx) {
+                    if !window.has_active_prompt() && !player.focus.contains_focused(window, cx) {
                         player.focus.focus(window, cx);
                     }
                     #[cfg(windows)]

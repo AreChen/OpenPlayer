@@ -21,7 +21,7 @@ struct D3d11RenderParam {
     interface: *mut c_void,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameInfo {
     pub new_frame: bool,
     pub redraw: bool,

@@ -10,7 +10,7 @@ use crate::player::{
     theme::catalog,
     ui_state::{Shortcut, UiState},
 };
-use gpui::{Context, SharedString};
+use gpui::{Context, SharedString, Window};
 use openplayer_plugin_sdk::{Binding, SettingUi, SettingWidget, SettingsSection};
 use std::{cell::OnceCell, rc::Rc, time::Duration};
 
@@ -28,6 +28,8 @@ pub(super) enum Target {
     Shortcut(String),
     Plugin(String, String, bool),
     Layout(bool),
+    #[cfg(windows)]
+    MediaAccess,
     #[cfg(windows)]
     Picture(&'static str),
 }
@@ -469,6 +471,19 @@ impl PlayerView {
                 Switch,
             );
         }
+        #[cfg(windows)]
+        rows.push(Entry::new(
+            ui,
+            Playback,
+            "settings.access.mode",
+            Target::MediaAccess,
+            json!(self.controller.media_access.full_requested()),
+            json!(false),
+            Options(vec![
+                OptionItem::new(json!(false), ui.label("settings.access.sandbox")),
+                OptionItem::new(json!(true), ui.label("settings.access.full")),
+            ]),
+        ));
         for (menu, section) in [(false, Toolbar), (true, Menu)] {
             rows.push(Entry::new(
                 ui,
@@ -591,7 +606,12 @@ pub(super) struct Undo {
 }
 
 impl PlayerView {
-    pub(super) fn restore_one(&mut self, target: &Target, cx: &mut Context<Self>) {
+    pub(super) fn restore_one(
+        &mut self,
+        target: &Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Re-read on click to discard stale rows after an async package update.
         let Some(row) = self
             .entries()
@@ -605,7 +625,7 @@ impl PlayerView {
         } else {
             None
         };
-        if !self.set_entry(target, row.default.clone(), cx) {
+        if !self.set_entry(target, row.default.clone(), window, cx) {
             return;
         }
         let expires = cx.spawn(async move |owner, cx| {
@@ -628,7 +648,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn undo_restore(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn undo_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(undo) = self.preferences.undo.take() else {
             return;
         };
@@ -642,7 +662,7 @@ impl PlayerView {
                     self.after_command(cx);
                 }
             } else {
-                self.set_entry(&undo.target, undo.old, cx);
+                self.set_entry(&undo.target, undo.old, window, cx);
             }
         }
         self.preferences.dirty.set(true);
@@ -653,11 +673,16 @@ impl PlayerView {
         &mut self,
         target: &Target,
         value: Value,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.preferences.invalidate();
         self.preferences.conflict = None;
         match target {
+            #[cfg(windows)]
+            Target::MediaAccess => {
+                return self.request_media_access(value.as_bool(), _window, cx);
+            }
             Target::Native("theme" | "icons" | "sync") => {
                 let mut choice = self.ui.choice.clone();
                 match target {

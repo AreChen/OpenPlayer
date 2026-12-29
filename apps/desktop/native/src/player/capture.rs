@@ -12,7 +12,7 @@ use image::{
     DynamicImage, ImageDecoder, Limits,
     codecs::{jpeg::JpegEncoder, png::PngDecoder, webp::WebPEncoder},
 };
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{ImageFormat, RecordingCodec, RecordingEncoding, RecordingFormat};
 use serde::Deserialize;
 mod work;
@@ -29,6 +29,8 @@ use captions::composite;
 mod encoder;
 #[cfg(windows)]
 pub(in crate::player) use encoder::realtime::EnhancedRecording;
+#[cfg(windows)]
+pub(super) use encoder::serve_encode;
 
 #[cfg(windows)]
 pub(in crate::player) type Captions =
@@ -182,7 +184,14 @@ fn transcode_screenshot(png: &Path, output: &Path, format: ImageFormat) -> Resul
     Ok(())
 }
 
-fn write_screenshot(mpv: &Mpv, file: &Path, format: ImageFormat, subtitles: bool) -> Result<()> {
+fn write_screenshot(
+    mpv: &Mpv,
+    file: &WorkingFile,
+    format: ImageFormat,
+    subtitles: bool,
+) -> Result<()> {
+    #[cfg(windows)]
+    file.allow_playback(mpv)?;
     let path = file_path(file)?;
     // mpv detaches screenshot writing from its core using a copy of these options.
     let fast_compression = match format {
@@ -303,6 +312,8 @@ impl Recording {
             "OpenPlayer-recording-",
             source_format(format, encoding).extension(),
         )?;
+        #[cfg(windows)]
+        output.allow_playback(mpv)?;
         let client = mpv.create_client(None)?;
         let seekable = mpv
             .get_property::<String>("seekable")
@@ -404,6 +415,8 @@ impl Recording {
             "OpenPlayer-recording-",
             source_format(self.format, self.encoding).extension(),
         )?;
+        #[cfg(windows)]
+        output.allow_playback(mpv)?;
         mpv.command(
             "dump-cache",
             &[

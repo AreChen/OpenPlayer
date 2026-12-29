@@ -55,6 +55,19 @@ impl PlayerView {
             return;
         }
         self.pending_files = None;
+        #[cfg(windows)]
+        if self.ui.media.is_none()
+            && self.renderer.is_none()
+            && self.video_preparation.is_none()
+            && self.preparing_video.is_none()
+        {
+            // Overlap local worker setup with enumeration, as on a file launch.
+            // No paths are sent until the current request wins and is validated.
+            self.video_preparation = Some(super::super::video::PreparedVideo::start(
+                self.video_adapter,
+                true,
+            ));
+        }
         let closed = || Err("Media file enumeration interrupted".to_owned());
         match files.0.try_recv() {
             Ok(paths) => self.finish_files(paths, append, cx),

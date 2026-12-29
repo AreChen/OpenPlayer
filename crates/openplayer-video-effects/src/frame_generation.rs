@@ -7,7 +7,7 @@ use openplayer_plugin_sdk::FrameGenerationFactor;
 use std::sync::Arc;
 pub type VerifiedInterpolator = super::native::Provider;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VideoEffect {
     FrameGeneration,
     NeuralRendering,
@@ -34,6 +34,10 @@ impl VideoEffect {
 
     pub fn queue_stalled(error: &anyhow::Error) -> bool {
         error.is::<super::xefg::EnhancementQueueStalled>()
+    }
+
+    pub fn unavailable(self) -> impl std::error::Error + Send + Sync + 'static {
+        ComputeGpuUnavailable(self)
     }
 }
 

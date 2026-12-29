@@ -3,7 +3,7 @@
 use super::*;
 
 pub(in crate::player) struct Viewport {
-    render: RenderContext,
+    render: Renderer,
     #[cfg(test)]
     device: ID3D11Device,
     immediate: ID3D11DeviceContext,
@@ -15,13 +15,27 @@ pub(in crate::player) struct Viewport {
 
 impl Viewport {
     pub(in crate::player) fn new(
-        mpv: Arc<Mpv>,
+        network: bool,
         adapter: Option<u32>,
-    ) -> Result<(Self, Receiver<()>)> {
-        let (device, immediate) = create_device(adapter)?;
+    ) -> Result<(Arc<Mpv>, Self, Receiver<()>)> {
+        let (device, immediate, mpv, render, updates) = if network {
+            let (device, immediate) = create_device(adapter)?;
+            let mpv = Arc::new(openplayer_backend_mpv::create_viewport(true)?);
+            let (render, updates) = RenderContext::new(mpv.clone(), &device)?;
+            (device, immediate, mpv, Renderer::Local(render), updates)
+        } else {
+            let ready = Renderer::start(adapter, true, true)?;
+            (
+                ready.device,
+                ready.context,
+                ready.mpv,
+                ready.render,
+                ready.updates,
+            )
+        };
         let chain = VideoSurface::chain(&device, DXGI_ALPHA_MODE_IGNORE, 1, 1)?;
-        let (render, updates) = RenderContext::new(mpv, &device)?;
         Ok((
+            mpv,
             Self {
                 render,
                 #[cfg(test)]

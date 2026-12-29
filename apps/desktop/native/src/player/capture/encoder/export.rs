@@ -1,5 +1,7 @@
 //! Transcode an authorized, seekable input. Paths and network transport
 //! are resolved by the host. Guests only supply typed export settings.
+#[cfg(windows)]
+use super::filter;
 use super::{Excerpt, FFMPEG, SAMPLE_INTERVAL, pause::Pause};
 use crate::player::capture::reserve_file;
 use anyhow::{Context, Result, bail, ensure};
@@ -8,7 +10,7 @@ use openplayer_plugin_sdk::{
 };
 use std::{
     ffi::OsStr,
-    io::{BufRead, BufReader, Read},
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -89,6 +91,14 @@ pub(in crate::player) fn preview(
     cmd.args(["-map","0:V:0","-frames:v","1","-vf",
         "scale='max(1,round(min(1,dar)*640))':'max(1,round(min(1,1/dar)*640))',setsar=1,format=rgba",
         "-an","-sn","-threads:v","1","-c:v","png","-compression_level","1","-f","image2pipe","pipe:1"]);
+    #[cfg(windows)]
+    let mut child = filter::spawn(
+        &mut cmd,
+        filter::Mode::Encode,
+        None,
+        priority_flag(ExportPriority::Playback),
+    )?;
+    #[cfg(unix)]
     let mut child = cmd.spawn()?;
     let pipe = child.stdout.take().context("No preview stream")?;
     let reader = thread::spawn(move || -> Result<_> {
@@ -126,21 +136,23 @@ pub(in crate::player) fn preview(
         .context("No preview frame")
 }
 
+#[cfg(windows)]
+fn priority_flag(priority: ExportPriority) -> u32 {
+    use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS};
+    match priority {
+        ExportPriority::Playback => IDLE_PRIORITY_CLASS,
+        ExportPriority::Balanced => BELOW_NORMAL_PRIORITY_CLASS,
+        ExportPriority::Export => 0,
+    }
+}
+
 fn base_command(priority: ExportPriority) -> Result<Command> {
     let mut cmd = Command::new(FFMPEG.as_ref().context("Video export requires FFmpeg")?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{
-            BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, IDLE_PRIORITY_CLASS,
-        };
         cmd.creation_flags(
-            CREATE_NO_WINDOW
-                | match priority {
-                    ExportPriority::Playback => IDLE_PRIORITY_CLASS,
-                    ExportPriority::Balanced => BELOW_NORMAL_PRIORITY_CLASS,
-                    ExportPriority::Export => 0,
-                },
+            windows_sys::Win32::System::Threading::CREATE_NO_WINDOW | priority_flag(priority),
         );
     }
     #[cfg(unix)]
@@ -166,11 +178,20 @@ fn base_command(priority: ExportPriority) -> Result<Command> {
     Ok(cmd)
 }
 
-fn run(cmd: &mut Command, range: &Excerpt, control: &Control) -> Result<bool> {
+fn run(
+    cmd: &mut Command,
+    range: &Excerpt,
+    control: &Control,
+    _priority: ExportPriority,
+    _raw: Option<std::fs::File>,
+) -> Result<bool> {
     ensure!(
         !control.cancelled.load(Ordering::Acquire),
         "Export cancelled"
     );
+    #[cfg(windows)]
+    let mut child = filter::spawn(cmd, filter::Mode::Encode, _raw, priority_flag(_priority))?;
+    #[cfg(unix)]
     let mut child = cmd.spawn().context("Start FFmpeg")?;
     let pipe = child.stdout.take().context("Missing progress stream")?;
     let progress = Excerpt {
@@ -182,8 +203,10 @@ fn run(cmd: &mut Command, range: &Excerpt, control: &Control) -> Result<bool> {
     let worker_activity = activity.clone();
     let reader = thread::spawn(move || {
         let mut last = None;
-        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+        for line in super::reports(pipe).map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line);
             if let Some(ms) = line
+                .trim_end()
                 .strip_prefix("out_time_us=")
                 .and_then(|v| v.parse::<u64>().ok())
             {
@@ -453,7 +476,15 @@ fn encode(
             .context("Invalid interval")?,
     );
     let temp = tempfile::tempdir()?;
+    #[cfg(windows)]
+    let subtitle_grant;
     if let Some(index) = spec.burn_subtitle {
+        #[cfg(windows)]
+        {
+            subtitle_grant =
+                openplayer_isolation::OutputFile::reserve(&temp.path().join("cues.ass"))?;
+            subtitle_grant.allow(openplayer_isolation::Role::Export)?;
+        }
         // Use a constant relative filter filename. Source paths never enter filter syntax.
         let mut extract = worker(spec.priority)?;
         source.add(&mut extract, range.start_ms)?;
@@ -473,7 +504,7 @@ fn encode(
             progress: Arc::default(),
         };
         ensure!(
-            run(&mut extract, &subtitles, control)?,
+            run(&mut extract, &subtitles, control, spec.priority, None)?,
             "Cannot decode selected text subtitle"
         );
     }
@@ -485,7 +516,7 @@ fn encode(
             cmd.current_dir(temp.path());
             source.add(&mut cmd, range.start_ms)?;
             #[cfg(windows)]
-            let pipeline = if spec.enhanced {
+            let mut pipeline = if spec.enhanced {
                 Some(offline::Pipeline::start(
                     source, range, control, spec, &mut cmd,
                 )?)
@@ -507,7 +538,14 @@ fn encode(
                 cmd.args(["-bsf:v",&format!("setts=duration='if(gt(NEXT_PTS,PTS),NEXT_PTS-PTS,max(1,round({length}/TB)-PTS))'")]);
             }
             cmd.arg(&out);
-            let success = run(&mut cmd, range, control)?;
+            #[cfg(windows)]
+            let raw = {
+                out.allow_export()?;
+                pipeline.as_mut().and_then(|p| p.transfer.take())
+            };
+            #[cfg(unix)]
+            let raw = None;
+            let success = run(&mut cmd, range, control, spec.priority, raw)?;
             #[cfg(windows)]
             if let Some(pipeline) = pipeline {
                 drop(cmd);
@@ -670,7 +708,8 @@ mod tests {
             progress: Arc::default(),
         };
         thread::scope(|scope| -> Result<()> {
-            let guard = scope.spawn(|| run(&mut cmd, &range, &control));
+            let guard =
+                scope.spawn(|| run(&mut cmd, &range, &control, ExportPriority::Playback, None));
             thread::sleep(Duration::from_millis(450));
             control.paused.store(true, Ordering::Release);
             thread::sleep(Duration::from_millis(200));

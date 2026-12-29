@@ -2,7 +2,7 @@
 //! connection, prefetch thread or disk ring. Only an explicit save writes data.
 use super::{CacheSettings, file_path, playable, reserve_file};
 use anyhow::{Context, Result, ensure};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::StreamRange;
 use serde::Deserialize;
 use std::{
@@ -146,6 +146,8 @@ impl Lease {
         }
         let _reset = Reset(&b.saving);
         let out = reserve_file(directory, "OpenPlayer-stream-", "mkv")?;
+        #[cfg(windows)]
+        out.allow_playback(&self.0.mpv)?;
         ensure!(
             !cancel.load(Ordering::Acquire) && self.ranges()?.iter().any(|r| r.covers(start, end)),
             "Range expired or unavailable"

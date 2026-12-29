@@ -93,8 +93,10 @@ impl Cadence {
     }
 
     pub fn submitted(&mut self, chain: &IDXGISwapChain1) {
+        self.submitted_sample((chain.as_raw() as usize, statistics(chain)))
+    }
+    pub fn submitted_sample(&mut self, (id, stats): (usize, Option<DXGI_FRAME_STATISTICS>)) {
         let now = Instant::now();
-        let id = chain.as_raw() as usize;
         if self
             .0
             .as_ref()
@@ -103,7 +105,7 @@ impl Cadence {
             self.0 = Some(Sample {
                 chain: id,
                 start: now,
-                first: statistics(chain),
+                first: stats,
                 last: now,
                 max_gap: Duration::ZERO,
                 intervals: 0,
@@ -118,7 +120,7 @@ impl Cadence {
         if elapsed < Duration::from_secs(2) {
             return;
         }
-        let stats = statistics(chain);
+
         let delta = sample.first.zip(stats).and_then(|(first, last)| {
             let presents = last.PresentCount.wrapping_sub(first.PresentCount);
             let refreshes = last

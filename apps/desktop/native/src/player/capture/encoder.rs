@@ -12,13 +12,16 @@ use std::{
 
 use crate::player::capture::WorkingFile;
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use libmpv2::{Mpv, events::Event};
+use libmpv2::events::Event;
 use libmpv2_sys as sys;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{
     RecordingAcceleration, RecordingCodec, RecordingEncoding, RecordingFormat,
 };
 
 pub(in crate::player) mod export;
+#[cfg(windows)]
+mod filter;
 mod pause;
 use super::{MediaInfo, file_path, playable, reserve_file};
 
@@ -298,19 +301,75 @@ pub(super) fn encode(
 
 fn encode_with_mpv(
     source: &Path,
-    output: &Path,
+    output: &WorkingFile,
     encoder: &str,
     quality: &[(&str, String)],
     cancelled: &AtomicBool,
     excerpt: Option<&Excerpt>,
 ) -> Result<()> {
-    let input = file_path(source)?;
-    let output = file_path(output)?;
     let quality = quality
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join(",");
+    #[cfg(windows)]
+    {
+        use crate::player::isolation::export::{self, Encode};
+        output.allow_export()?;
+        export::encode(
+            source,
+            Encode {
+                output: file_path(output)?.into(),
+                encoder: encoder.into(),
+                quality,
+                range: excerpt.map(|e| (e.start_ms, e.end_ms)),
+            },
+            excerpt,
+            cancelled,
+        )
+    }
+    #[cfg(unix)]
+    transcode(
+        file_path(source)?,
+        file_path(output)?,
+        encoder,
+        quality,
+        cancelled,
+        excerpt,
+    )
+}
+
+#[cfg(windows)]
+pub(in crate::player) fn serve_encode(
+    io: &mut openplayer_isolation::Pipe,
+    source: &str,
+    config: crate::player::isolation::export::Encode,
+) -> Result<()> {
+    let range = config.range.map(|(start_ms, end_ms)| Excerpt {
+        start_ms,
+        end_ms,
+        progress: Default::default(),
+    });
+    transcode(
+        source,
+        &config.output,
+        &config.encoder,
+        config.quality,
+        &AtomicBool::new(false),
+        range.as_ref(),
+        io,
+    )
+}
+
+fn transcode(
+    input: &str,
+    output: &str,
+    encoder: &str,
+    quality: String,
+    cancelled: &AtomicBool,
+    excerpt: Option<&Excerpt>,
+    #[cfg(windows)] io: &mut openplayer_isolation::Pipe,
+) -> Result<()> {
     let mpv = Mpv::with_initializer(|init| {
         for (key, value) in [
             ("config", "no"),
@@ -344,10 +403,21 @@ fn encode_with_mpv(
         }
         Ok(())
     })?;
+    #[cfg(windows)]
+    crate::player::isolation::input::register(&mpv)?;
     mpv.command("loadfile", &[input])?;
     let mut last_change = Instant::now();
     let mut last_position = None;
+    #[cfg(windows)]
+    let mut heartbeat = Instant::now();
     while !cancelled.load(Ordering::Relaxed) {
+        #[cfg(windows)]
+        if heartbeat.elapsed() >= Duration::from_millis(125) {
+            io.send(&Ok::<_, String>(Some(
+                excerpt.map_or(0, |e| e.progress.load(Ordering::Relaxed)),
+            )))?;
+            heartbeat = Instant::now();
+        }
         match mpv.wait_event(SAMPLE_INTERVAL.as_secs_f64()) {
             Some(Ok(Event::EndFile(reason)))
                 if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF =>
@@ -385,7 +455,7 @@ fn encode_with_mpv(
 fn encode_with_ffmpeg(
     binary: &Path,
     source: &Path,
-    output: &Path,
+    output: &WorkingFile,
     encoder: &str,
     quality: &[(&str, String)],
     cancelled: &AtomicBool,
@@ -441,10 +511,14 @@ fn encode_with_ffmpeg(
         };
         command.args([&flag, value]);
     }
-    let mut process = command
-        .arg(output)
-        .spawn()
-        .context("Could not start FFmpeg")?;
+    command.arg(output);
+    #[cfg(windows)]
+    let mut process = {
+        output.allow_export()?;
+        filter::spawn(&mut command, filter::Mode::Encode, None, 0)?
+    };
+    #[cfg(unix)]
+    let mut process = command.spawn().context("Could not start FFmpeg")?;
     if let (Some(pipe), Some(range)) = (process.stdout.take(), excerpt) {
         let range = Excerpt {
             start_ms: range.start_ms,
@@ -452,9 +526,10 @@ fn encode_with_ffmpeg(
             progress: range.progress.clone(),
         };
         thread::spawn(move || {
-            use std::io::{BufRead, BufReader};
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+            for line in reports(pipe).map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line);
                 if let Some(us) = line
+                    .trim_end()
                     .strip_prefix("out_time_us=")
                     .and_then(|s| s.parse::<u64>().ok())
                 {
@@ -479,6 +554,32 @@ fn encode_with_ffmpeg(
             }
         }
     }
+}
+
+// A worker controls its progress stream, including newlines. Do not buffer
+// an unbounded line of metadata in the host, even on a failed conversion.
+fn reports(source: impl std::io::Read) -> impl Iterator<Item = std::io::Result<Vec<u8>>> {
+    use std::io::{BufRead, BufReader, Error, ErrorKind, Read};
+    let mut reader = BufReader::new(source);
+    std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        match reader.by_ref().take(16385).read_until(b'\n', &mut line) {
+            Ok(0) => None,
+            Ok(n) if n > 16384 => Some(Err(Error::new(
+                ErrorKind::InvalidData,
+                "Oversize encoder message",
+            ))),
+            Ok(_) => Some(Ok(line)),
+            Err(e) => Some(Err(e)),
+        }
+    })
+}
+
+#[test]
+fn encoder_progress_is_bounded() {
+    let data = vec![b'A'; 65536];
+    assert!(reports(data.as_slice()).next().unwrap().is_err());
+    assert_eq!(reports(b"one\r\ntwo".as_slice()).count(), 2);
 }
 
 #[test]

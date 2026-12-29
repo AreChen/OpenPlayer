@@ -6,7 +6,7 @@ use std::{ffi::c_void, ptr};
 
 pub const MAX_SETTINGS: usize = 16;
 
-#[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[repr(C)]
 pub struct Settings {
     pub count: u32,

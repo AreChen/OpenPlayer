@@ -5,12 +5,13 @@ on:
     tags:
       - "v2.*"
       - "v3.*"
+      - "v4.*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Stable 2.x or 3.x tag (for example v3.0.0)"
+        description: "Stable 2.x, 3.x or 4.x tag (for example v4.0.0)"
         required: true
-        default: "v3.0.0"
+        default: "v4.0.0"
         type: string
       stage_release:
         description: "Stage a GitHub draft from this exact source commit"
@@ -58,8 +59,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           STAGE_RELEASE: ${{ github.event_name == 'push' || inputs.stage_release || inputs.auto_publish }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[23]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected a stable 2.x or 3.x tag, got $RELEASE_TAG" >&2
+          if [[ ! "$RELEASE_TAG" =~ ^v[234]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a stable 2.x, 3.x or 4.x tag, got $RELEASE_TAG" >&2
             exit 1
           fi
           commit="$(git rev-parse HEAD)"

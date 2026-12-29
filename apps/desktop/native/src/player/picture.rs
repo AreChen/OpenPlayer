@@ -1,5 +1,5 @@
 use anyhow::Result;
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Deserialize, Serialize)]

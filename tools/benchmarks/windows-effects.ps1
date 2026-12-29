@@ -15,7 +15,8 @@ param(
     [switch]$DownloadSpeech,
     [string]$SpeechArchive,
     [int]$SpeechGpu = -1,
-    [switch]$Trace
+    [switch]$Trace,
+    [switch]$CheckColorBars
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,6 +147,7 @@ try {
     if ($Interpolator) { $start.Environment['OPENPLAYER_BENCH_INTERPOLATOR'] = $manifest.id }
     $start.Environment['OPENPLAYER_BENCH_MEDIA'] = $mediaPath
     $start.Environment['OPENPLAYER_BENCH_CASE'] = $Cases
+    if ($CheckColorBars) { $start.Environment['OPENPLAYER_TEST_COLOR_BARS'] = '1' }
     $start.Environment['OPENPLAYER_BENCH_WIDTH'] = "$Width"
     if ($Cases -eq 'memory') { $start.Environment['OPENPLAYER_MEMORY_CYCLES'] = "$MemoryCycles" }
     $start.Environment['OPENPLAYER_XEMFG_TRACE'] = [int]$Trace.IsPresent

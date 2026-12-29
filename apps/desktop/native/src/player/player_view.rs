@@ -28,6 +28,8 @@ fn window_frame<T: gpui::ParentElement + gpui::Styled>(root: T, _window: &gpui::
     root
 }
 pub(super) use quick_open::browser_cache_bytes;
+#[cfg(windows)]
+mod restart;
 mod search_box;
 mod settings_window;
 mod timeline;
@@ -112,9 +114,13 @@ pub(super) struct PlayerView {
     pub(super) video_preparation: Option<super::video::Preparation>,
     #[cfg(windows)]
     preparing_video: Option<Task<()>>,
+    #[cfg(windows)]
+    reveal_on_frame: bool,
     pending_files: Option<opening::PendingFiles>,
     video_adapter: Option<u32>,
     pub(super) controller: Controller,
+    #[cfg(windows)]
+    access_restart: restart::Restart,
     pub(super) layout_editor: super::settings::layout_editor::State,
     pub(super) preferences: super::settings::PreferencesView,
     pub(super) control: control::Control,
@@ -262,7 +268,7 @@ impl PlayerView {
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
                 // Keep the active editor when returning from another app to paste.
-                if !view.focus.contains_focused(window, cx) {
+                if !window.has_active_prompt() && !view.focus.contains_focused(window, cx) {
                     view.focus.focus(window, cx);
                 }
                 #[cfg(windows)]
@@ -297,7 +303,7 @@ impl PlayerView {
             });
         })
         .detach();
-        cx.observe_window_bounds(window, |view, window, cx| {
+        cx.observe_window_bounds(window, move |view, window, cx| {
             #[cfg(unix)]
             {
                 let current = window.viewport_size();
@@ -314,8 +320,10 @@ impl PlayerView {
                 view.last_window_size = current;
             }
             #[cfg(windows)]
-            if let Some(renderer) = &mut view.renderer {
-                renderer.display_changed(window);
+            {
+                if let Some(renderer) = &mut view.renderer {
+                    renderer.display_changed(window);
+                }
             }
             if view.layout_changed.replace(false) && view.can_save_layout() {
                 #[cfg(target_os = "linux")]
@@ -348,10 +356,14 @@ impl PlayerView {
             video_preparation: None,
             #[cfg(windows)]
             preparing_video: None,
+            #[cfg(windows)]
+            reveal_on_frame: false,
             pending_files: None,
             video_adapter,
             plans: control::plans::Plans::new(&controller.control_profile(), cx),
             control: control::Control::load(controller.control_profile(), mcp_request),
+            #[cfg(windows)]
+            access_restart: Default::default(),
             controller,
             plugins: plugins::PluginPanel::default(),
             package_drag: None,
@@ -461,6 +473,47 @@ impl PlayerView {
             .expect("PlayerView is the playback window root")
     }
 
+    // For a file launch, compose the first picture before showing the HWND.
+    // Directory enumeration, unavailable devices and slow files must never
+    // leave a hidden player. Normal empty launches already have a visible UI.
+    #[cfg(windows)]
+    pub(super) fn begin_file_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_on_frame = true;
+        let player = self.playback_window();
+        let timeout = cx.background_executor().timer(Duration::from_millis(500));
+        cx.spawn(async move |_, cx| {
+            timeout.await;
+            let _ = player.update(cx, |view, window, _| view.reveal_launch(window));
+        })
+        .detach();
+        self.sync_playback_core(window, cx);
+        self.check_launch(window);
+    }
+
+    #[cfg(windows)]
+    fn reveal_launch(&mut self, window: &mut Window) {
+        if std::mem::take(&mut self.reveal_on_frame) {
+            if self.renderer.as_ref().is_some_and(|r| r.submitted_video) {
+                super::window_corners::reveal_video(window);
+            } else {
+                window.activate_window();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn check_launch(&mut self, window: &mut Window) {
+        if self.reveal_on_frame
+            && (self.ui.audio_only
+                || self.ui.error.is_some()
+                || self.video_error.is_some()
+                || (self.pending_files.is_none() && self.ui.media.is_none())
+                || self.renderer.as_ref().is_some_and(|r| r.submitted_video))
+        {
+            self.reveal_launch(window);
+        }
+    }
+
     fn sync_playback_core(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.should_release_playback_core() {
             self.render_updates = None;
@@ -479,10 +532,12 @@ impl PlayerView {
             if self.preparing_video.is_some() {
                 return;
             }
-            let mut work = self
-                .video_preparation
-                .take()
-                .unwrap_or_else(|| super::video::PreparedVideo::start(self.video_adapter));
+            let mut work = self.video_preparation.take().unwrap_or_else(|| {
+                super::video::PreparedVideo::start(
+                    self.video_adapter,
+                    self.controller.needs_local_worker(),
+                )
+            });
             use tokio::sync::oneshot::error::TryRecvError;
             let result = match work.try_recv() {
                 Ok(result) => Some(result),
@@ -493,25 +548,27 @@ impl PlayerView {
                         let ready = work.await.ok();
                         let _ = player.update(cx, |view, window, cx| {
                             view.preparing_video = None;
-                            // No media was sent to the worker. Always attach to the
-                            // current pending request, never resurrect a stopped item.
+                            // finish checks a paused startup file against the latest
+                            // request. Never resurrect a stopped or superseded item.
                             if view.controller.awaiting_playback_core() {
-                                view.install_core(
-                                    super::video::PreparedVideo::finish(ready, view.video_adapter),
-                                    window,
-                                    cx,
+                                let core = super::video::PreparedVideo::finish(
+                                    ready,
+                                    view.video_adapter,
+                                    &mut view.controller,
                                 );
+                                view.install_core(core, window, cx);
                             }
                         });
                     }));
                     return;
                 }
             };
-            self.install_core(
-                super::video::PreparedVideo::finish(result, self.video_adapter),
-                window,
-                cx,
+            let core = super::video::PreparedVideo::finish(
+                result,
+                self.video_adapter,
+                &mut self.controller,
             );
+            self.install_core(core, window, cx);
         }
         #[cfg(unix)]
         {
@@ -527,7 +584,7 @@ impl PlayerView {
     fn install_core(
         &mut self,
         core: anyhow::Result<(
-            Arc<libmpv2::Mpv>,
+            Arc<openplayer_backend_mpv::Mpv>,
             VideoRenderer,
             tokio::sync::mpsc::Receiver<()>,
         )>,
@@ -606,15 +663,23 @@ impl PlayerView {
             if (!_window.is_window_active() || plain_frame || !renderer.submitted_video)
                 && renderer.plain_video()
             {
-                if renderer.sync_color(_window, self.controller.picture.sdr_only) {
+                if self.ui.loaded
+                    && !self.ui.audio_only
+                    && renderer.sync_color(_window, self.controller.picture.sdr_only)
+                {
                     self.plugins.reset_enhancement_support();
                     cx.notify();
                 }
+                let first = !renderer.submitted_video;
                 if let Err(e) = renderer.draw(_window) {
                     self.video_error = Some(e.to_string());
                 } else {
                     if renderer.submitted_video {
                         self.controller.release_startup_clock();
+                        if first {
+                            self.reveal_launch(_window);
+                            cx.notify();
+                        }
                     }
                     if plain_frame {
                         return;
@@ -635,7 +700,10 @@ impl PlayerView {
                 self.controller.release_startup_clock();
                 return renderer.drain_hidden();
             }
-            if renderer.sync_color(window, self.controller.picture.sdr_only) {
+            if self.ui.loaded
+                && !self.ui.audio_only
+                && renderer.sync_color(window, self.controller.picture.sdr_only)
+            {
                 self.plugins.reset_enhancement_support();
             }
         }
@@ -751,12 +819,18 @@ impl PlayerView {
         }
         #[cfg(windows)]
         {
+            // A reconfiguration can change depth or HDR without changing the
+            // selected track ID. The controller replaces the track snapshot then.
+            if !Arc::ptr_eq(&self.ui.tracks, &state.tracks)
+                && let Some(renderer) = &mut self.renderer
+            {
+                renderer.invalidate_color();
+            }
             if self.ui.loaded != state.loaded
                 || selected_video_track(&self.ui) != selected_video_track(&state)
             {
                 self.plugins.reset_enhancement_support();
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.invalidate_color();
                     renderer.monitor(false);
                 }
             }
@@ -1568,6 +1642,16 @@ impl PlayerView {
 
     fn stage(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette;
+        let show_welcome = self.ui.media.is_none();
+        #[cfg(windows)]
+        let show_welcome = show_welcome
+            || (!self.ui.audio_only
+                && self.video_error.is_none()
+                && (self.controller.awaiting_playback_core()
+                    || self
+                        .renderer
+                        .as_ref()
+                        .is_some_and(|r| !r.submitted_video && r.plain_video())));
         let viewport = f32::from(window.viewport_size().width);
         let open_label = self.ui.label(if self.picker_open {
             "media.openingFilePicker"
@@ -1590,7 +1674,7 @@ impl PlayerView {
                 cx.listener(Self::auxiliary_button),
             )
             .on_scroll(cx.listener(Self::wheel))
-            .when(self.ui.media.is_none(), |el| {
+            .when(show_welcome, |el| {
                 el.bg(palette.surface)
                     .flex()
                     .items_center()
@@ -1676,10 +1760,12 @@ impl PlayerView {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.icons.flush(window);
-        if std::mem::take(&mut self.restore_quick_focus) {
-            self.focus.focus(window, cx);
+        if !window.has_active_prompt() {
+            if std::mem::take(&mut self.restore_quick_focus) {
+                self.focus.focus(window, cx);
+            }
+            self.focus_pending_stream(window, cx);
         }
-        self.focus_pending_stream(window, cx);
         self.sync_playback_core(window, cx);
         self.sync_playback_power(cx);
         let mini = self.mini_layout(window);
@@ -1695,6 +1781,8 @@ impl Render for PlayerView {
             self.video_error = Some(error.to_string());
             eprintln!("Video draw failed: {error:#}");
         }
+        #[cfg(windows)]
+        self.check_launch(window);
         if self.ui.audio_only
             && self.ui.advancing
             && !self.reduced_motion
@@ -2122,6 +2210,18 @@ impl Render for PlayerView {
                         .child(message.clone()),
                 )
             });
+        #[cfg(windows)]
+        if self.controller.media_access.notice
+            && !modal
+            && self.ui.settings.is_none()
+            && self.ui.error.is_none()
+            && self.video_error.is_none()
+            && mini.is_none()
+            && !wall_open
+            && !self.has_playback_control_popup()
+        {
+            overlay = overlay.child(self.access_notice(window, cx));
+        }
         if self.has_inline_guest()
             && let Some(panel) = self.guest_panel(now, reduced, window, cx)
         {

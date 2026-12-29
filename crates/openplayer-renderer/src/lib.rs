@@ -8,12 +8,14 @@ mod d3d11;
 pub use cadence::Cadence;
 #[cfg(windows)]
 pub use d3d11::{FrameInfo, create_device};
+#[cfg(windows)]
+pub mod shared;
 mod software;
 pub use software::SoftwareRenderer;
 
 use anyhow::{Context, Result, anyhow};
-use libmpv2::Mpv;
 use libmpv2_sys as sys;
+use openplayer_backend_mpv::{Mpv, local};
 use std::{
     ffi::{CStr, c_void},
     ptr::{self, NonNull},
@@ -31,7 +33,7 @@ impl RenderContext {
     fn create(mpv: Arc<Mpv>, params: &mut [sys::mpv_render_param]) -> Result<(Self, Receiver<()>)> {
         let mut raw = ptr::null_mut();
         mpv_result(unsafe {
-            sys::mpv_render_context_create(&mut raw, mpv.ctx.as_ptr(), params.as_mut_ptr())
+            sys::mpv_render_context_create(&mut raw, local(&mpv).ctx.as_ptr(), params.as_mut_ptr())
         })
         .context("initialize libmpv render API")?;
         let (sender, receiver) = mpsc::channel(1);
@@ -84,7 +86,7 @@ impl RenderContext {
             return std::time::Duration::ZERO;
         }
         // The pinned libmpv returns render target timestamps in nanoseconds.
-        let now_us = unsafe { sys::mpv_get_time_us(self._mpv.ctx.as_ptr()) };
+        let now_us = unsafe { sys::mpv_get_time_us(local(&self._mpv).ctx.as_ptr()) };
         let elapsed_ns = now_us
             .saturating_mul(1000)
             .saturating_sub(target_time)

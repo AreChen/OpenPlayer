@@ -61,7 +61,7 @@ impl Stream {
     pub(super) fn open(input: &Input, start: u64, aid: i64) -> Result<Self> {
         let mut token = [0; 16];
         getrandom::fill(&mut token).map_err(|_| anyhow::anyhow!("Audio pipe token unavailable"))?;
-        let path = format!(r"\\.\pipe\OpenPlayer-audio-{}", hex::encode(token));
+        let path = format!(r"\\.\pipe\LOCAL\OpenPlayer-audio-{}", hex::encode(token));
         let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
         // SAFETY: name is NUL terminated. First-instance creation prevents
         // accidentally attaching to an existing endpoint.

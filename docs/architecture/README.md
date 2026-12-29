@@ -16,6 +16,10 @@ The [theme SDK](../plugins/native-sdk.md#static-themes-and-icon-packs-37) descri
 
 The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. The Linux and macOS packages ship the unified native interface starting with 2.0.1. [Updater](../../crates/openplayer-updater/src/lib.rs) · [2.0.1 release notes](../releases/v2.0.1.md)
 
+## Windows media isolation
+
+On Windows 4.0 the desktop acts as the broker for local media. [openplayer-isolation](../../crates/openplayer-isolation/src/lib.rs) starts restricted processes by default, [the mpv adapter](../../crates/openplayer-backend-mpv/src/isolated/mod.rs) routes typed commands, and [the desktop](../../apps/desktop/native/src/player/isolation/mod.rs) composes the resulting surfaces and manages captures. Network playback retains its existing path. See the [isolation model and limitations](windows-isolation.md).
+
 ## Changing playback code
 
 - On macOS and Linux the [render worker](../../apps/desktop/native/src/player/video_unix/worker.rs) owns the main software context. It coalesces window resizes and frame notifications and acknowledges frames without waiting for a GPUI paint. GPUI owns image lifetimes and consumes only frames that match the current viewport.

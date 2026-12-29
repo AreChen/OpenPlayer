@@ -1,5 +1,10 @@
 #![cfg_attr(not(feature = "manifest"), no_std)]
 
+// The host and plugin API have independent major versions. Keep the upper
+// bound shared by views, service actions and API 3 tools.
+#[cfg(feature = "manifest")]
+const MAX_HOST_MAJOR: u64 = 4;
+
 #[cfg(feature = "manifest")]
 mod export;
 #[cfg(feature = "manifest")]

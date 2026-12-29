@@ -2,6 +2,8 @@
 
 [Marketplace submission, preview images and the host-managed cache](marketplace.md)
 
+OpenPlayer 4.0 continues to accept API 2 and API 3. SDK 3.9.1 recognizes 4.x host requirements for views, services and tools. Keep the lowest host version that provides the capabilities a package actually uses. No plugin rebuild is needed to opt into [Windows media isolation](../architecture/windows-isolation.md). The existing native video ABI remains available in the effects process.
+
 This guide describes the local SDK 3 development build. For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
 ## Licensing
@@ -97,6 +99,14 @@ Declare API 3, `nativeView`, `minimumHostVersion: "3.5.0"` on both the plugin an
 | `IconTabs { items, active }` | Two to five tabs with unique click IDs, localized labels and approved theme icons. The active index is zero-based. |
 | `TimeRange { start, end, submit, duration_ms, minimum_ms }` | Reference two existing input IDs and a button or footer action. In JSON use `durationMs` and `minimumMs`. Validation is local. Check the range again when executing an export. |
 | `ActionBar { items }` | One to four actions and at most one primary. Use `disabledReason` for unavailable actions. Keep the primary and cancel controls reachable in short windows. |
+
+**Confirmation buttons (OpenPlayer 4.0+).** Enable the SDK Cargo feature `confirm-button` and declare API 3, `nativeView` and `minimumHostVersion: "4.0.0"` on the view. This feature adds a `Component` variant only when enabled. Existing plugin builds can keep their exhaustive matches.
+
+```rust
+response.confirm_button("forget", "Remove item", "Remove this item from your list?");
+```
+
+Use a unique action ID and localized plain text. The label is limited to 48 characters and the explanation to 512 UTF-8 bytes. The host displays the plugin ID and supplies the buttons. Cancel is focused initially. Cancel, Escape and dismissal send no event. Only explicit confirmation sends the usual `ViewEvent::Click` for that ID, subject to the existing command and permission checks. This control cannot grant host permissions, run a command directly or open a prompt during rendering.
 
 The host handles focus, IME and editing. Tab and Shift+Tab move between fields. Escape leaves a field before dismissing its panel. A number can be typed or stepped. Color accepts `#RRGGBB`. Dragging previews locally and commits on release. Avoid network calls from the render path and per-frame guest polling. Use a known percentage only for measured progress. Buttons in a busy view must not retain active feedback.
 
@@ -381,6 +391,8 @@ The sidebar receives `fields.videoExport` set to `"true"`. It can use the origin
 The host uses system FFmpeg for advanced formats. MP4 and MKV support H.264, HEVC and AV1 when an encoder is available. Use track selection `"all"`, `"none"` or `{"index":0}` in the Rust view contract. Text burn-in takes a zero-based `burnSubtitle` index. GIF and animated WebP are silent. A `maxBytes` cap fails the export if the output cannot fit. An explicit `nvencDevice` is a CUDA ordinal and precludes software fallback. Priority controls process scheduling. The default is `playback`.
 
 The official Video Export plugin returns a job ID on submission. Call its `queue` tool with that ID and wait for `saved` before reporting success. Closing the view keeps queued jobs running. The host restores unfinished local jobs held for manual resume. It excludes private and network sources from recovery. Disabling the owner or changing its approval key cancels its queue.
+
+When the user closes the player with unfinished exports, OpenPlayer 4.0 shows a themed confirmation in the player window. The default action keeps the jobs running. This protection applies automatically to jobs submitted through the host queue. Plugins do not receive a confirmation token or permission to change local media access. The host owns the wording, actions, focus and result of [sensitive confirmations](../../apps/desktop/native/src/player/widgets/confirmation.rs).
 
 Run `openplayer-plugin test PROJECT` to execute Rust tests and exercise the exported functions with idle and loaded states. On Windows the [isolated playback probe](../../tools/benchmarks/windows-effects.ps1) also accepts `-Cases plugins` with a local video longer than 10 seconds. It exports a clip and loads a loopback M3U into the GPUI sidebar.
 

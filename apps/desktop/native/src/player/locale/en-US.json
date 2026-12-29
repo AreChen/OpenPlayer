@@ -305,6 +305,7 @@
     "getVc": "Get Microsoft runtime"
   },
   "common": {
+    "confirm": "Confirm",
     "appName": "OpenPlayer",
     "loading": "Loading",
     "reset": "Reset",
@@ -855,6 +856,26 @@
         "de-DE": "Deutsch"
       }
     },
+    "access": {
+      "group": "Media security",
+      "mode": "Local media permissions",
+      "modeDescription": "The sandbox restricts file and network access during decoding, previews, exports and video enhancement. Full access uses your account permissions. Restart OpenPlayer to apply changes.",
+      "sandbox": "Sandbox (recommended)",
+      "full": "Full access",
+      "sandboxTitle": "Media sandbox is on",
+      "sandboxBody": "Local media runs in restricted processes by default. Some plugins or external tools may have limited functionality. The sandbox can’t guarantee a file is safe. Manage this in Settings › Playback.",
+      "fullTitle": "Allow full access?",
+      "fullBody": "After restart, local media processes and approved video enhancement plugins can read and write files and access the network with your account permissions. Malicious media or plugins could expose or destroy your data. Use only with trusted sources. When you confirm, OpenPlayer will restart automatically. If tasks are running, the restart may be delayed.",
+      "allow": "Allow and restart",
+      "cancel": "Cancel",
+      "ack": "Got it",
+      "sandboxActive": "Sandbox is still active. OpenPlayer will restart automatically when the current task finishes.",
+      "fullActive": "Full access is on. Restart to restore the sandbox.",
+      "fullWarning": "Full access is on. Use only trusted media and plugins.",
+      "blocked": "Full access unavailable. Using the sandbox. Start OpenPlayer as a standard user.",
+      "restartFailed": "Access saved. Automatic restart failed. Please restart OpenPlayer manually.",
+      "saveFailed": "Couldn’t save permissions. Try again."
+    },
     "playback": {
       "title": "Playback",
       "subtitle": "History and control experience",
@@ -972,6 +993,10 @@
     }
   },
   "media": {
+    "unplayable": "Cannot play this media. It may be empty, damaged, or in an unsupported format.",
+    "openFailed": "Cannot open this media. Check the file path or URL and your access permissions.",
+    "workerUnavailable": "Could not start isolated playback. The file was not opened.",
+    "workerStopped": "The playback process stopped. Reopen the file to retry.",
     "speed": "Playback Speed",
     "loopMode": "Loop Mode",
     "videoLayout": "Video Layout",

@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, Div, Task, Window, div, prelude::*, px};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
 
@@ -60,11 +60,13 @@ impl EffectChoice {
         use openplayer_plugin_sdk::native::{FILTER, INTERPOLATOR};
         match self {
             Self::FrameGeneration(factor) => Ok(EffectRequest::FrameGeneration(
-                Arc::new(unsafe { VerifiedInterpolator::load(directory, module, INTERPOLATOR) }?),
+                Arc::new(unsafe {
+                    crate::player::isolation::effects::verify(directory, module, INTERPOLATOR)
+                }?),
                 factor,
             )),
             Self::NeuralRendering => Ok(EffectRequest::NeuralRendering(Arc::new(unsafe {
-                VerifiedNrRuntime::load(directory, module, FILTER)
+                crate::player::isolation::effects::verify(directory, module, FILTER)
             }?))),
         }
     }

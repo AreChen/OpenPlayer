@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
-use libmpv2::{Mpv, events::Event};
+use libmpv2::events::Event;
+use openplayer_backend_mpv::Mpv;
 use std::{
     path::Path,
     sync::{
@@ -17,6 +18,8 @@ mod pipe;
 
 pub(super) enum Input {
     File(String),
+    #[cfg(windows)]
+    Granted(String),
     Relay(super::views::library::AudioRelay),
 }
 
@@ -98,6 +101,8 @@ impl Drop for Decoder {
 struct Reader {
     #[cfg(windows)]
     stream: Option<pipe::Stream>,
+    #[cfg(windows)]
+    local: Option<crate::player::isolation::export::Audio>,
 }
 
 impl Reader {
@@ -121,6 +126,16 @@ impl Reader {
         // binary until this boundary and never pass the source or relay URL.
         #[cfg(windows)]
         {
+            if let Input::File(path) = input {
+                return crate::player::isolation::export::Audio::read(
+                    &mut self.local,
+                    Path::new(path),
+                    start_ms,
+                    end_ms,
+                    aid,
+                    cancelled,
+                );
+            }
             if self
                 .stream
                 .as_ref()
@@ -168,6 +183,8 @@ fn open_mpv(
         // The relay handles authentication and rewrites HLS references.
         // Never forward its URL, HTTP headers or credentials to the worker.
         Input::Relay(relay) => (relay.url(), "protocol_whitelist=[http,tcp,crypto]"),
+        #[cfg(windows)]
+        Input::Granted(url) => (url.as_str(), "protocol_whitelist=file"),
     };
 
     let mpv = Mpv::with_initializer(|init| {
@@ -219,8 +236,35 @@ fn open_mpv(
         }
         Ok(())
     })?;
+    #[cfg(windows)]
+    if matches!(input, Input::Granted(_)) {
+        crate::player::isolation::input::register(&mpv)?;
+    }
     mpv.command("loadfile", &[source])?;
     Ok(mpv)
+}
+
+#[cfg(windows)]
+pub(in crate::player) fn serve_audio(
+    io: &mut openplayer_isolation::Pipe,
+    url: String,
+    start: u64,
+    aid: i64,
+) -> Result<()> {
+    use std::io::Write;
+    let mut stream = pipe::Stream::open(&Input::Granted(url), start, aid)?;
+    io.send(&())?;
+    let stopped = AtomicBool::new(false);
+    while let Ok(end) = io.recv::<u64>() {
+        ensure!(
+            (1..=15000).contains(&end.saturating_sub(stream.cursor)),
+            "invalid PCM window"
+        );
+        let data = stream.read_until(end, &stopped)?;
+        io.send(&data.len())?;
+        io.output.write_all(data)?;
+    }
+    Ok(())
 }
 
 // On Unix each bounded decode owns a private temporary directory. Drop it on

@@ -39,6 +39,7 @@
 | Funktion | Anwendung |
 | --- | --- |
 | **Native Wiedergabe** | Spiele Videos mit libmpv in einer nativen Oberfläche aus Rust und GPUI Fast ab. Nutze die Vorschau auf der Zeitleiste oder gehe Bild für Bild weiter. |
+| **Wiedergabe in der Sandbox** | In der Windows-Testversion 4.0 laufen Vorschau und Wiedergabe lokaler Videos standardmäßig in Prozessen mit eingeschränkten Rechten. [Schutzumfang und Grenzen](../architecture/windows-isolation.md) |
 | **Bildqualität** | Unter Windows steht die HDR-Ausgabe zur Verfügung. Mit passender Hardware erzeugen LSFG4 oder XeFG Zwischenbilder und DLSS NR verbessert die Bildqualität. |
 | **Mediathek** | Durchsuche mit dem Mediathek-Plugin lokale Ordner, Jellyfin, OpenList und WebDAV. Setze Folgen dort fort, wo du aufgehört hast. |
 | **Erweiterungen** | Ergänze IPTV, Aufnahme und Clip-Export oder entwickle eigene Werkzeuge mit Rust und WebAssembly. |

@@ -272,7 +272,7 @@ impl Markers {
             }
         }
     }
-    fn load_chapters(&mut self, mpv: &libmpv2::Mpv) {
+    fn load_chapters(&mut self, mpv: &openplayer_backend_mpv::Mpv) {
         if self.intro.1 != 0 && self.credits != 0 {
             return;
         }

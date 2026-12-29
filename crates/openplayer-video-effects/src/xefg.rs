@@ -9,15 +9,16 @@ use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::HANDLE,
         Graphics::{
             Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D},
             Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource},
             Dxgi::{
                 Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC},
-                DXGI_MATRIX_3X2_F, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-                DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain1, IDXGISwapChain2, IDXGISwapChain4,
+                DXGI_MATRIX_3X2_F, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+                DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactoryMedia, IDXGISwapChain1,
+                IDXGISwapChain2, IDXGISwapChain4,
             },
         },
     },
@@ -59,7 +60,7 @@ fn presentation_budget(combined: bool, multiplier: u32, settling: bool) -> u32 {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PresentStatus {
     pub frames_presented: u32,
     pub frame_generation_result: i32,
@@ -88,7 +89,7 @@ impl fmt::Display for EnhancementQueueStalled {
 
 impl std::error::Error for EnhancementQueueStalled {}
 
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct GpuTimes {
     pub transfer: Option<f64>,
     pub nr: Option<f64>,
@@ -196,7 +197,7 @@ impl PresentationBacklog {
 
 impl EnhancementSurface {
     pub fn new(
-        hwnd: HWND,
+        visual: std::os::windows::io::BorrowedHandle<'_>,
         device: &ID3D11Device,
         immediate: &ID3D11DeviceContext,
         config: &EnhancementConfig,
@@ -283,14 +284,17 @@ impl EnhancementSurface {
             ..Default::default()
         };
         let composition_chain = unsafe {
-            if frame_generation {
-                trace("associate the DXGI factory with the video window");
-            }
-            factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
+            use std::os::windows::io::AsRawHandle;
             if frame_generation {
                 trace("create the DirectComposition swap chain");
             }
-            factory.CreateSwapChainForComposition(gpu.presentation_queue(), &desc, None)?
+            let media: IDXGIFactoryMedia = factory.cast()?;
+            media.CreateSwapChainForCompositionSurfaceHandle(
+                gpu.presentation_queue(),
+                Some(HANDLE(visual.as_raw_handle())),
+                &desc,
+                None,
+            )?
         };
         let sequence = if let Some((runtime, factor)) = generation.filter(|_| texture_mode) {
             Some(crate::sequence::Sequence::new(
@@ -498,10 +502,10 @@ impl EnhancementSurface {
         process: bool,
         draw: impl FnOnce(&ID3D11Texture2D) -> Result<()>,
     ) -> Result<bool> {
-        let session = self.session.as_mut().unwrap();
-        if !process && !reset && session.nr_output.is_some() {
+        if !self.needs_input(reset, process) {
             return Ok(false);
         }
+        let session = self.session.as_mut().unwrap();
         draw(&session.textures.input)?;
         trace_frame(
             session.frame_id,
@@ -509,6 +513,10 @@ impl EnhancementSurface {
             || session.gpu.stage_source(),
         )?;
         Ok(true)
+    }
+
+    pub fn needs_input(&self, reset: bool, process: bool) -> bool {
+        process || reset || self.session.as_ref().unwrap().nr_output.is_none()
     }
 
     /// Subscribe only to textures the host can actually read before presentation.
@@ -686,6 +694,29 @@ impl EnhancementSurface {
         Ok(status)
     }
 
+    /// Keep submitting at the current texture size while the user resizes.
+    /// Do not touch the swap chain concurrently with the provider's Present.
+    pub fn scale_sequence(&mut self, viewport: [u32; 2]) -> Result<bool> {
+        ensure!(!viewport.contains(&0), "empty enhanced video output size");
+        let session = self.session.as_mut().unwrap();
+        let sequence = session
+            .sequence
+            .as_mut()
+            .context("not a texture provider")?;
+        if session.viewport != viewport {
+            if !sequence.ready()? {
+                return Ok(false);
+            }
+            scale_for_viewport(
+                &session.composition_chain,
+                viewport,
+                session.textures.extent,
+            )?;
+            session.viewport = viewport;
+        }
+        Ok(true)
+    }
+
     /// Returns false while a size change is waiting for existing native presents.
     pub fn resize(
         &mut self,
@@ -700,16 +731,24 @@ impl EnhancementSurface {
         } else {
             viewport
         };
-        if session.textures.extent == extent {
-            session.resize_started = None;
-        }
-        if session.viewport == viewport && session.textures.extent == extent {
-            return Ok(true);
+        if session.viewport != viewport && session.engine.is_some() {
+            // Keep the last presented frame covering the new viewport while
+            // old GPU submissions drain. Scaling alone preserves NR/FG history.
+            scale_for_viewport(
+                &session.composition_chain,
+                viewport,
+                session.textures.extent,
+            )?;
+            session.viewport = viewport;
         }
         if session.textures.extent != extent {
             // Never wait on a D3D12 event on the window thread. A retry uses
             // the latest viewport, coalescing stale interactive resize requests.
-            if !session.drained_presentation()? || !session.gpu.resize_barrier()? {
+            // For texture providers, ready() means the presentation thread
+            // has submitted its last copy and Present, not that the GPU is idle.
+            if !session.drained_presentation()?
+                || !session.gpu.resize_barrier(session.sequence.is_some())?
+            {
                 if session
                     .resize_started
                     .get_or_insert_with(Instant::now)
@@ -751,13 +790,10 @@ impl EnhancementSurface {
                 *presentation =
                     PresentationBacklog::new(present_count(&session.composition_chain)?);
             }
-            // Retain at most one small preset on this session's exact device
-            // topology. Reused guide textures are already in shader-read state.
+            // A restored window rarely matches an exact HD preset. Keep one
+            // return size, bounded to the same maximum area as the HD preset.
             let old = std::mem::replace(&mut session.textures, textures);
-            if matches!(
-                old.extent,
-                [1280, 720] | [720, 1280] | [1920, 1080] | [1080, 1920]
-            ) {
+            if cache_return_size(old.extent, extent) {
                 session.spare = Some(old);
             }
             if !reused {
@@ -769,12 +805,17 @@ impl EnhancementSurface {
                     .context("resize neural rendering")
                     .context(NeuralRenderingFailed)?;
             }
-        }
-        if frame_generation {
-            scale_for_viewport(&session.composition_chain, viewport, extent)?;
+            if frame_generation {
+                scale_for_viewport(&session.composition_chain, viewport, extent)?;
+            }
+            session.reset_history = true;
+        } else if session.sequence.is_some() && session.viewport != viewport {
+            session.resize_started = None;
+            return self.scale_sequence(viewport);
+        } else {
+            session.resize_started = None;
         }
         session.viewport = viewport;
-        session.reset_history = true;
         Ok(true)
     }
 }
@@ -819,7 +860,7 @@ pub enum FrameGenerationResolution {
 }
 
 impl FrameGenerationResolution {
-    fn extent(self, [width, height]: [u32; 2]) -> [u32; 2] {
+    pub fn extent(self, [width, height]: [u32; 2]) -> [u32; 2] {
         let [mut max_width, mut max_height] = match self {
             Self::Original => return [width, height],
             Self::P1080 => [1920, 1080],
@@ -842,6 +883,15 @@ impl FrameGenerationResolution {
             ]
         }
     }
+}
+
+fn cache_return_size([w, h]: [u32; 2], [next_w, next_h]: [u32; 2]) -> bool {
+    let pixels = u64::from(w) * u64::from(h);
+    pixels <= 1920 * 1080
+        && (matches!(
+            [w, h],
+            [1280, 720] | [720, 1280] | [1920, 1080] | [1080, 1920]
+        ) || u64::from(next_w) * u64::from(next_h) >= pixels + pixels / 4)
 }
 
 fn scale_for_viewport(
@@ -954,6 +1004,24 @@ mod tests {
         let original = FrameGenerationResolution::default();
         assert_eq!(original.extent([3840, 2160]), [3840, 2160]);
         assert_eq!(original.extent([1440, 2560]), [1440, 2560]);
+    }
+
+    #[test]
+    fn restore_cache_keeps_nonstandard_window_sizes_but_not_4k_or_drag_steps() {
+        assert!(super::cache_return_size([1366, 768], [3840, 2160]));
+        assert!(super::cache_return_size([900, 1600], [2160, 3840]));
+        assert!(!super::cache_return_size([3840, 2160], [1366, 768]));
+        assert!(!super::cache_return_size([1366, 768], [1368, 769]));
+    }
+
+    #[test]
+    fn fullscreen_can_keep_the_same_processing_extent() {
+        for cap in [
+            FrameGenerationResolution::P720,
+            FrameGenerationResolution::P1080,
+        ] {
+            assert_eq!(cap.extent([1920, 1080]), cap.extent([3840, 2160]));
+        }
     }
 
     #[test]

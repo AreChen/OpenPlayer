@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod access;
 mod entries;
 pub(super) mod layout_editor;
 mod navigation;

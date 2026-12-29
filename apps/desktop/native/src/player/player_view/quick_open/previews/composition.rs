@@ -27,27 +27,20 @@ impl Layout {
     }
 
     pub(super) fn read(
-        mpv: &libmpv2::Mpv,
+        margins: [i64; 4],
         rotation: openplayer_backend_mpv::SoftwareRotation,
     ) -> Self {
         use openplayer_backend_mpv::SoftwareRotation::*;
         // The decoder hands us upright pixels. mpv reports margins in its
         // unrotated render surface, so map the sides without resampling.
-        const LEFT: &str = "osd-dimensions/ml";
-        const RIGHT: &str = "osd-dimensions/mr";
-        const TOP: &str = "osd-dimensions/mt";
-        const BOTTOM: &str = "osd-dimensions/mb";
+        let [left, right, top, bottom] = margins;
         let (left, right, top) = match rotation {
-            None => (LEFT, RIGHT, TOP),
-            Clockwise => (BOTTOM, TOP, LEFT),
-            HalfTurn => (RIGHT, LEFT, BOTTOM),
-            CounterClockwise => (TOP, BOTTOM, RIGHT),
+            None => (left, right, top),
+            Clockwise => (bottom, top, left),
+            HalfTurn => (right, left, bottom),
+            CounterClockwise => (top, bottom, right),
         };
-        let margin = |key, limit: usize| {
-            mpv.get_property::<i64>(key)
-                .unwrap_or_default()
-                .clamp(0, (limit / 2 - 1) as i64) as usize
-        };
+        let margin = |value: i64, limit: usize| value.clamp(0, (limit / 2 - 1) as i64) as usize;
         let left = margin(left, WIDTH);
         Self {
             left,

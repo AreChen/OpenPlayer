@@ -39,6 +39,7 @@
 | Feature | What you can do |
 | --- | --- |
 | **Native playback** | Play local files with libmpv and a native Rust interface built on GPUI Fast. Step through frames or scrub with thumbnail previews. |
+| **Sandboxed playback** | In the Windows 4.0 preview, local video previews and playback run in restricted processes by default. [What the sandbox covers](docs/architecture/windows-isolation.md) |
 | **Picture quality** | On Windows, play in HDR or add frame generation with LSFG4 or XeFG and neural rendering with DLSS NR on compatible hardware. |
 | **Media library** | Install the library plugin to browse local folders, Jellyfin, OpenList and WebDAV. Pick up an episode where you left off. |
 | **Extensions** | Install individual plugins for IPTV, recording and clip export, or build your own with Rust and WebAssembly. |

@@ -3,12 +3,16 @@
 //! attaches a swap chain once, or consumes only the latest software frame.
 //! Dropping the last sender closes the worker.
 #[cfg(windows)]
+use crate::player::isolation::software::SoftwareRenderer;
+#[cfg(windows)]
 use crate::player::video::Viewport;
 use anyhow::Result;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use libmpv2::events::Event;
+use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{VideoSession, VideoState};
+#[cfg(unix)]
 use openplayer_renderer::SoftwareRenderer;
 use std::{
     sync::{Arc, Mutex},
@@ -302,29 +306,34 @@ impl Worker {
             };
         }
     }
-    fn renderer(&self, mpv: Arc<libmpv2::Mpv>) -> Result<(Renderer, mpsc::Receiver<()>)> {
+    fn renderer(&self) -> Result<(Arc<Mpv>, Renderer, mpsc::Receiver<()>)> {
         #[cfg(windows)]
         if !self.device_failed && !self.rx.borrow().software {
-            match Viewport::new(mpv.clone(), self.adapter) {
-                Ok((native, rx)) => {
+            match Viewport::new(self.network, self.adapter) {
+                Ok((mpv, native, rx)) => {
                     mpv.set_property("hwdec", openplayer_backend_mpv::AUTO_HWDEC)?;
-                    return Ok((Renderer::Native(native), rx));
+                    return Ok((mpv, Renderer::Native(native), rx));
                 }
                 Err(e) => eprintln!("Viewport device unavailable, using software: {e:#}"),
             }
         }
         // A Windows viewport can fall back to software after a device error.
         // Only that path needs manual rotation, before the first loadfile.
+        #[cfg(windows)]
+        if !self.network {
+            let (mpv, sw, rx) = SoftwareRenderer::isolated()?;
+            return Ok((mpv, Renderer::Software(sw), rx));
+        }
+        let mpv = Arc::new(openplayer_backend_mpv::create_viewport(self.network)?);
         mpv.set_property("video-rotate", "no")?;
         let _ = mpv.set_property("sws-allow-zimg", false);
-        let (sw, rx) = SoftwareRenderer::new(mpv)?;
-        Ok((Renderer::Software(sw), rx))
+        let (sw, rx) = SoftwareRenderer::new(mpv.clone())?;
+        Ok((mpv, Renderer::Software(sw), rx))
     }
 
     fn play(&mut self, retry: u64) -> Result<()> {
-        let mpv = Arc::new(openplayer_backend_mpv::create_viewport(self.network)?);
         // The non-Send renderer never leaves this thread and drops before mpv.
-        let (mut render, mut updates) = self.renderer(mpv.clone())?;
+        let (mpv, mut render, mut updates) = self.renderer()?;
         let mut rotation = openplayer_backend_mpv::SoftwareRotation::default();
         mpv.command("loadfile", &[&self.source, "replace"])?;
         let mut active = Desired::default();
@@ -357,6 +366,8 @@ impl Worker {
         let waker = std::task::Waker::from(Arc::new(WorkerWake(std::thread::current())));
         let mut context = std::task::Context::from_waker(&waker);
         loop {
+            #[cfg(windows)]
+            anyhow::ensure!(mpv.alive(), "viewport decoder stopped");
             if self.rx.has_changed().is_err() {
                 return Ok(());
             }

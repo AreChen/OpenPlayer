@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
 
 use crate::{media_paths::discover_sidecar_subtitles, playback_store::PlaybackStore};
 use openplayer_backend_mpv::track_count;

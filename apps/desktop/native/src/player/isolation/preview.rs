@@ -1,0 +1,283 @@
+use super::{
+    Pipe, Role,
+    input::{Input, Lease},
+};
+use crate::player::{
+    frame_read::{FrameMeta, SoftwareDecoder},
+    media_info::{MediaInfo, inspect_input},
+};
+use anyhow::{Context, Result, bail, ensure};
+use openplayer_backend_mpv::SoftwareRotation;
+use openplayer_isolation::Worker;
+use serde::{Deserialize, Serialize};
+use std::{
+    ffi::{CStr, CString},
+    io::{Read, Write},
+    path::Path,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Serialize, Deserialize)]
+enum Request {
+    #[cfg(test)]
+    Check(std::path::PathBuf),
+    #[cfg(test)]
+    Stall,
+    Probe(Input),
+    Create(usize, usize),
+    Filter(String),
+    Begin(Input, String),
+    Next {
+        due_ms: u64,
+    },
+    Reset,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Frame {
+    Pending,
+    Failed,
+    Ready(FrameMeta, i64),
+}
+
+// Three browser slots and one dedicated interactive slot at most when idle.
+// Never reuse an mpv context across unrelated requests or cache a live input.
+static IDLE: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
+
+struct Slot(Option<Worker>);
+
+impl Slot {
+    fn acquire() -> Result<Self> {
+        while let Some(worker) = IDLE.lock().unwrap().pop() {
+            worker.process.set_idle_deadline(None);
+            if worker.process.running() {
+                return Ok(Self(Some(worker)));
+            }
+        }
+        Ok(Self(Some(Worker::start(Role::Preview, cfg!(test))?)))
+    }
+
+    fn worker(&self) -> &Worker {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let Some(worker) = self.0.take() else { return };
+        if worker.process.running() && matches!(worker.request::<bool>(&Request::Reset), Ok(true)) {
+            let mut slots = IDLE.lock().unwrap();
+            if slots.len() < 4 {
+                worker
+                    .process
+                    .set_idle_deadline(Some(Instant::now() + Duration::from_secs(5)));
+                slots.push(worker);
+            }
+        }
+    }
+}
+
+pub(in crate::player) fn probe(path: &Path) -> Result<MediaInfo> {
+    let slot = Slot::acquire()?;
+    let worker = slot.worker();
+    let request = Request::Probe(Input::open(&worker.process, path)?);
+    let info: Option<MediaInfo> = worker.request(&request)?;
+    let info = info.context("No audio or video streams were found")?;
+    ensure!(info.tracks.len() <= 1024, "invalid track count");
+    Ok(info)
+}
+
+pub(in crate::player) struct Decoder {
+    slot: Slot,
+    pixels: Vec<u8>,
+    pub(in crate::player) stride: usize,
+}
+
+impl Decoder {
+    pub(in crate::player) fn new(width: usize, height: usize) -> Option<Self> {
+        if !(1..=1920).contains(&width) || !(1..=1080).contains(&height) {
+            return None;
+        }
+        let slot = Slot::acquire()
+            .inspect_err(|error| eprintln!("Preview worker: {error:#}"))
+            .ok()?;
+        if !slot
+            .worker()
+            .request::<bool>(&Request::Create(width, height))
+            .ok()?
+        {
+            return None;
+        }
+        let stride = (width * 4).next_multiple_of(64);
+        Some(Self {
+            slot,
+            stride,
+            pixels: vec![0; stride * height],
+        })
+    }
+
+    pub(in crate::player) fn set_preview_filter(&self, filter: &str) -> bool {
+        self.slot
+            .worker()
+            .request(&Request::Filter(filter.into()))
+            .unwrap_or(false)
+    }
+
+    pub(in crate::player) fn begin(&mut self, path: &CStr, options: &CStr) -> bool {
+        let worker = self.slot.worker();
+        let (Ok(path), Ok(options)) = (path.to_str(), options.to_str()) else {
+            return false;
+        };
+        let Ok(input) = Input::open(&worker.process, Path::new(path)) else {
+            return false;
+        };
+        worker
+            .request(&Request::Begin(input, options.into()))
+            .unwrap_or(false)
+    }
+
+    pub(in crate::player) fn next_frame(
+        &mut self,
+        due: Instant,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(&[u8], FrameMeta, SoftwareRotation)> {
+        let worker = self.slot.worker();
+        while Instant::now() < deadline {
+            ensure!(!cancelled(), "frame read cancelled");
+            let due_ms = due.saturating_duration_since(Instant::now()).as_millis() as u64;
+            let frame = worker.with_pipe(Duration::from_secs(3), |io| {
+                io.send(&Request::Next { due_ms })?;
+                let result = io.recv::<Frame>()?;
+                if matches!(result, Frame::Ready(..)) {
+                    io.input.read_exact(&mut self.pixels)?;
+                }
+                Ok(result)
+            })?;
+            match frame {
+                Frame::Failed => bail!("no frame at requested time"),
+                Frame::Pending => continue,
+                Frame::Ready(meta, degrees) => {
+                    return Ok((&self.pixels, meta, SoftwareRotation::from_degrees(degrees)));
+                }
+            }
+        }
+        bail!("frame read timed out")
+    }
+}
+
+pub(super) fn serve(io: &mut Pipe) -> Result<()> {
+    let mut decoder: Option<SoftwareDecoder> = None;
+    let mut lease: Option<Lease> = None;
+    loop {
+        match io.recv()? {
+            #[cfg(test)]
+            Request::Check(path) => {
+                io.send(&(
+                    std::fs::File::open(path).is_err(),
+                    std::env::var_os("OPENPLAYER_BENCH_MEDIA").is_none(),
+                ))?;
+            }
+            #[cfg(test)]
+            Request::Stall => std::thread::park(),
+            Request::Probe(input) => {
+                let source = input.receive()?;
+                let info = inspect_input(&source.0, "protocol_whitelist=file").ok();
+                io.send(&info)?;
+            }
+            Request::Create(w, h) => {
+                decoder = SoftwareDecoder::new(w, h);
+                io.send(&decoder.is_some())?;
+            }
+            Request::Filter(filter) => {
+                io.send(
+                    &decoder
+                        .as_ref()
+                        .is_some_and(|d| d.set_preview_filter(&filter)),
+                )?;
+            }
+            Request::Begin(input, options) => {
+                let source = input.receive()?;
+                let options = CString::new(options)?;
+                let ok = decoder
+                    .as_mut()
+                    .is_some_and(|d| d.begin(&source.0, &options));
+                lease = Some(source);
+                io.send(&ok)?;
+            }
+            Request::Next { due_ms } => {
+                let now = Instant::now();
+                let deadline = now + Duration::from_millis(24);
+                let due = now + Duration::from_millis(due_ms.min(5000));
+                let decoder = decoder.as_mut().context("missing preview decoder")?;
+                match decoder.next_frame(due, deadline, &|| false) {
+                    Ok((data, meta, rotation)) => {
+                        let angle = match rotation {
+                            SoftwareRotation::None => 0,
+                            SoftwareRotation::Clockwise => 90,
+                            SoftwareRotation::HalfTurn => 180,
+                            SoftwareRotation::CounterClockwise => 270,
+                        };
+                        io.send(&Frame::Ready(meta, angle))?;
+                        io.output.write_all(data)?;
+                    }
+                    Err(_) if Instant::now() >= deadline => io.send(&Frame::Pending)?,
+                    Err(_) => io.send(&Frame::Failed)?,
+                }
+            }
+            Request::Reset => {
+                drop(decoder.take());
+                drop(lease.take());
+                io.send(&true)?;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appcontainer_reads_only_the_granted_fixture_and_releases_on_timeout() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("synthetic.wav");
+        let mut data = b"RIFF".to_vec();
+        data.extend(16_036_u32.to_le_bytes());
+        data.extend(b"WAVEfmt ");
+        data.extend(16_u32.to_le_bytes());
+        data.extend([1, 0, 1, 0]);
+        data.extend(8000_u32.to_le_bytes());
+        data.extend(16000_u32.to_le_bytes());
+        data.extend([2, 0, 16, 0]);
+        data.extend(b"data");
+        data.extend(16000_u32.to_le_bytes());
+        data.resize(16044, 0);
+        std::fs::write(&path, data)?;
+        let worker = Worker::start(Role::Preview, true)?;
+        assert_ne!(worker.process.id(), std::process::id());
+        assert_eq!(
+            worker.request::<(bool, bool)>(&Request::Check(path.clone()))?,
+            (true, true)
+        );
+        let input = Input::open(&worker.process, &path)?;
+        let info: Option<MediaInfo> = worker.request(&Request::Probe(input))?;
+        assert_eq!(info.unwrap().audio.unwrap().sample_rate_hz, Some(8000));
+        assert_eq!(
+            worker.request::<(bool, bool)>(&Request::Check(path))?,
+            (true, true)
+        );
+        let start = Instant::now();
+        assert!(
+            worker
+                .with_pipe(Duration::from_millis(150), |io| {
+                    io.send(&Request::Stall)?;
+                    io.recv::<bool>()
+                })
+                .is_err()
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+        Ok(())
+    }
+}

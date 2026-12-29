@@ -8,6 +8,22 @@ use wasmi::{ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 
+fn validate_confirmation_host(response: &ViewResponse, api: u32, minimum: &str) -> Result<()> {
+    if response.components.iter().any(|component| {
+        matches!(
+            component,
+            openplayer_plugin_sdk::Component::ConfirmButton { .. }
+        )
+    }) {
+        ensure!(
+            api == API_VERSION_3
+                && semver::Version::parse(minimum)? >= semver::Version::new(4, 0, 0),
+            "confirmation buttons require API 3 and a 4.0 view"
+        );
+    }
+    Ok(())
+}
+
 fn local_caller(manifest: &PluginManifest, capability: &str) -> bool {
     manifest.api_version == API_VERSION_3
         && manifest.runtime == Some(Runtime::Wasm)
@@ -359,6 +375,7 @@ impl PluginRegistry {
         response
             .validate(&request, permissions)
             .map_err(anyhow::Error::msg)?;
+        validate_confirmation_host(&response, manifest.api_version, &view.minimum_host_version)?;
         if let Some(ViewCommand::CallCapability { request: call }) = &response.command {
             ensure!(
                 local_caller(manifest, &call.capability)
@@ -427,6 +444,17 @@ impl PluginRegistry {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_new_buttons_require_a_4_0_view() {
+        let mut response = ViewResponse::default();
+        response.button("open", "Open", false);
+        assert!(validate_confirmation_host(&response, 2, "2.4.0").is_ok());
+        response.confirm_button("remove", "Remove", "Remove this item?");
+        assert!(validate_confirmation_host(&response, 2, "4.0.0").is_err());
+        assert!(validate_confirmation_host(&response, 3, "3.10.5").is_err());
+        assert!(validate_confirmation_host(&response, 3, "4.0.0").is_ok());
+    }
 
     #[test]
     fn local_tools_cannot_return_commands_pending_results_or_saves() {
