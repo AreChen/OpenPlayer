@@ -35,6 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           bash apps/desktop/scripts/install-linux-build-deps.sh
+          bash apps/desktop/scripts/ci-linux-sandbox.sh
       - name: Restore Windows libmpv
         if: runner.os == 'Windows'
         shell: pwsh
@@ -103,4 +104,9 @@ jobs:
           if grep -E '^(gpui|libmpv2|openplayer-desktop|openplayer-renderer|openplayer-backend-mpv)(-| )' "$RUNNER_TEMP/plugin-deps.txt"; then exit 1; fi
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Verify isolated local playback, resize and seek on Linux
+        if: runner.os == 'Linux'
+        env:
+          OPENPLAYER_TEST_BWRAP: "1"
+        run: cargo test --locked -p openplayer-desktop --lib sandboxed_playback_resizes_and_seeks_while_paused -- --ignored
       - run: cargo run --locked -p openplayer-desktop -- --version

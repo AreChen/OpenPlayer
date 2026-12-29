@@ -101,6 +101,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          bash apps/desktop/scripts/ci-linux-sandbox.sh
           sudo apt-get install -y dbus-x11 ffmpeg openbox pkexec polkitd weston wmctrl xauth xdotool xvfb
           sudo systemctl start polkit.service
           cat > "$RUNNER_TEMP/openplayer-alsa.conf" <<'EOF'
