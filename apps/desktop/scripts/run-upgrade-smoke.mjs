@@ -29,8 +29,6 @@ async function awaitStatus(file, predicate) {
       if (error.code === "ENOENT") return "";
       throw error;
     });
-    // Every fixture offers a newer patch or fails before it can return one.
-    assert.doesNotMatch(text, /^current$/m, `Updater reported no offer during ${oldVersion} → ${newVersion} (${file})`);
     return predicate(text);
   }, 150_000);
 }
@@ -58,6 +56,11 @@ polkit.addRule(function(action, subject) {
 
 async function attemptUpdate(host, packagePath, mode, media) {
   const file = join(host.directory, `${mode}.status`);
+  // Only the original installation expects an offer. After relaunch the same feed is current.
+  const waitForUpdate = (predicate) => awaitStatus(file, (text) => {
+    assert.doesNotMatch(text, /^current$/m, `Updater reported no offer during ${oldVersion} → ${newVersion} (${file})`);
+    return predicate(text);
+  });
   let result;
   let downloadedCopy;
   const requests = await withFixture(packagePath, targetTag, mode, async (origin) => {
@@ -68,16 +71,16 @@ async function attemptUpdate(host, packagePath, mode, media) {
       const action = mode === "cancel" ? "install" : "install-silent";
       player = host.launch(["--smoke-update", action, file, media], environment);
       window = await host.window(player);
-      await awaitStatus(file, (text) => {
+      await waitForUpdate((text) => {
         if (text.includes("error:") && (mode === "install" || mode === "cancel")) throw new Error(text.trim());
         return text.includes(`started:${oldVersion}`) && text.includes("playing");
       });
       if (mode === "cancel") {
-        const installer = await awaitStatus(file, (text) => /^installer:(\d+)$/m.exec(text)?.[1]);
+        const installer = await waitForUpdate((text) => /^installer:(\d+)$/m.exec(text)?.[1]);
         await host.cancelWindowsInstaller(installer);
-        result = await awaitStatus(file, (text) => text.includes("installer-exit:") && text.trim());
+        result = await waitForUpdate((text) => text.includes("installer-exit:") && text.trim());
       } else if (mode === "install") {
-        await awaitStatus(file, (text) => /^installer:(\d+)$/m.exec(text)?.[1]);
+        await waitForUpdate((text) => /^installer:(\d+)$/m.exec(text)?.[1]);
         await waitFor("NSIS to replace the running OpenPlayer executable", async () => {
           const current = await host.version().catch(() => null);
           const exited = player.child.exitCode !== null || player.child.signalCode !== null;
@@ -87,7 +90,7 @@ async function attemptUpdate(host, packagePath, mode, media) {
         assert.ok(result.includes(`verified:${newVersion}`), "the updater did not verify the NSIS payload");
         return;
       } else {
-        result = await awaitStatus(file, (text) => text.includes("error:") && text.trim());
+        result = await waitForUpdate((text) => text.includes("error:") && text.trim());
         assert.ok(!result.includes("installer:"), "installer was invoked on an unusable download");
       }
     } else {
@@ -97,7 +100,7 @@ async function attemptUpdate(host, packagePath, mode, media) {
       const complete = mode === "install"
         ? (host.packageKind === "dmg" ? "opened:" : "installed")
         : install ? "error:" : "verified:";
-      result = await awaitStatus(file, (text) => {
+      result = await waitForUpdate((text) => {
         if (mode === "install" && text.includes("error:")) throw new Error(text.trim());
         return text.includes(complete) && text.trim();
       });
@@ -195,7 +198,7 @@ async function verifyRelaunch(host, packagePath, media) {
     const window = await host.window(player);
     result = await awaitStatus(file, (text) => {
       if (text.includes("error:")) throw new Error(text.trim());
-      return text.includes("started:" + newVersion) && text.includes("playing") && text.includes("current") && text.trim();
+      return text.includes("started:" + newVersion) && text.includes("playing") && /^current$/m.test(text) && text.trim();
     });
     const { code, signal } = await host.close(player, window);
     assert.equal(code, 0, `the upgraded player exited with ${code ?? signal}`);
