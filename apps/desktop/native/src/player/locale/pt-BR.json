@@ -887,6 +887,8 @@
       "incognitoDescription": "O histórico atual é mantido. Novas mídias, transmissões e posições não serão salvas, mesmo depois de sair do modo privado.",
       "timelinePreview": "Prévias na linha do tempo",
       "timelinePreviewDescription": "Passe o cursor pela barra de progresso para ver um quadro e depois sobre a prévia para ver os quadros próximos. Disponível em vídeos locais.",
+      "highPrecisionColor": "Conversão de cores de alta precisão",
+      "highPrecisionColorDescription": "Melhora a precisão da amostragem de crominância e do arredondamento no vídeo principal, mas aumenta o uso da CPU. Entra em vigor no próximo quadro.",
       "controlsIdle": "Ocultar controles após",
       "alwaysShow": "Sempre mostrar",
       "seconds": "s",

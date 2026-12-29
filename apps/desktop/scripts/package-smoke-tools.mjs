@@ -66,10 +66,10 @@ export async function packages(directory, tag) {
   }
   const suffixes = {
     win32: ["_x64-setup.exe"],
-    darwin: [process.arch === "arm64" ? "_arm64.dmg" : "_x64.dmg"],
+    darwin: process.arch === "arm64" ? ["_arm64.dmg"] : undefined,
     linux: ["_amd64.deb", "_amd64.AppImage"],
   }[process.platform];
-  if (!suffixes) throw new Error(`Unsupported package smoke platform: ${process.platform}`);
+  if (!suffixes) throw new Error(`Unsupported package smoke platform: ${process.platform}-${process.arch}`);
   const files = suffixes.map((suffix) => `OpenPlayer_${tag.slice(1)}${suffix}`);
   for (const name of files) {
     const path = resolve(directory, name);
@@ -87,12 +87,14 @@ export async function generateMedia(directory) {
   const video = resolve(directory, "sample video.mp4");
   const audio = resolve(directory, "sample audio.wav");
   const args = ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"];
+  // Keep the audio clock and track layout without playing tones on test hosts.
+  const silence = "anullsrc=sample_rate=44100:channel_layout=mono:duration=";
   await run("ffmpeg", [
     ...args, "-i", "testsrc2=duration=90:size=320x180:rate=15",
-    "-f", "lavfi", "-i", "sine=frequency=440:duration=90",
+    "-f", "lavfi", "-i", silence + "90",
     "-c:v", "libx264", "-c:a", "aac", video,
   ]);
-  await run("ffmpeg", [...args, "-i", "sine=frequency=330:duration=30", audio]);
+  await run("ffmpeg", [...args, "-i", silence + "30", audio]);
   return { video, audio };
 }
 

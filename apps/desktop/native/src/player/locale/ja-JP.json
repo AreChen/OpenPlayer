@@ -887,6 +887,8 @@
       "incognitoDescription": "既存の履歴は残ります。新しい再生、ストリーム、再開位置はプライベートモードの解除後も保存されません。",
       "timelinePreview": "タイムラインのプレビュー",
       "timelinePreviewDescription": "シークバーにポインターを合わせるとフレームが表示されます。その上に移動すると前後のフレームも確認できます。ローカル動画で利用できます。",
+      "highPrecisionColor": "高精度の色変換",
+      "highPrecisionColorDescription": "メイン映像の色差サンプリングと丸め処理の精度が上がり、CPU 使用率が高くなります。次のフレームから反映されます。",
       "controlsIdle": "コントロールを隠すまでの時間",
       "alwaysShow": "常に表示",
       "seconds": "秒",

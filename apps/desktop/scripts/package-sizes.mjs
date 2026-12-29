@@ -12,7 +12,6 @@ const labels = new Map([
   ["amd64.deb", "Linux x64 deb"],
   ["amd64.AppImage", "Linux x64 AppImage"],
   ["arm64.dmg", "macOS arm64 DMG"],
-  ["x64.dmg", "macOS x64 DMG"],
 ]);
 
 // Compare within the same major version, independent of the GitHub Latest marker.

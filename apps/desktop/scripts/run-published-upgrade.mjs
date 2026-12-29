@@ -12,7 +12,6 @@ const digests = {
   "OpenPlayer_2.0.5_amd64.deb": "f35c434a112b21a39a0e3d2a31930b1d9710587b32d6a61c026a8993f41f306a",
   "OpenPlayer_2.0.5_arm64.dmg": "4c9c1b80810cc6a8f9df429102b2d7c746abc7a0b83c1c31e88c4f53e91a17b4",
   "OpenPlayer_2.0.5_x64-setup.exe": "73e32ea5111ecaf2a0bdb03c470e41989bd4b92cf573c56638b753f903091fb5",
-  "OpenPlayer_2.0.5_x64.dmg": "75c6e09d80cd799e651bee7ea357209174f6c7ea1880f40ac752ddf3585392c0"
 };
 const [candidateDir, tag, commit, evidenceDir, helper] = process.argv.slice(2);
 const build = await packages(resolve(candidateDir), tag);

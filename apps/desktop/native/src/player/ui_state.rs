@@ -66,6 +66,8 @@ pub(crate) struct UiState {
     pub(super) mouse: super::interaction::MouseBindings,
     pub(super) hide_delay: u64,
     pub(super) timeline_preview: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) high_precision_color: bool,
     pub(super) opacity_custom: [bool; 2],
     pub(super) titlebar_opacity: f64,
     pub(super) transport_opacity: f64,

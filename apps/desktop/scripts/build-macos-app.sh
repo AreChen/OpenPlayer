@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$(uname -sm)" != "Darwin arm64" ]]; then
+  echo "The macOS app requires an Apple Silicon build host" >&2
+  exit 1
+fi
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 cargo build --release --locked --bin openplayer-desktop --bin openplayer-mcp

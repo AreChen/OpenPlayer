@@ -887,6 +887,8 @@
       "incognitoDescription": "El historial existente se conserva. No se guardarán nuevos medios, emisiones ni posiciones aunque desactives el modo privado.",
       "timelinePreview": "Vistas previas de la línea de tiempo",
       "timelinePreviewDescription": "Pasa el cursor sobre la barra de progreso para previsualizar un fotograma y muévete sobre ella para ver los fotogramas cercanos. Solo disponible en vídeos locales.",
+      "highPrecisionColor": "Conversión de color de alta precisión",
+      "highPrecisionColorDescription": "Mejora la precisión del muestreo de crominancia y del redondeo en el vídeo principal. Aumenta el uso de CPU. Se aplica a partir del siguiente fotograma.",
       "controlsIdle": "Ocultar los controles después de",
       "alwaysShow": "Mostrar siempre",
       "seconds": "s",

@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, windows-latest, macos-26]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -41,9 +41,10 @@ jobs:
         run: |
           ./apps/desktop/scripts/restore-windows-mpv.ps1
           (Resolve-Path vendor/native/mpv/windows-x64).Path >> $env:GITHUB_PATH
-      - name: Install macOS libmpv
+      - name: Install macOS ARM64 libmpv
         if: runner.os == 'macOS'
         run: |
+          test "$RUNNER_ARCH" = ARM64
           bash apps/desktop/scripts/restore-macos-mpv.sh
       - name: Check formatting and release metadata
         if: runner.os == 'Linux'

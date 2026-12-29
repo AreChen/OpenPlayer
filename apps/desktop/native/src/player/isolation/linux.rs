@@ -10,23 +10,25 @@ use openplayer_renderer::SoftwareRenderer as Direct;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
+    io::{Read, Write},
     os::{
         fd::{AsFd, FromRawFd},
-        unix::fs::FileExt,
+        unix::net::UnixStream,
     },
     sync::Arc,
+    time::Duration,
 };
 use tokio::sync::mpsc::{self, Receiver};
 
 #[derive(Serialize, Deserialize)]
 enum Start {
-    Playback(usize),
-    Viewport(usize),
+    Playback(usize, usize),
+    Viewport(usize, usize),
     #[cfg(test)]
     Headless,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq)]
 struct Draw {
     width: u32,
     height: u32,
@@ -43,6 +45,7 @@ pub(in crate::player) enum SoftwareRenderer {
     Remote {
         worker: Arc<Worker>,
         _updates: Subscription,
+        render: UnixStream,
         surface: Option<(File, usize)>,
     },
 }
@@ -63,16 +66,27 @@ impl SoftwareRenderer {
         Ok((Arc::new(Mpv::remote(worker)), render, updates))
     }
 
-    fn connect(worker: Arc<Worker>, init: fn(usize) -> Start) -> Result<(Self, Receiver<()>)> {
+    fn connect(
+        worker: Arc<Worker>,
+        init: fn(usize, usize) -> Start,
+    ) -> Result<(Self, Receiver<()>)> {
         let (tx, rx) = mpsc::channel(1);
         let (notice, handle) = Subscription::new(&worker.process, move || {
             let _ = tx.try_send(());
         })?;
-        worker.request::<()>(&init(handle))?;
+        // mpv can wait for a frame while answering a synchronous property
+        // request. Never put that frame behind the same control pipe lock.
+        let (render, peer) = UnixStream::pair()?;
+        let timeout = Some(Duration::from_secs(5));
+        render.set_write_timeout(timeout)?;
+        render.set_read_timeout(timeout)?;
+        let ticket = worker.process.duplicate_fd(peer.as_fd())?;
+        worker.request::<()>(&init(handle, ticket))?;
         Ok((
             Self::Remote {
                 worker,
                 _updates: notice,
+                render,
                 surface: None,
             },
             rx,
@@ -83,7 +97,10 @@ impl SoftwareRenderer {
         match self {
             Self::Local(renderer) => renderer.draw(width, height),
             Self::Remote {
-                worker, surface, ..
+                worker,
+                surface,
+                render,
+                ..
             } => {
                 ensure!(
                     width <= 16384 && height <= 16384 && width * height <= 128 * 1024 * 1024,
@@ -105,18 +122,14 @@ impl SoftwareRenderer {
                     request.surface = Some(worker.process.duplicate_fd(file.as_fd())?);
                     *surface = Some((file, size));
                 }
-                if !worker.request::<bool>(&Message::Render(request))? {
+                let frame =
+                    request_frame(render, &request).inspect_err(|_| worker.process.terminate())?;
+                if !frame {
                     return Ok(None);
                 }
                 ensure!(size > 0, "unexpected empty video frame");
-                let mut pixels = vec![0; size];
-                // Never borrow bytes that another process can mutate as a Rust slice.
-                surface
-                    .as_ref()
-                    .context("missing video surface")?
-                    .0
-                    .read_exact_at(&mut pixels, 0)?;
-                Ok(Some(pixels))
+                let (file, _) = surface.as_ref().context("missing video surface")?;
+                Ok(Some(openplayer_isolation::read_surface(file, size)?))
             }
         }
     }
@@ -126,6 +139,43 @@ impl SoftwareRenderer {
             render.report_swap();
         }
     }
+}
+
+// The host sends one fixed-size request at a time. Zero is never a valid
+// descriptor ticket. Pixels stay in the shared buffer. A closed stream wakes
+// the host immediately, including when the renderer fails mid-request.
+impl Draw {
+    fn packet(&self) -> [u8; 16] {
+        let mut data = [0; 16];
+        data[..4].copy_from_slice(&self.width.to_le_bytes());
+        data[4..8].copy_from_slice(&self.height.to_le_bytes());
+        data[8..].copy_from_slice(&(self.surface.unwrap_or_default() as u64).to_le_bytes());
+        data
+    }
+
+    fn receive(socket: &mut UnixStream) -> Result<Option<Self>> {
+        let mut data = [0; 16];
+        // Closing the player disconnects the channel between requests.
+        let n = socket.read(&mut data)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        socket.read_exact(&mut data[n..])?;
+        let ticket = usize::try_from(u64::from_le_bytes(data[8..].try_into()?))?;
+        Ok(Some(Self {
+            width: u32::from_le_bytes(data[..4].try_into()?),
+            height: u32::from_le_bytes(data[4..8].try_into()?),
+            surface: (ticket != 0).then_some(ticket),
+        }))
+    }
+}
+
+fn request_frame(render: &mut UnixStream, request: &Draw) -> Result<bool> {
+    render.write_all(&request.packet())?;
+    let mut reply = [0];
+    render.read_exact(&mut reply)?;
+    ensure!(reply[0] <= 1, "invalid draw response");
+    Ok(reply[0] == 1)
 }
 
 fn surface_file(bytes: usize) -> Result<File> {
@@ -150,13 +200,16 @@ fn surface_file(bytes: usize) -> Result<File> {
 }
 
 pub(super) fn serve(io: &mut Pipe) -> Result<()> {
-    let (handle, mpv) = match io.recv()? {
-        Start::Playback(handle) => (handle, openplayer_backend_mpv::create_local_worker(false)?),
-        Start::Viewport(handle) => {
+    let (handle, channel, mpv) = match io.recv()? {
+        Start::Playback(handle, channel) => (
+            handle,
+            channel,
+            openplayer_backend_mpv::create_local_worker(false)?,
+        ),
+        Start::Viewport(handle, channel) => {
             let mpv = openplayer_backend_mpv::create_viewport(false)?;
             mpv.set_property("video-rotate", "no")?;
-            let _ = mpv.set_property("sws-allow-zimg", false);
-            (handle, mpv)
+            (handle, channel, mpv)
         }
         #[cfg(test)]
         Start::Headless => return serve_headless(io),
@@ -164,6 +217,29 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
     let signal = Signal::receive(handle)?;
     let mpv = Arc::new(mpv);
     let mut server = Server::new(mpv.clone())?;
+    let socket = UnixStream::from(openplayer_isolation::receive_fd(channel)?);
+    let (ready, started) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("mpv-render".into())
+        .spawn(move || {
+            if let Err(err) = serve_render(socket, mpv, signal, ready) {
+                eprintln!("Media render worker stopped: {err:#}");
+            }
+        })?;
+    started.recv().context("initialize media renderer")?;
+    io.send(&())?;
+    while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
+        server.dispatch(request, io)?;
+    }
+    Ok(())
+}
+
+fn serve_render(
+    mut socket: UnixStream,
+    mpv: Arc<Mpv>,
+    signal: Signal,
+    ready: std::sync::mpsc::SyncSender<()>,
+) -> Result<()> {
     let (mut render, mut updates) = Direct::new(mpv)?;
     std::thread::Builder::new()
         .name("render-notify".into())
@@ -173,30 +249,24 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
             }
         })?;
     let mut output = None;
-    io.send(&())?;
-    while let Ok(message) = io.recv::<Message<Draw>>() {
-        match message {
-            Message::Control(request) => server.dispatch(request, io)?,
-            Message::Render(Draw {
-                width,
-                height,
-                surface,
-            }) => {
-                if let Some(ticket) = surface {
-                    let file = File::from(openplayer_isolation::receive_fd(ticket)?);
-                    // SAFETY: the broker seals the frame size before sending
-                    // this fd. This worker is its sole writer. The host only
-                    // reads a copy after receiving the completion message.
-                    output = Some(unsafe { memmap2::MmapMut::map_mut(&file)? });
-                }
-                let frame =
-                    render.draw_into(width, height, output.as_deref_mut().unwrap_or_default())?;
-                if frame {
-                    render.report_swap();
-                }
-                io.send(&frame)?;
-            }
+    ready.send(())?;
+    while let Some(Draw {
+        width,
+        height,
+        surface,
+    }) = Draw::receive(&mut socket)?
+    {
+        if let Some(ticket) = surface {
+            let file = File::from(openplayer_isolation::receive_fd(ticket)?);
+            // SAFETY: the broker seals the size and only reads its own copy
+            // after our acknowledgement. This thread is the sole writer.
+            output = Some(unsafe { memmap2::MmapMut::map_mut(&file)? });
         }
+        let frame = render.draw_into(width, height, output.as_deref_mut().unwrap_or_default())?;
+        if frame {
+            render.report_swap();
+        }
+        socket.write_all(&[u8::from(frame)])?;
     }
     Ok(())
 }
@@ -223,7 +293,7 @@ fn serve_headless(io: &mut Pipe) -> Result<()> {
     })?;
     let mut server = Server::new(Arc::new(mpv))?;
     io.send(&())?;
-    while let Ok(Message::Control(request)) = io.recv::<Message<Draw>>() {
+    while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
         server.dispatch(request, io)?;
     }
     Ok(())
@@ -234,6 +304,45 @@ mod tests {
     use super::*;
     use openplayer_isolation::{AccessMode, access_mode};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn render_channel_exchanges_sizes_and_rejects_invalid_replies() -> Result<()> {
+        let (mut host, mut peer) = UnixStream::pair()?;
+        for (byte, surface) in [(0, None), (1, Some(usize::MAX)), (2, None)] {
+            let request = Draw {
+                width: 1440,
+                height: 810,
+                surface,
+            };
+            peer.write_all(&[byte])?;
+            let response = request_frame(&mut host, &request);
+            assert_eq!(Draw::receive(&mut peer)?, Some(request));
+            match byte {
+                0 | 1 => assert_eq!(response?, byte == 1),
+                _ => assert!(response.is_err()),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn renderer_exit_mid_request_reports_eof_without_waiting_for_timeout() -> Result<()> {
+        let (mut host, mut peer) = UnixStream::pair()?;
+        host.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let renderer = std::thread::spawn(move || Draw::receive(&mut peer));
+        let request = Draw {
+            width: 640,
+            height: 360,
+            surface: None,
+        };
+        let error = request_frame(&mut host, &request).unwrap_err();
+        assert_eq!(renderer.join().unwrap()?, Some(request));
+        assert_eq!(
+            error.downcast::<std::io::Error>()?.kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        Ok(())
+    }
 
     fn center_blue(frame: &[u8], width: u32, height: u32) -> u8 {
         assert_eq!(frame.len(), (width * height * 4) as usize);
@@ -294,12 +403,34 @@ mod tests {
         std::fs::remove_file(path)?;
         wait_for_frame(&mut renderer, &mut updates, 160..=255)?;
 
+        // A blocking control transaction must not keep the render thread
+        // from acknowledging a frame. The watchdog bounds a regression.
+        let worker = mpv.worker().context("missing isolated worker")?;
+        let (locked, ready) = std::sync::mpsc::channel();
+        let (done, wait) = std::sync::mpsc::channel();
+        let control = std::thread::spawn(move || {
+            worker.with_pipe(Duration::from_secs(5), |_| {
+                locked.send(())?;
+                wait.recv_timeout(Duration::from_secs(3))?;
+                Ok(())
+            })
+        });
+        ready.recv_timeout(Duration::from_secs(5))?;
+        let frame = renderer
+            .draw(320, 240)?
+            .context("missing concurrent frame")?;
+        done.send(())?;
+        control.join().unwrap()?;
+        assert!(center_blue(&frame, 320, 240) >= 160);
+
         // No playback tick is needed to redraw at a new size. Exercise both
         // larger surface grants and smaller views of a previously granted fd.
-        for (width, height) in [(328, 246), (128, 96), (512, 384), (64, 48)] {
+        for (width, height) in [(328, 246), (128, 96), (513, 385), (512, 384), (64, 48)] {
             let frame = renderer
                 .draw(width, height)?
                 .context("missing resized frame")?;
+            assert_eq!(frame.len(), (width * height * 4) as usize);
+            assert!(frame.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
             assert!(center_blue(&frame, width, height) >= 160);
         }
         assert!(mpv.get_property::<bool>("pause")?);

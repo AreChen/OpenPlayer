@@ -400,6 +400,43 @@ fn switching_local_and_network_requires_a_new_core_in_both_directions() -> Resul
 
 #[cfg(target_os = "linux")]
 #[test]
+fn high_precision_color_restores_on_attach_and_switches_without_reopening() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    {
+        let mut c = test_controller(profile.path())?;
+        assert!(!c.ui.high_precision_color);
+        c.action("incognito", json!(true))?;
+        let revision = c.settings_revision();
+        c.action("highPrecisionColor", json!(true))?;
+        assert!(c.ui.high_precision_color);
+        assert_ne!(c.settings_revision(), revision);
+    }
+
+    let file = profile.path().join("color.y4m");
+    let mut data = b"YUV4MPEG2 W16 H16 F5:1 Ip A1:1 C420jpeg\nFRAME\n".to_vec();
+    data.extend([80; 384]);
+    fs::write(&file, data)?;
+    let mut c = Controller::with_storage(profile.path().into(), vec![file]);
+    assert!(c.ui.high_precision_color && c.ui.incognito);
+    let mpv = Arc::new(headless()?);
+    // Match the fast default of the production worker before restoring settings.
+    mpv.set_property("sws-fast", true)?;
+    c.attach_playback_core(mpv.clone())?;
+    assert!(!mpv.get_property::<bool>("sws-fast")?);
+    let generation = c.media_generation();
+    for enabled in [false, true, false] {
+        c.action("highPrecisionColor", json!(enabled))?;
+        assert_eq!(c.ui.high_precision_color, enabled);
+        assert_eq!(mpv.get_property::<bool>("sws-fast")?, !enabled);
+        assert_eq!(c.media_generation(), generation);
+    }
+    drop(c);
+    assert!(!test_controller(profile.path())?.ui.high_precision_color);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn native_loop_skips_streams_audio_and_unseekable_sources() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut c = test_controller(profile.path())?;
@@ -476,8 +513,25 @@ fn local_video_loops_without_polling_and_only_reports_automatic_wraps() -> Resul
         anyhow::ensure!(Instant::now() < deadline, "missing loop notification");
         std::thread::sleep(Duration::from_millis(5));
     }
-    c.refresh(Instant::now())?;
-    assert!(!c.take_finished_episode() && !c.session.seeking() && c.ui.playing);
+    // The remaining-loop counter and the resumed clock are sampled on
+    // separate mpv requests. Check every poll for a duplicate notification
+    // while waiting for the clock to advance again within this same pass.
+    let after_wrap = remaining()?;
+    assert_eq!(after_wrap, initial - 1);
+    loop {
+        c.refresh(Instant::now())?;
+        assert!(!c.take_finished_episode(), "duplicate loop notification");
+        assert!(!c.session.seeking(), "stale manual seek after loop");
+        assert_eq!(remaining()?, after_wrap, "playback skipped a loop");
+        if c.ui.playing && c.ui.advancing {
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "playback did not resume after loop"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     c.action("loop", json!("all"))?;
     c.refresh(Instant::now())?;
     assert!(remaining()? > 0);

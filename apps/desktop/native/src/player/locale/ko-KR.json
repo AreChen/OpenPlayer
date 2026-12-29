@@ -887,6 +887,8 @@
       "incognitoDescription": "기존 기록은 유지됩니다. 새 재생 기록, 스트림 및 이어보기 위치는 비공개 모드를 종료해도 저장되지 않습니다.",
       "timelinePreview": "타임라인 미리 보기",
       "timelinePreviewDescription": "탐색 막대에 마우스를 올리면 프레임을 미리 볼 수 있습니다. 미리 보기 위로 옮기면 주변 프레임도 표시됩니다. 로컬 영상에서 사용할 수 있습니다.",
+      "highPrecisionColor": "고정밀 색상 변환",
+      "highPrecisionColorDescription": "기본 영상의 색차 샘플링과 반올림 정확도가 높아지고 CPU 사용량이 늘어납니다. 다음 프레임부터 적용됩니다.",
       "controlsIdle": "컨트롤 자동 숨김 시간",
       "alwaysShow": "항상 표시",
       "seconds": "초",

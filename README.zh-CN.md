@@ -39,7 +39,7 @@
 | 功能 | 使用场景 |
 | --- | --- |
 | **原生播放** | 用 Rust 和 GPUI Fast 构建原生界面，由 libmpv 播放音视频。拖动进度条预览画面，或逐帧查看细节。 |
-| **沙盒播放** | Windows 4.0 测试版默认将本地视频预览与播放放在受限进程中，降低异常媒体影响主程序的风险。[了解隔离范围](docs/architecture/windows-isolation.zh-CN.md) |
+| **沙盒播放** | 从 4.0 起，Windows、macOS 和 Linux 默认在受限进程中预览和播放本地媒体。 |
 | **画质增强** | Windows 支持 HDR 输出。在兼容设备上，还可以用 LSFG4 或 XeFG 插帧，用 DLSS NR 增强画质。 |
 | **媒体管理** | 安装媒体库插件后，浏览本地文件夹、Jellyfin、OpenList 和 WebDAV，从上次停下的位置继续观看。 |
 | **插件扩展** | 按需安装 IPTV、录制和片段导出等插件，也可以用 Rust 和 WebAssembly 开发自己的工具。 |
@@ -57,6 +57,14 @@
 
 </details>
 
+## 为什么连缩略图也要隔离？
+
+打开一个文件夹时，解码器可能已经在读取视频生成缩略图。OpenPlayer 只把相应媒体的只读访问权交给受限进程，减少解码器出错时能触及的资源，也无需等整段视频扫描完才能播放。沙盒不能证明文件安全，网络播放和插件自身也不在这层保护范围内。
+
+Windows 通过 D3D11 共享画面纹理。macOS 和 Linux 将渲染与播放控制分开，减少慢命令造成的画面等待。在我们的 Bazzite 测试机上，播放同一段 1080p30 视频的 CPU 占用比 3.10.5 降低约 49%。实际效果取决于硬件和驱动。
+
+[查看沙盒边界、性能实测与升级说明](docs/releases/v4.0.0.md)
+
 ## 下载
 
 <p align="center">
@@ -67,8 +75,10 @@
 在发布页的 **Assets** 中，按文件名后缀选择安装包。
 
 - **Windows x64** · `x64-setup.exe`
-- **macOS** · Apple Silicon `arm64.dmg` · Intel `x64.dmg`
+- **macOS** · Apple Silicon `arm64.dmg`
 - **Linux x64** · `amd64.deb` · `amd64.AppImage`
+
+从 3.x 升级请下载完整安装包。Linux 需要 bubblewrap 0.8 或更高版本，AppImage 也需要。
 
 macOS 安装包使用临时签名，尚未经过 Apple 公证。
 

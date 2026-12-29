@@ -15,7 +15,6 @@ const platforms = {
   "windows-x64": [["nsis", `${stem}_x64-setup.exe`]],
   "linux-x64": [["deb", `${stem}_amd64.deb`], ["appimage", `${stem}_amd64.AppImage`]],
   "macos-arm64": [["dmg", `${stem}_arm64.dmg`]],
-  "macos-x64": [["dmg", `${stem}_x64.dmg`]],
 };
 
 async function sha256(path) {
@@ -31,7 +30,7 @@ function checksumLine(hash, name) {
 }
 
 async function stage(platform, destination, distribution) {
-  const packages = platforms[platform];
+  const packages = Object.hasOwn(platforms, platform) && platforms[platform];
   if (!packages || !validDistribution(platform, distribution)) {
     throw new Error(`Unexpected platform or distribution mode: ${platform} ${distribution}`);
   }
@@ -61,7 +60,7 @@ async function stage(platform, destination, distribution) {
 }
 
 function validDistribution(platform, mode) {
-  return platform.startsWith("macos-") ? ["ad-hoc", "notarized"].includes(mode) : mode === "native";
+  return platform === "macos-arm64" ? ["ad-hoc", "notarized"].includes(mode) : mode === "native";
 }
 
 async function assemble(commit, artifactRoot, destination) {
@@ -69,6 +68,13 @@ async function assemble(commit, artifactRoot, destination) {
     throw new Error(`Expected an exact source commit, found ${commit}`);
   }
 
+  // A retry can also download the previous attempt's assembled release.
+  const artifacts = (await readdir(artifactRoot))
+    .filter((name) => name.startsWith("openplayer-") && name !== "openplayer-release-files");
+  const expected = Object.keys(platforms).map((platform) => `openplayer-${platform}`);
+  if (artifacts.sort().join("\n") !== expected.sort().join("\n")) {
+    throw new Error(`Expected ${expected.join(", ")}. Found ${artifacts.join(", ")}`);
+  }
   const builds = [];
   await mkdir(destination, { recursive: true });
   for (const [platform, packages] of Object.entries(platforms)) {

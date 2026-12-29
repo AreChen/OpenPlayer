@@ -887,6 +887,8 @@
       "incognitoDescription": "Der bisherige Verlauf bleibt erhalten. Neue Medien, Streams und Wiedergabepositionen werden auch nach dem Verlassen des privaten Modus nicht gespeichert.",
       "timelinePreview": "Vorschaubilder auf der Zeitleiste",
       "timelinePreviewDescription": "Bewegen Sie den Mauszeiger über die Zeitleiste, um ein Vorschaubild zu sehen. Zeigen Sie auf das Bild, um benachbarte Bilder anzuzeigen. Für lokale Videos verfügbar.",
+      "highPrecisionColor": "Hochpräzise Farbumwandlung",
+      "highPrecisionColorDescription": "Verbessert die Farbabtastung und die Rundungsgenauigkeit im Hauptvideo und erhöht die CPU-Last. Gilt ab dem nächsten Bild.",
       "controlsIdle": "Steuerung ausblenden nach",
       "alwaysShow": "Immer anzeigen",
       "seconds": "s",

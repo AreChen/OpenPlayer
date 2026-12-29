@@ -25,9 +25,16 @@ impl Sid {
         let name = Self::name(role);
         let mut sid = ptr::null_mut();
         let label = windows_sys::w!("OpenPlayer media worker");
-        let hr = unsafe {
-            CreateAppContainerProfile(name.as_ptr(), label, label, ptr::null(), 0, &mut sid)
+        let create = |sid: &mut PSID| unsafe {
+            CreateAppContainerProfile(name.as_ptr(), label, label, ptr::null(), 0, sid)
         };
+        let mut hr = create(&mut sid);
+        // Concurrent player processes can transiently receive E_UNEXPECTED
+        // for the same profile. Retry creation once, never bypass isolation.
+        if hr == E_UNEXPECTED && sid.is_null() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            hr = create(&mut sid);
+        }
         if hr as u32 == 0x800700b7 {
             return Self::new(role);
         }

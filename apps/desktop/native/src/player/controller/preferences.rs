@@ -25,6 +25,8 @@ pub(super) const MOUSE: &str = "stageMouseBindings";
 pub(super) const HIDE_DELAY: &str = "playbackControlsIdleSeconds";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
 pub(super) const TIMELINE_PREVIEW: &str = "timelinePreview";
+#[cfg(target_os = "linux")]
+pub(super) const HIGH_PRECISION_COLOR: &str = "highPrecisionColor";
 pub(super) const TITLEBAR_OPACITY: &str = "titlebarOpacity";
 pub(super) const TRANSPORT_OPACITY: &str = "transportOpacity";
 pub(super) const SHORTCUTS: &str = "nativeShortcutBindings";
@@ -189,6 +191,8 @@ impl Preferences {
                 MOUSE,
                 HIDE_DELAY,
                 TIMELINE_PREVIEW,
+                #[cfg(target_os = "linux")]
+                HIGH_PRECISION_COLOR,
                 TITLEBAR_OPACITY,
                 TRANSPORT_OPACITY,
                 SHORTCUTS,

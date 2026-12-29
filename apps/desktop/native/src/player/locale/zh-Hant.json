@@ -887,6 +887,8 @@
       "incognitoDescription": "保留既有記錄。無痕期間不儲存新的播放記錄、串流歷史或續播進度，關閉後也不補記。",
       "timelinePreview": "進度條畫面預覽",
       "timelinePreviewDescription": "滑鼠懸停在進度條上時預覽畫面，移入預覽後展開附近的畫面。僅適用於本機影片。",
+      "highPrecisionColor": "高精度色彩轉換",
+      "highPrecisionColorDescription": "提高主畫面的色度取樣及捨入精度，增加 CPU 使用量。從下一幀開始生效。",
       "controlsIdle": "自動隱藏播放列",
       "alwaysShow": "始終顯示",
       "seconds": "秒",

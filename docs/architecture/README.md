@@ -28,7 +28,11 @@ The [macOS broker](macos-isolation.md) passes read-only descriptors for local pl
 
 Linux 4.0 uses [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs) by default for local playback, local video in plugin views, thumbnails, seek previews and media information. The Debian package depends on `bubblewrap` 0.8 or later. AppImage users also need `/usr/bin/bwrap` on the host. System policy must allow unprivileged user namespaces. If the sandbox cannot start, local playback reports an error and leaves the file closed.
 
-The [broker](../../crates/openplayer-isolation/src/linux.rs) passes read-only media descriptors over Unix sockets. The [playback worker](../../apps/desktop/native/src/player/isolation/linux.rs) renders into a host-sized shared buffer. It can access selected GPU devices and the session’s PulseAudio-compatible socket when available. Preview workers do not receive those grants. For local screenshots and original recordings, the playback worker writes to a private staging directory. The host copies from its pre-opened file descriptor and publishes the result in the selected directory. Long recordings can temporarily use space on both filesystems. Network playback, separate transcodes, exports and external tools run outside this sandbox. **Full access** keeps separate workers but removes bubblewrap restrictions. Confirming the change in Settings → Playback → Media security restarts the player automatically once pending tasks finish. Switching back to Sandbox takes effect on the next restart. [Regression checks](regression-checks.md#playback-checks)
+The [broker](../../crates/openplayer-isolation/src/linux.rs) passes read-only media descriptors over Unix sockets. The [playback worker](../../apps/desktop/native/src/player/isolation/linux.rs) renders into a host-sized shared buffer. An independent Unix stream carries fixed-size draw requests and one-byte replies so a blocking mpv property query cannot delay the next draw. Aligned frames go straight to the shared buffer. The host reads completed pixels into its own memory before passing them to GPUI.
+
+The AppImage enables VA-API through DRM render nodes and can use the system VA libraries alongside the installed driver. The primary player uses fast color conversion by default. Enable **High-precision color conversion** under **Settings → Playback** to restore the previous chroma and rounding behavior while retaining hardware decode.
+
+The playback worker can access selected GPU devices and the session’s PulseAudio-compatible socket when available. Preview workers do not receive those grants. For local screenshots and original recordings, the playback worker writes to a private staging directory. The host copies from its pre-opened file descriptor and publishes the result in the selected directory. Long recordings can temporarily use space on both filesystems. Network playback, separate transcodes, exports and external tools run outside this sandbox. **Full access** keeps separate workers but removes bubblewrap restrictions. Confirming the change in Settings → Playback → Media security restarts the player automatically once pending tasks finish. Switching back to Sandbox takes effect on the next restart. [Regression checks](regression-checks.md#playback-checks)
 
 ## Changing playback code
 
@@ -62,7 +66,7 @@ Use Rust 1.101.0 from the repository toolchain file. Commands run from the repos
 | Platform | Prerequisites | Build an installer |
 | --- | --- | --- |
 | Windows x64 | Restore the pinned libmpv runtime, set PATH, install NSIS. [Windows instructions](../windows-gpui.md) | `./apps/desktop/scripts/build-windows.ps1` |
-| macOS | Xcode tools, Homebrew mpv and pkg-config for local builds. [CI restores a verified runtime on Intel](../native-deps/README.md) | The [packaging action](../../.github/actions/build-desktop-packages/action.yml) creates an app bundle, embeds its dylibs, signs it and builds a DMG. |
+| macOS arm64 | Xcode tools, Homebrew mpv and pkg-config. [Runtime dependencies](../native-deps/README.md) | The [packaging action](../../.github/actions/build-desktop-packages/action.yml) creates an app bundle, embeds its dylibs, signs it and builds a DMG. |
 | Linux x64 | [Distribution development packages](../../apps/desktop/scripts/install-linux-build-deps.sh) and a Vulkan driver | `bash apps/desktop/scripts/build-linux.sh` creates a .deb and an AppImage. |
 
 ~~~sh
@@ -72,7 +76,7 @@ cargo test --locked --workspace
 
 ## GitHub releases
 
-Pushing a stable `v2.x.y` or `v3.x.y` tag builds five full packages and a lightweight Windows update, then stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the four installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares uploaded files to the validated artifacts. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
+Pushing a stable `v4.x.y` tag builds four full packages and a lightweight Windows update, then stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the three installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares uploaded files to the validated artifacts. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
 
 GitHub Latest tracks the highest stable version. Maintenance releases for older versions keep their direct downloads. Regular in-app updates stay within the installed major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x.
 

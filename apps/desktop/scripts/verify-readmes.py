@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 RELEASES = "https://github.com/AreChen/OpenPlayer/releases"
 LATEST = f"{RELEASES}/latest"
 CHECKSUMS = f"{LATEST}/download/release-assets.json"
-PACKAGES = ("x64-setup.exe", "arm64.dmg", "x64.dmg", "amd64.deb", "amd64.AppImage")
+PACKAGES = ("x64-setup.exe", "arm64.dmg", "amd64.deb", "amd64.AppImage")
 LINK = re.compile(r'(?:\]\(|(?:href|src|srcset)=")([^")]+)')
 
 

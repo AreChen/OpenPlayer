@@ -1,6 +1,6 @@
 # OpenPlayer 仓库指南
 
-在现有 `main` 上开发 OpenPlayer 2.x。沿用 Rust、GPUI Fast 和唯一播放内核 libmpv，保持原生界面，不引入 WebView。[当前架构](docs/architecture/README.md)记录已实现的行为，[2.x 路线图](docs/architecture/roadmap.zh-CN.md)记录下一步设计。拆包时以实际 [Cargo 工作区](Cargo.toml)为准，逐步迁移并保持每一步可构建。
+在现有 `main` 上开发 OpenPlayer 4.x。沿用 Rust、GPUI Fast 和唯一播放内核 libmpv，保持原生界面，不引入 WebView。[当前架构](docs/architecture/README.md)记录已实现的行为，[2.x 路线图](docs/architecture/roadmap.zh-CN.md)记录下一步设计。拆包时以实际 [Cargo 工作区](Cargo.toml)为准，逐步迁移并保持每一步可构建。
 
 ## 公共能力与上游贡献
 
@@ -29,4 +29,4 @@ rtk git diff --check
 
 改动窗口、视频、快捷键或更新器时还要走对应的[实机检查](docs/architecture/regression-checks.md)。新增继承工作区版本的包时，检查[升级测试脚本](apps/desktop/scripts/prepare-upgrade-version.mjs)是否同步更新锁文件中的每个相关包。
 
-播放器版本定义在工作区 Cargo.toml。发版时同步 Cargo.lock 和 [版本说明](docs/releases/)，独立管理 SDK 和插件版本。[发布流程](.github/workflows/release.yml)验证四种平台架构、五种完整安装包、Windows 轻量升级包和校验文件。GitHub Latest 指向版本号最高的正式版，旧版维护更新保留独立下载链接。应用内常规更新只选择同一主版本。中英文 README 下载链接对齐实际已发布的资产。
+播放器版本定义在工作区 Cargo.toml。发版时同步 Cargo.lock 和 [版本说明](docs/releases/)，独立管理 SDK 和插件版本。[发布流程](.github/workflows/release.yml)验证 Windows x64、Linux x64、macOS Apple Silicon 三种目标架构、四种完整安装包、Windows 轻量升级包和校验文件。GitHub Latest 指向版本号最高的正式版，旧版维护更新保留独立下载链接。应用内常规更新只选择同一主版本。中英文 README 下载链接对齐实际已发布的资产。

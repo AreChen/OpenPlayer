@@ -19,14 +19,16 @@ test("match exact versioned downloads while allowing the OTA runtime digest to c
       "amd64.AppImage", "arm64.dmg", "x64.dmg", "x64-setup.exe.sha256", "x64-update-test.exe"]
       .map(suffix => ({ name: prefix + suffix, size: bytes }));
   }
-  const files = [...assets("3.2.0", "b", 3 * 1024 ** 2), ...assets("3.1.1", "a", 4 * 1024 ** 2)];
-  const sizes = packageSizes("v3.2.0", files);
-  const before = packageSizes("v3.1.1", files);
-  assert.equal(sizes.size, 6);
-  assert.equal(before.size, 6);
-  const table = summary("v3.2.0", sizes, { tag: "v3.1.1", sizes: before });
+  const files = [...assets("4.0.1", "b", 3 * 1024 ** 2), ...assets("4.0.0", "a", 4 * 1024 ** 2)];
+  const sizes = packageSizes("v4.0.1", files);
+  const before = packageSizes("v4.0.0", files);
+  assert.equal(sizes.size, 5);
+  assert.equal(before.size, 5);
+  const table = summary("v4.0.1", sizes, { tag: "v4.0.0", sizes: before });
+  assert.match(table, /macOS arm64 DMG/);
+  assert.doesNotMatch(table, /macOS x64 DMG/);
   assert.match(table, /Windows x64 OTA \| 3\.000 \| 4\.000 \| -1,048,576/);
-  assert.match(summary("v3.2.0", sizes), /Windows x64 setup \| 3\.000 \| — \| —/);
+  assert.match(summary("v4.0.1", sizes), /Windows x64 setup \| 3\.000 \| — \| —/);
 });
 
 test("report the packed NSIS block sizes using either Windows or Unix line endings", () => {

@@ -39,7 +39,7 @@
 | Feature | What you can do |
 | --- | --- |
 | **Native playback** | Play local files with libmpv and a native Rust interface built on GPUI Fast. Step through frames or scrub with thumbnail previews. |
-| **Sandboxed playback** | In the Windows 4.0 preview, local video previews and playback run in restricted processes by default. [What the sandbox covers](docs/architecture/windows-isolation.md) |
+| **Sandboxed playback** | OpenPlayer 4.0 runs local previews and playback in restricted processes by default on Windows, macOS and Linux. |
 | **Picture quality** | On Windows, play in HDR or add frame generation with LSFG4 or XeFG and neural rendering with DLSS NR on compatible hardware. |
 | **Media library** | Install the library plugin to browse local folders, Jellyfin, OpenList and WebDAV. Pick up an episode where you left off. |
 | **Extensions** | Install individual plugins for IPTV, recording and clip export, or build your own with Rust and WebAssembly. |
@@ -57,6 +57,14 @@
 
 </details>
 
+## Why isolate local media?
+
+Just opening a folder can make a decoder read a file to draw a thumbnail. OpenPlayer hands a restricted worker read-only access to the selected media, limiting what a faulty decoder can reach. Playback can start without scanning the entire file. The sandbox cannot certify a file as safe. Network streams and plugins themselves are outside its scope.
+
+Windows shares D3D11 textures with the player. macOS and Linux handle drawing separately so a slow playback command need not stall the next frame. On our Bazzite device, CPU time for 1080p30 playback fell by 49% compared with 3.10.5. Results vary by hardware and driver.
+
+[Scope, performance tests and upgrade guide](docs/releases/v4.0.0.md)
+
 ## Download
 
 <p align="center">
@@ -67,8 +75,10 @@
 In the release page’s **Assets** list, choose the installer by its filename ending.
 
 - **Windows x64** · `x64-setup.exe`
-- **macOS** · Apple Silicon `arm64.dmg` · Intel `x64.dmg`
+- **macOS** · Apple Silicon `arm64.dmg`
 - **Linux x64** · `amd64.deb` · `amd64.AppImage`
+
+Upgrade from 3.x with the full installer. Linux requires bubblewrap 0.8 or later, including for AppImage.
 
 The macOS disk images are ad hoc signed and have not been notarized by Apple.
 

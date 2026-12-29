@@ -39,7 +39,7 @@
 | 功能 | 使用情境 |
 | --- | --- |
 | **原生播放** | 使用 Rust 與 GPUI Fast 打造原生介面，由 libmpv 播放影音。拖曳進度列預覽畫面，或逐格查看細節。 |
-| **沙盒播放** | Windows 4.0 測試版預設透過權限受限的處理程序預覽及播放本機影片，降低異常媒體影響主程式的風險。[瞭解隔離範圍](../architecture/windows-isolation.zh-CN.md) |
+| **沙盒播放** | 從 4.0 起，Windows、macOS 和 Linux 預設在權限受限的處理程序中預覽及播放本機媒體。 |
 | **畫質增強** | Windows 支援 HDR 輸出。在相容的硬體上，可使用 LSFG4 或 XeFG 補幀，並透過 DLSS NR 提升畫質。 |
 | **媒體管理** | 安裝媒體庫外掛後，瀏覽本機資料夾、Jellyfin、OpenList 和 WebDAV，從上次中斷處繼續觀看。 |
 | **擴充功能** | 選裝 IPTV、錄影與片段匯出等外掛，也能用 Rust 和 WebAssembly 開發自己的工具。 |
@@ -57,6 +57,14 @@
 
 </details>
 
+## 為什麼連縮圖也要隔離？
+
+開啟資料夾時，解碼器可能已在讀取影片以產生縮圖。OpenPlayer 將媒體的唯讀存取權交給受限的處理程序，減少解碼器出錯時能存取的資源，也不必等整個檔案掃描完才播放。沙盒無法保證檔案安全，網路串流和外掛程式本身也不在保護範圍內。
+
+Windows 透過 D3D11 共用紋理。macOS 和 Linux 將繪圖與播放控制分開，減少等待。在我們的 Bazzite 測試機上，播放相同的 1080p30 影片時，CPU 使用率比 3.10.5 降低約 49%。實際效果視硬體與驅動程式而定。
+
+[隔離範圍、效能實測與升級說明](../releases/v4.0.0.md)
+
 ## 下載
 
 <p align="center">
@@ -67,8 +75,10 @@
 在發行頁面的 **Assets** 中，依檔名結尾選擇安裝套件。
 
 - **Windows x64** · `x64-setup.exe`
-- **macOS** · Apple Silicon `arm64.dmg` · Intel `x64.dmg`
+- **macOS** · Apple Silicon `arm64.dmg`
 - **Linux x64** · `amd64.deb` · `amd64.AppImage`
+
+從 3.x 升級請下載完整安裝套件。Linux 需要 bubblewrap 0.8 以上版本，AppImage 也需要。
 
 macOS 安裝套件採用臨時簽署，尚未通過 Apple 公證。
 

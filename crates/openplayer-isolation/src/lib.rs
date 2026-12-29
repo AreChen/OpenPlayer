@@ -10,7 +10,7 @@ pub use macos::{Output, Process, Signal, Subscription, receive_file};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{Process, Signal, Subscription, receive_fd, receive_file};
+pub use linux::{Process, Signal, Subscription, read_surface, receive_fd, receive_file};
 #[cfg(windows)]
 mod notice;
 #[cfg(windows)]

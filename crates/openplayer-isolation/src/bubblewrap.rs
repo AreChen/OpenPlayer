@@ -77,12 +77,13 @@ pub(super) fn command(
     };
     let libs = package.join("lib");
     if libs.join("libmpv.so.2").is_file() && !libs.starts_with("/usr") {
-        cmd.arg("--ro-bind").arg(libs).args([
-            "/app/lib",
-            "--setenv",
-            "LD_LIBRARY_PATH",
-            "/app/lib",
-        ]);
+        cmd.arg("--ro-bind").arg(&libs).arg("/app/lib");
+        let search = if role == Role::Playback && bind_va_runtime(&mut cmd, &libs) {
+            "/app/va:/app/lib"
+        } else {
+            "/app/lib"
+        };
+        cmd.args(["--setenv", "LD_LIBRARY_PATH", search]);
     }
     let mut output = None;
     if role == Role::Playback {
@@ -103,6 +104,51 @@ pub(super) fn command(
         .arg(exe)
         .args(["/app/worker", "--", "/app/worker"]);
     Ok((cmd, output))
+}
+
+// A bundled Debian libva may not know the host's DRI path or Mesa's driver
+// entry point. Prefer the matching system VA libraries as a set. Expose only
+// these SONAMEs from directories already mounted read-only, never the host's
+// LD_LIBRARY_PATH or driver overrides. Incomplete installations use the bundle.
+fn bind_va_runtime(cmd: &mut Command, libs: &Path) -> bool {
+    const VA: [&str; 4] = [
+        "libva.so.2",
+        "libva-drm.so.2",
+        "libva-x11.so.2",
+        "libva-wayland.so.2",
+    ];
+    if !libs.join(VA[0]).is_file() {
+        return false;
+    }
+    let needed = VA.map(|name| (name, libs.join(name).is_file()));
+    // Never select the 32-bit /usr/lib on a multilib Fedora installation.
+    let paths = [
+        #[cfg(target_arch = "x86_64")]
+        "/usr/lib/x86_64-linux-gnu",
+        #[cfg(target_arch = "aarch64")]
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib64",
+        "/usr/lib",
+    ];
+    for dir in paths.map(Path::new) {
+        if (dir == Path::new("/usr/lib") && Path::new("/usr/lib64/dri").is_dir())
+            || !dir.join("dri").is_dir()
+            || !needed
+                .iter()
+                .all(|(name, required)| !required || dir.join(name).is_file())
+        {
+            continue;
+        }
+        for (name, required) in needed {
+            if required {
+                cmd.arg("--ro-bind")
+                    .arg(dir.join(name))
+                    .arg(Path::new("/app/va").join(name));
+            }
+        }
+        return true;
+    }
+    false
 }
 
 fn playback_devices(cmd: &mut Command) {

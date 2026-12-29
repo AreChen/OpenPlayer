@@ -349,6 +349,14 @@ impl Controller {
         if !preloaded {
             mpv.set_property("hwdec", self.hardware_decode())?;
         }
+        // Linux cores already default to fast conversion. Only the precision
+        // override needs an extra worker round trip before the first frame.
+        #[cfg(target_os = "linux")]
+        if self.ui.high_precision_color
+            && let Err(error) = mpv.set_property("sws-fast", false)
+        {
+            eprintln!("Could not enable high-precision color conversion: {error}");
+        }
         #[cfg(windows)]
         if let Err(err) = self.picture.apply_changes(&mpv, Default::default()) {
             eprintln!("Restore video adjustments: {err}");

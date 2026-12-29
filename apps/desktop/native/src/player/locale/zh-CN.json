@@ -887,6 +887,8 @@
       "incognitoDescription": "保留已有记录。无痕期间不保存新的播放记录、网络流历史和续播进度，关闭后也不补记。",
       "timelinePreview": "进度条画面预览",
       "timelinePreviewDescription": "鼠标悬停在进度条上时预览画面，移入预览后展开附近的画面。仅适用于本地视频。",
+      "highPrecisionColor": "高精度色彩转换",
+      "highPrecisionColorDescription": "提高主画面的色度采样和舍入精度，增加 CPU 占用。从下一帧开始生效。",
       "controlsIdle": "自动隐藏播放栏",
       "alwaysShow": "始终显示",
       "seconds": "秒",

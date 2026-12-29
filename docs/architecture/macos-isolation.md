@@ -42,7 +42,7 @@ OPENPLAYER_CLIP_SOURCE="$dir/chart.mp4" cargo test --locked -p openplayer-deskto
 - 自动化：本地循环、外置字幕切换、旋转 MOV、插件软件视频视图、媒体探测、预览、截图格式、录像、分段 PCM 和超时退出。插件测试不代表市场中所有第三方插件。
 - 外部导出需匹配 FFmpeg 能力。生成本地片段及 TS，设置 OPENPLAYER_CLIP_SOURCE、OPENPLAYER_LIVE_TS，运行 `cargo test --locked -p openplayer-desktop --lib -- --ignored real_video_export real_clip_export export_between_frames`。7.1 通过 H.264/HEVC/AV1/GIF/WebP 和选轨烧录，但帧间起点用例得到 1.958333 而非 2 秒，暂停恢复计时也不满足断言。8.1.1 通过后两项、片段、认证定位与直播缓存，本机该构建缺少 libass 和 WebP。不能将两套结果算作单一发行环境全部通过。
 - 并发运行 `cargo test --locked -p openplayer-desktop --lib` 曾间歇报 Audio decoding timed out，独立运行 speech_reads_selected_interval_from_authenticated_relay 正常。三秒 WAV 已读完 96044 字节，定位后解复用与播放线程均等待、编码 0 字节。仅 macOS 中继音频改为同步解复用，保持 15 秒期限及内容断言。另见过废弃临时文件测试在并发启动进程时仍持锁，夹具显式解锁后再检查清理。
-- Intel 本地仅交叉 cargo check；两种架构的 CI 以对应提交的 Actions 记录为准。Intel 实机音视频、签名公证与 Gatekeeper、网络卷、长时播放、多显示器和所有系统版本尚未验证。
+- 从 4.0 起，macOS 的构建、CI 和发布仅面向 Apple Silicon。已在 M3 Ultra 上测试本地签名的安装包和 1× 显示器。Retina、Developer ID 签名与公证、Gatekeeper、网络卷、长时播放和多显示器仍需验证。
 
 ## 同机基线
 

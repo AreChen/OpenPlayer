@@ -28,7 +28,7 @@ if (!existsSync(requestedApp)) fail(`missing app bundle: ${requestedApp}`);
 const appBundle = realpathSync(requestedApp);
 const frameworksDir = join(appBundle, "Contents/Frameworks");
 const executableDir = join(appBundle, "Contents/MacOS");
-const architecture = process.arch === "x64" ? "x86_64" : process.arch;
+const architecture = "arm64";
 const loadCommands = new Set([
   "LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB", "LC_LAZY_LOAD_DYLIB",
 ]);

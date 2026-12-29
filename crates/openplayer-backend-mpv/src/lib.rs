@@ -149,6 +149,10 @@ fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
         let _ = init.set_option("audio-fallback-to-null", true);
         #[cfg(unix)]
         let _ = init.set_option("sws-allow-zimg", false);
+        // Linux's SW API converts every frame to BGR0. Keep the scaler and
+        // output size, but allow swscale's optimized chroma/rounding paths.
+        #[cfg(target_os = "linux")]
+        let _ = init.set_option("sws-fast", true);
         init.set_option("hwdec", "no")?;
         init.set_option("keep-open", true)?;
         init.set_option("input-default-bindings", false)?;
@@ -192,6 +196,11 @@ pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
             init.set_option(key, value)?;
         }
         let _ = init.set_option("audio-fallback-to-null", true);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = init.set_option("sws-allow-zimg", false);
+            let _ = init.set_option("sws-fast", true);
+        }
         #[cfg(windows)]
         let _ = init.set_option("gpu-hwdec-interop", "d3d11va");
         if network {

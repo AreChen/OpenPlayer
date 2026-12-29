@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Shared libraries for the AppImage and Intel DMG. The deb uses system libmpv.
+# Shared libraries for the AppImage. The deb uses system libmpv.
 set -euo pipefail
-scripts=$(cd "$(dirname "$0")" && pwd)
 prefix=$1
 mkdir -p "$prefix/lib/pkgconfig" "$prefix/include"
 build=$(mktemp -d)
@@ -54,29 +53,10 @@ PATCH
     ff_opts=(--disable-programs --enable-gnutls --enable-ffnvcodec --enable-nvdec --enable-nvenc --enable-cuvid
       --enable-vaapi --enable-libdrm --enable-libopus --enable-libvpx --enable-libvorbis
       --enable-libmp3lame --enable-libass --enable-libsoxr --enable-libxml2)
-    mp_opts=(-Dcuda-hwaccel=enabled -Dvaapi=enabled -Dalsa=enabled -Dpulse=enabled)
-    ;;
-  Darwin-x86_64)
-    source "$scripts/intel-media-deps.sh"
-    ff_opts=(--disable-ffplay --disable-ffprobe --enable-securetransport --enable-videotoolbox --enable-audiotoolbox
-      --extra-ldflags=-Wl,-headerpad_max_install_names)
-    # GPUI owns the window and clipboard. mpv 0.42's Swift UI needs MetalLayer
-    # from its Vulkan backend. Keep only the string helpers needed by CoreAudio
-    # and Foundation for the AVFoundation output when omitting that UI.
-    python3 - <<'PY'
-from pathlib import Path
-meson = Path("mpv/meson.build")
-source = meson.read_text()
-anchor = "if features['coreaudio']\n    dependencies += coreaudio\n"
-if source.count(anchor) != 1:
-    raise SystemExit("Recheck the libmpv CoreAudio build rules")
-meson.write_text(source.replace(anchor, anchor + """    if not features['cocoa']
-        sources += files('osdep/utils-mac.c')
-        dependencies += dependency('appleframeworks', modules: ['Foundation'])
-    endif
-"""))
-PY
-    mp_opts=(-Dcocoa=disabled -Dswift-build=disabled -Dcoreaudio=enabled)
+    # The local playback worker has DRM render nodes but no X11 or Wayland
+    # socket. Require mpv's standalone VA display, not just FFmpeg's VA codec.
+    mp_opts=(-Dcuda-hwaccel=enabled -Dvaapi=enabled -Ddrm=enabled -Dvaapi-drm=enabled
+      -Dalsa=enabled -Dpulse=enabled)
     ;;
   *) echo "Unsupported media runtime target" >&2; exit 1 ;;
 esac
@@ -89,7 +69,7 @@ esac
   make -j "$jobs"
   make install
 )
-# The desktop uses libmpv's sw render API on both platforms. Decode remains hardware capable.
+# The desktop uses libmpv's sw render API. Decode remains hardware capable.
 meson_install placebo -Ddemos=false -Dvulkan=disabled -Dopengl=disabled \
   -Dglslang=disabled -Dshaderc=disabled -Dunwind=disabled
 meson_install mpv -Dcplayer=false -Dlibmpv=true -Dgl=disabled -Dvulkan=disabled \

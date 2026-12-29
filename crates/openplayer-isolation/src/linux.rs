@@ -27,6 +27,38 @@ use std::{
     },
 };
 
+/// Copy only the host-requested frame prefix. A worker can still change the
+/// shared file, so never present mapped bytes to the UI as an immutable slice.
+/// pread initializes the vector directly, without clearing an entire frame first.
+pub fn read_surface(file: &File, bytes: usize) -> io::Result<Vec<u8>> {
+    let mut pixels = Vec::with_capacity(bytes);
+    while pixels.len() < bytes {
+        let offset = pixels.len() as u64;
+        let n = retry_on_intr(|| {
+            rustix::io::pread(file, rustix::buffer::spare_capacity(&mut pixels), offset)
+        })?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    pixels.truncate(bytes);
+    Ok(pixels)
+}
+
+#[test]
+fn surface_reads_are_bounded_and_reject_truncation() -> io::Result<()> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(&[9, 8, 7, 6])?;
+    assert!(read_surface(&file, 0)?.is_empty());
+    assert_eq!(read_surface(&file, 2)?, [9, 8]);
+    assert_eq!(read_surface(&file, 4)?, [9, 8, 7, 6]);
+    assert_eq!(
+        read_surface(&file, 5).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    Ok(())
+}
+
 struct Launch {
     command: Command,
     reply: mpsc::SyncSender<io::Result<Child>>,

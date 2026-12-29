@@ -461,6 +461,8 @@ impl PlayerView {
         );
         for (id, flag, initial) in [
             ("timelinePreview", ui.timeline_preview, true),
+            #[cfg(target_os = "linux")]
+            ("highPrecisionColor", ui.high_precision_color, false),
             ("quietKeyboard", ui.quiet_keyboard, false),
             ("incognito", ui.incognito, false),
         ] {

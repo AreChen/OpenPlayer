@@ -153,6 +153,14 @@ fn matches_each_package_and_architecture_by_exact_name() {
             format!("OpenPlayer_2.0.1_{suffix}")
         );
     }
+    assert!(Target::MacDmg.asset_name("3.10.5", "x86_64").is_some());
+    for version in ["4.0.0", "4.1.0", "5.0.0"] {
+        assert!(Target::MacDmg.asset_name(version, "x86_64").is_none());
+        assert_eq!(
+            Target::MacDmg.asset_name(version, "aarch64").unwrap(),
+            format!("OpenPlayer_{version}_arm64.dmg")
+        );
+    }
     assert!(Target::WindowsNsis.asset_name("2.0.1", "aarch64").is_none());
     assert!(Target::LinuxDeb.asset_name("2.0.1", "aarch64").is_none());
 }

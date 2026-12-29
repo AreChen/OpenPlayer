@@ -887,6 +887,8 @@
       "incognitoDescription": "L’historique existant reste visible. Les nouveaux médias, flux et positions de reprise ne seront pas enregistrés, même après la sortie du mode privé.",
       "timelinePreview": "Aperçus de la chronologie",
       "timelinePreviewDescription": "Survolez la barre de progression pour prévisualiser une image, puis placez le pointeur sur l’aperçu pour voir les images voisines. Disponible pour les vidéos locales.",
+      "highPrecisionColor": "Conversion des couleurs haute précision",
+      "highPrecisionColorDescription": "Améliore la précision de l’échantillonnage de la chrominance et des arrondis dans la vidéo principale, mais sollicite davantage le processeur. Prend effet dès l’image suivante.",
       "controlsIdle": "Masquer les commandes après",
       "alwaysShow": "Toujours afficher",
       "seconds": "s",

@@ -5,10 +5,10 @@ version="${1:?Expected a version}"
 arch="${2:?Expected a package architecture}"
 distribution="${3:-false}"
 machine_arch="$(uname -m)"
-case "$machine_arch:$arch" in
-  arm64:arm64|x86_64:x64) ;;
-  *) echo "Runner architecture does not match $arch" >&2; exit 1 ;;
-esac
+if [[ "$arch" != arm64 || "$machine_arch" != arm64 ]]; then
+  echo "Only native arm64 macOS packages are supported" >&2
+  exit 1
+fi
 
 bundle="${CARGO_TARGET_DIR:-target}/release/bundle"
 dmg="$bundle/dmg/OpenPlayer_${version}_${arch}.dmg"

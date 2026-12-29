@@ -887,6 +887,8 @@
       "incognitoDescription": "Keep existing history. New media, streams and resume positions stay out of history even after you leave private mode.",
       "timelinePreview": "Timeline previews",
       "timelinePreviewDescription": "Hover over the seek bar to preview a frame, then move onto it to see nearby frames. Available for local videos.",
+      "highPrecisionColor": "High-precision color conversion",
+      "highPrecisionColorDescription": "Improves chroma sampling and rounding accuracy in the main video at the cost of higher CPU usage. Takes effect on the next frame.",
       "controlsIdle": "Hide playback controls after",
       "alwaysShow": "Always show",
       "seconds": "s",

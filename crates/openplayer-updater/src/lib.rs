@@ -39,7 +39,7 @@ impl Target {
             #[cfg(any(target_os = "macos", test))]
             (Self::MacDmg, "aarch64") => "arm64.dmg",
             #[cfg(any(target_os = "macos", test))]
-            (Self::MacDmg, "x86_64") => "x64.dmg",
+            (Self::MacDmg, "x86_64") if stable_version(version)?[0] < 4 => "x64.dmg",
             #[cfg(any(target_os = "linux", test))]
             (Self::LinuxDeb, "x86_64") => "amd64.deb",
             #[cfg(any(target_os = "linux", test))]
