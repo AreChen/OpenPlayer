@@ -25,7 +25,7 @@ cargo test --locked -p openplayer-isolation sandbox_workers -- --nocapture
 cargo test --locked -p openplayer-isolation full_access_workers -- --ignored --nocapture
 cargo test --locked -p openplayer-desktop --lib local_tool_reads
 dir=$(mktemp -d)
-ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30 -f lavfi -i sine=frequency=440 -t 35 -c:v libx264 -pix_fmt yuv420p -c:a aac "$dir/chart.mp4"
+ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30 -f lavfi -i anullsrc=r=48000:cl=stereo -t 35 -c:v libx264 -pix_fmt yuv420p -c:a aac "$dir/chart.mp4"
 OPENPLAYER_CLIP_SOURCE="$dir/chart.mp4" cargo test --locked -p openplayer-desktop --lib -- --ignored isolated_av_playback rotated_movies --nocapture
 ```
 
@@ -46,11 +46,14 @@ OPENPLAYER_CLIP_SOURCE="$dir/chart.mp4" cargo test --locked -p openplayer-deskto
 
 ## 同机基线
 
-单次 release 开发构建对照，独立临时配置，同一 1080p30 H.264/AAC 合成片，1280×720 窗口、VideoToolbox-copy。用 CGWindowList 轮询首次可见窗口（不是首帧）；约 2 秒后开启性能面板，每秒用 ps 合计宿主及直接子进程，12 次均值，100% 为一颗核，RSS 可能重复统计共享页。约 16 秒读取累计掉帧。
+Apple M3 Ultra，1920×1080 1× 屏幕，release 开发构建，每轮使用独立临时配置、同一 1080p30 H.264/静音 AAC 合成片、1280×720 窗口和 VideoToolbox-copy。启动对照轮换三版各五次，统计中位数。用 ScreenCaptureKit 限定测试进程的窗口，记录首次列出窗口，以及 160×90 采样图中线首次检测到彩条的时间。包含抓屏开销，不是解码时间。另各播放一次，约 2 秒后开启性能面板，每秒用 ps 合计宿主及直接子进程，12 次均值，100% 为一颗核，RSS 可能重复统计共享页。约 16 秒读取累计掉帧。
 
-| 版本 | 首窗 ms | CPU | RSS MiB | 掉帧 |
-|---|---:|---:|---:|---:|
-| 3.10.5 | 1129 | 37.2% | 236.8 | 0 |
-| 4.0.0 沙盒 | 674 | 40.3% | 281.9 | 1 |
+| 版本 | 首窗 ms | 可见画面 ms | CPU | RSS MiB | 掉帧 |
+|---|---:|---:|---:|---:|---:|
+| 3.10.5 | 301 | 500 | 36.0% | 235.7 | 0 |
+| 4.0.0 沙盒 c8f120f | 291 | 825 | 39.7% | 294.0 | 1 |
+| 4.0.0 沙盒独立渲染 | 265 | 586 | 39.0% | 288.9 | 0 |
 
-启动结果受文件缓存影响，不足以证明提速。软件帧 IPC 仍有复制开销；请求 512 KiB 套接字缓冲后，CPU 由初测约 47.7% 降到 40.3%，仍高于基线。数字不作为 CI 或发布门槛。
+复现：用上述文件启动新进程，对照工作进程的 mpv 详细日志及控制请求耗时。热启动样本中工作进程启动约 43 ms，Seatbelt 约 5 ms，mpv 初始化约 90 ms，与窗口准备重叠；加载后 VideoToolbox 初始化约 125 ms，音频设备探测约 105 ms。原来查询 current-tracks/video/demux-rotation 占用控制通道约 208 ms，mpv 等待同一通道的渲染请求，约 205 ms 后报告 “mpv_render_context_render() not being called or stuck.” 并丢帧。改为子进程独立处理渲染回调，仅保留最新尺寸匹配的一帧，控制通道只取结果。诊断样本中首次渲染等待降至约 10 ms。回归测试 `cargo test --locked -p openplayer-desktop --lib macos_paused_frame` 在暂停后暂不取帧，检查零丢帧、变尺寸重绘、跳转与进程中断。
+
+数据不作为 CI 或发布门槛。首帧、CPU 和内存仍有额外开销。未验证 Retina 2×；短时零掉帧不代表长时播放或所有设备。

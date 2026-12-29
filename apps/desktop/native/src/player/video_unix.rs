@@ -22,7 +22,7 @@ use tokio::sync::mpsc::Receiver;
 
 #[path = "video_unix/worker.rs"]
 mod worker;
-use worker::SoftwareRenderer;
+pub(super) use worker::SoftwareRenderer;
 
 /// A libmpv frame is uploaded into the same GPUI scene as the transport. This also
 /// works on Wayland, where clients cannot embed another client's native window.

@@ -14,6 +14,9 @@ use std::{
 };
 use tokio::sync::mpsc::{self, Receiver};
 
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests;
+
 pub(in crate::player) enum SoftwareRenderer {
     Direct(Direct),
     Worker(Arc<Worker>, Subscription),
@@ -103,7 +106,13 @@ pub(super) fn serve(
     mpv.set_property("video-rotate", "no")?;
     let _ = mpv.set_property("sws-allow-zimg", false);
     let mut server = Server::new(mpv.clone())?;
+    #[cfg(windows)]
     let (mut render, mut updates) = Direct::new(mpv)?;
+    // A synchronous property request can wait for mpv's first frame while
+    // holding the control pipe. Service render callbacks independently in
+    // the child. This mpv is local, so the renderer never reconnects to IPC.
+    #[cfg(target_os = "macos")]
+    let (mut render, mut updates) = crate::player::video::SoftwareRenderer::new(mpv)?;
     // SAFETY: one newly transferred notification event, owned by the worker.
     #[cfg(windows)]
     let signal = unsafe { Signal::receive(handle) };
@@ -125,7 +134,8 @@ pub(super) fn serve(
                 io.send(&frame.is_some())?;
                 if let Some(bytes) = frame {
                     io.output.write_all(&bytes)?;
-                    render.report_swap()
+                    #[cfg(windows)]
+                    render.report_swap();
                 }
             }
         }

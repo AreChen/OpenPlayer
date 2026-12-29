@@ -17,14 +17,14 @@ type Frame = Result<(Size, Vec<u8>)>;
 // mpv waits for render acknowledgements. Running the software render API on
 // the UI thread can block it behind a window paint or a property request.
 // Only the latest packed frame crosses threads. GPUI owns all image handles.
-pub(super) struct SoftwareRenderer {
+pub(in crate::player) struct SoftwareRenderer {
     size: watch::Sender<Option<Size>>,
     latest: Arc<Mutex<Option<Frame>>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl SoftwareRenderer {
-    pub(super) fn new(mpv: Arc<Mpv>) -> Result<(Self, async_mpsc::Receiver<()>)> {
+    pub(in crate::player) fn new(mpv: Arc<Mpv>) -> Result<(Self, async_mpsc::Receiver<()>)> {
         let (size, mut viewport) = watch::channel(Some((0, 0)));
         let (notify, updates) = async_mpsc::channel(1);
         let (ready, started) = mpsc::sync_channel(1);
@@ -85,7 +85,7 @@ impl SoftwareRenderer {
         ))
     }
 
-    pub(super) fn draw(&mut self, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
+    pub(in crate::player) fn draw(&mut self, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
         let size = (width, height);
         self.size.send_if_modified(|old| {
             if *old == Some(size) {
