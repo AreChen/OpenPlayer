@@ -60,7 +60,9 @@ PATCH
     source "$scripts/intel-media-deps.sh"
     ff_opts=(--disable-ffplay --disable-ffprobe --enable-securetransport --enable-videotoolbox --enable-audiotoolbox
       --extra-ldflags=-Wl,-headerpad_max_install_names)
-    mp_opts=(-Dswift-build=disabled -Dcoreaudio=enabled)
+    # Even a libmpv-only build uses the generated Swift header for Cocoa's
+    # clipboard bridge. CoreAudio also uses the macOS string helpers.
+    mp_opts=(-Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled)
     ;;
   *) echo "Unsupported media runtime target" >&2; exit 1 ;;
 esac
