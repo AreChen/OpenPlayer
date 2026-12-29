@@ -60,9 +60,23 @@ PATCH
     source "$scripts/intel-media-deps.sh"
     ff_opts=(--disable-ffplay --disable-ffprobe --enable-securetransport --enable-videotoolbox --enable-audiotoolbox
       --extra-ldflags=-Wl,-headerpad_max_install_names)
-    # Even a libmpv-only build uses the generated Swift header for Cocoa's
-    # clipboard bridge. CoreAudio also uses the macOS string helpers.
-    mp_opts=(-Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled)
+    # GPUI owns the window and clipboard. mpv 0.42's Swift UI needs MetalLayer
+    # from its Vulkan backend. Keep only the string helpers needed by CoreAudio
+    # and Foundation for the AVFoundation output when omitting that UI.
+    python3 - <<'PY'
+from pathlib import Path
+meson = Path("mpv/meson.build")
+source = meson.read_text()
+anchor = "if features['coreaudio']\n    dependencies += coreaudio\n"
+if source.count(anchor) != 1:
+    raise SystemExit("Recheck the libmpv CoreAudio build rules")
+meson.write_text(source.replace(anchor, anchor + """    if not features['cocoa']
+        sources += files('osdep/utils-mac.c')
+        dependencies += dependency('appleframeworks', modules: ['Foundation'])
+    endif
+"""))
+PY
+    mp_opts=(-Dcocoa=disabled -Dswift-build=disabled -Dcoreaudio=enabled)
     ;;
   *) echo "Unsupported media runtime target" >&2; exit 1 ;;
 esac
