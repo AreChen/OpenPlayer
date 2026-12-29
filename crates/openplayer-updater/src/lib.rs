@@ -197,7 +197,14 @@ fn check_from(
 }
 
 fn offers_from(current: Version, target: Target, arch: &str, source: Source) -> Result<Offers> {
-    if !matches!(current[0], 2 | 3) || target.asset_name("", arch).is_none() {
+    // Package availability can depend on the version (Intel Macs through 3.x).
+    // Candidates::include keeps regular offers on the running major.
+    let [major, minor, patch] = current;
+    if major < 2
+        || target
+            .asset_name(&format!("{major}.{minor}.{patch}"), arch)
+            .is_none()
+    {
         return Ok(Offers::default());
     }
     let client = source.client()?;

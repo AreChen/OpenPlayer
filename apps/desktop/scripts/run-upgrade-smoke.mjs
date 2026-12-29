@@ -29,6 +29,8 @@ async function awaitStatus(file, predicate) {
       if (error.code === "ENOENT") return "";
       throw error;
     });
+    // Every fixture offers a newer patch or fails before it can return one.
+    assert.doesNotMatch(text, /^current$/m, `Updater reported no offer during ${oldVersion} → ${newVersion} (${file})`);
     return predicate(text);
   }, 150_000);
 }
