@@ -58,9 +58,11 @@ impl ResumePlayback {
 
 fn local(path: &str) -> bool {
     let p = Path::new(path);
-    crate::media_paths::disk_letter(p).is_some()
-        && crate::media_paths::is_supported_media_path(p)
-        && !path.contains('\0')
+    #[cfg(windows)]
+    let absolute = crate::media_paths::disk_letter(p).is_some();
+    #[cfg(target_os = "linux")]
+    let absolute = p.is_absolute() && !path.starts_with("//");
+    absolute && crate::media_paths::is_supported_media_path(p) && !path.contains('\0')
 }
 
 impl Controller {
@@ -101,23 +103,28 @@ impl Controller {
     pub(in crate::player) fn resume_after_restart(&mut self, state: ResumePlayback) -> Result<()> {
         // Recheck drives after the handoff. A mapped network drive is not
         // eligible for automatic playback, even with a local drive letter.
+        #[cfg(windows)]
         let mut disks = std::collections::HashMap::new();
         let mut selected = None;
         let mut items = Vec::new();
         for (index, path) in state.paths.into_iter().enumerate() {
-            let p = Path::new(&path);
-            let Some(letter) = crate::media_paths::disk_letter(p) else {
-                continue;
-            };
-            if *disks
-                .entry(letter)
-                .or_insert_with(|| crate::media_paths::local_disk_path(p))
+            #[cfg(windows)]
             {
-                if index == state.selected {
-                    selected = Some(items.len());
+                let p = Path::new(&path);
+                let Some(letter) = crate::media_paths::disk_letter(p) else {
+                    continue;
+                };
+                if !*disks
+                    .entry(letter)
+                    .or_insert_with(|| crate::media_paths::local_disk_path(p))
+                {
+                    continue;
                 }
-                items.push(Media::local(path));
             }
+            if index == state.selected {
+                selected = Some(items.len());
+            }
+            items.push(Media::local(path));
         }
         let Some(selected) = selected else {
             return Ok(());
@@ -145,10 +152,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut original = Controller::with_storage(dir.path().into(), vec![]);
         original.ui.incognito = true;
-        original.open_ordered(
-            vec![r"C:\Temp\a.mp4".into(), r"C:\Temp\b.mp4".into()],
-            false,
-        )?;
+        let paths =
+            ["a.mp4", "b.mp4"].map(|name| dir.path().join(name).to_string_lossy().into_owned());
+        original.open_ordered(paths.into(), false)?;
         original.open_index(1, false)?;
         original.ui.loaded = true;
         original.ui.playing = false;
@@ -175,5 +181,12 @@ mod tests {
         assert!(ResumePlayback::read(&b"null\n"[..]).unwrap().is_none());
         assert!(!local("https://example.org/file.mp4"));
         assert!(!local(r"C:\Temp\plugin.opplugin"));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(local("/home/demo/媒体/clip.mp4"));
+            assert!(!local("//server/share/clip.mp4"));
+            assert!(!local("clip.mp4"));
+            assert!(!local("/tmp/plugin.opplugin"));
+        }
     }
 }

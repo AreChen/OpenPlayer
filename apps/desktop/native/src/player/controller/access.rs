@@ -117,6 +117,18 @@ mod tests {
         assert!(state.notice);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copied_windows_profile_does_not_grant_linux_access() {
+        let mut state = MediaAccess::default();
+        state.restore(&BTreeMap::from([
+            ("windowsMediaAccess", ACCEPTED.into()),
+            ("windowsSandboxNotice", SEEN.into()),
+        ]));
+        assert!(!state.full_requested());
+        assert!(state.notice);
+    }
+
     #[test]
     fn media_access_failed_write_never_queues_consent() -> Result<()> {
         let directory = tempfile::tempdir()?;

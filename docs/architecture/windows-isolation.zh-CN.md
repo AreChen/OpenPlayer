@@ -29,7 +29,7 @@ Windows 通过 [AppContainer 的令牌和访问控制](https://learn.microsoft.c
 
 ## 保护范围
 
-- 网络播放、带认证的本地中继、Windows 资源管理器扩展、第三方服务、AI 模型推理和程序更新各有自己的运行路径。macOS、Linux 仍沿用原有播放架构。
+- 网络播放、带认证的本地中继、Windows 资源管理器扩展、第三方服务、AI 模型推理和程序更新各有自己的运行路径。[Linux 使用 bubblewrap](README.md#linux-media-isolation)，保护范围比 Windows 小。macOS 沿用原有播放架构。
 - 这项保护限制工作进程的访问范围。它无法判定一个文件是否无害，也无法防止所有系统、驱动、主程序或插件故障。GPU、部分系统服务和 AppContainer 可访问的位置仍然可用。主程序仍会处理元数据、字幕、缓存封面和界面消息。
 - 只启用可信插件。原生效果仍需授权，依赖任意目录、联网或启动额外程序的第三方 DLL 可能受到限制。额外的运行库请放在相应的专用目录。
 - 请保持系统、显卡驱动、播放器和外置 FFmpeg 更新。处理来源不明的样片时，仍需遵守[离线虚拟机检查流程](regression-checks.md#untrusted-media)。成功播放不能证明文件安全。

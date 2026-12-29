@@ -56,8 +56,8 @@ pub(crate) fn bounds(mpv: &libmpv2::Mpv, args: &[&str]) -> Option<[f64; 4]> {
 }
 
 pub fn measure_overlay(mpv: &crate::Mpv, args: &[&str]) -> Option<[f64; 4]> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return mpv.overlay_bounds(args);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     bounds(mpv, args)
 }

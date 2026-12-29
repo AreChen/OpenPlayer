@@ -34,7 +34,11 @@ impl PlayerView {
             cx,
             self.palette,
             self.ui.label("settings.access.fullTitle"),
-            self.ui.label("settings.access.fullBody"),
+            self.ui.label(if cfg!(target_os = "linux") {
+                "settings.access.linuxFullBody"
+            } else {
+                "settings.access.fullBody"
+            }),
             self.ui.label("settings.access.cancel"),
             self.ui.label("settings.access.allow"),
         );
@@ -118,7 +122,11 @@ impl PlayerView {
                             .text_size(px(13.))
                             .line_height(px(19.))
                             .text_color(p.muted)
-                            .child(ui.label(warning.unwrap_or("settings.access.sandboxBody"))),
+                            .child(ui.label(warning.unwrap_or(if cfg!(target_os = "linux") {
+                                "settings.access.linuxSandboxBody"
+                            } else {
+                                "settings.access.sandboxBody"
+                            }))),
                     )
                     .child(
                         div().flex_none().flex().justify_end().child(

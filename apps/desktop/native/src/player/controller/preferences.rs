@@ -12,6 +12,11 @@ pub(super) const INCOGNITO: &str = "incognitoMode";
 pub(super) const MEDIA_ACCESS: &str = "windowsMediaAccess";
 #[cfg(windows)]
 pub(super) const ACCESS_NOTICE: &str = "windowsSandboxNotice";
+// A profile copied from another OS must never carry full-access consent.
+#[cfg(target_os = "linux")]
+pub(super) const MEDIA_ACCESS: &str = "linuxMediaAccess";
+#[cfg(target_os = "linux")]
+pub(super) const ACCESS_NOTICE: &str = "linuxSandboxNotice";
 pub(super) const MOUSE: &str = "stageMouseBindings";
 pub(super) const HIDE_DELAY: &str = "playbackControlsIdleSeconds";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
@@ -172,9 +177,9 @@ impl Preferences {
                 LAYOUT,
                 LANGUAGE,
                 INCOGNITO,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 MEDIA_ACCESS,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 ACCESS_NOTICE,
                 QUIET_KEYBOARD,
                 MOUSE,
@@ -227,7 +232,7 @@ impl Preferences {
 
     // A failed access change must not sit in the normal write-behind queue
     // and silently take effect on a later settings flush.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) fn commit_access(&mut self, value: Option<String>) -> anyhow::Result<()> {
         openplayer_storage::write_settings(
             &self.path,

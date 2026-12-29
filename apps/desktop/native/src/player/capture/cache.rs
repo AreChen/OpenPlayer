@@ -1,6 +1,6 @@
 //! A lease changes the existing demuxer limits. It never starts another
 //! connection, prefetch thread or disk ring. Only an explicit save writes data.
-use super::{CacheSettings, file_path, playable, reserve_file};
+use super::{CacheSettings, playable, reserve_file};
 use anyhow::{Context, Result, ensure};
 use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::StreamRange;
@@ -145,9 +145,8 @@ impl Lease {
             }
         }
         let _reset = Reset(&b.saving);
-        let out = reserve_file(directory, "OpenPlayer-stream-", "mkv")?;
-        #[cfg(windows)]
-        out.allow_playback(&self.0.mpv)?;
+        let mut out = reserve_file(directory, "OpenPlayer-stream-", "mkv")?;
+        let path = out.playback_path(&b.mpv)?;
         ensure!(
             !cancel.load(Ordering::Acquire) && self.ranges()?.iter().any(|r| r.covers(start, end)),
             "Range expired or unavailable"
@@ -169,10 +168,11 @@ impl Lease {
                 &[
                     &format!("{}.{:03}", start / 1000, start % 1000),
                     &format!("{}.{:03}", end / 1000, end % 1000),
-                    file_path(&out)?,
+                    path,
                 ],
             )?;
         }
+        out.collect_playback()?;
         let info = playable(&out).context("Cannot save this range")?;
         ensure!(
             info.video.is_some()

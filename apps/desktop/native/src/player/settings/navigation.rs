@@ -114,7 +114,7 @@ pub(in crate::player) struct PreferencesView {
     pub(super) storage: super::storage::Storage,
     pub(super) undo: Option<super::entries::Undo>,
     pub(super) conflict: Option<String>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) confirming_access: bool,
     pub dirty: std::cell::Cell<bool>,
     pub(super) index: std::cell::RefCell<Option<super::entries::Index>>,

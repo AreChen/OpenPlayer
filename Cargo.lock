@@ -3987,6 +3987,7 @@ name = "openplayer-backend-mpv"
 version = "4.0.0"
 dependencies = [
  "anyhow",
+ "libc",
  "libmpv2",
  "libmpv2-sys",
  "openplayer-isolation",
@@ -4045,6 +4046,7 @@ dependencies = [
  "libc",
  "libmpv2",
  "libmpv2-sys",
+ "memmap2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
@@ -4105,6 +4107,7 @@ name = "openplayer-isolation"
 version = "4.0.0"
 dependencies = [
  "anyhow",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

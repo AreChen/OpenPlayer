@@ -29,7 +29,7 @@ In a private user temp directory, a sandboxed worker can read the supplied handl
 
 ## Scope and limits
 
-- Network playback, authenticated loopback relays, Windows Explorer handlers, third-party services, AI model execution and application updates have separate paths. macOS and Linux retain their existing playback model.
+- Network playback, authenticated loopback relays, Windows Explorer handlers, third-party services, AI model execution and application updates have separate paths. [Linux uses bubblewrap](README.md#linux-media-isolation) for a smaller set of operations. macOS retains its existing playback model.
 - This limits what a media worker can reach. It does not inspect a file for malware or protect against every driver, OS, broker or plugin fault. GPU resources, system services and AppContainer-accessible locations remain available. The host still processes metadata, subtitles, cached artwork and UI messages.
 - Only enable trusted plugins. Provider approval is still required. The sandbox may prevent third-party DLLs from reading arbitrary folders, accessing the internet or starting helper programs. Install optional vendor files in the appropriate runtime directory.
 - Keep Windows, GPU drivers, the player and any external FFmpeg up to date. For reports involving untrusted samples, follow the [offline VM procedure](regression-checks.md#untrusted-media). Never treat a successful playback as a safety verdict.

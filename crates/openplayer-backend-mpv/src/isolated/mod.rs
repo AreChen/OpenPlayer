@@ -1,4 +1,4 @@
-//! Typed Windows client for the subset of libmpv used by OpenPlayer. No
+//! Typed client for the subset of libmpv used by OpenPlayer. No
 //! native structs, borrowed strings or pointers are serialized. Local contexts
 //! are used by workers, OSD-only renderers and the network compatibility path.
 pub mod input;
@@ -358,6 +358,15 @@ impl Mpv {
 
     pub fn isolated(&self) -> bool {
         matches!(self.0, Inner::Remote(_))
+    }
+
+    /// Share the playback connection with the Linux software renderer.
+    #[cfg(target_os = "linux")]
+    pub fn worker(&self) -> Option<Arc<Worker>> {
+        match &self.0 {
+            Inner::Local(_) => None,
+            Inner::Remote(client) => Some(client.shared.worker.clone()),
+        }
     }
 
     pub fn alive(&self) -> bool {

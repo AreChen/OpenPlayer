@@ -1,24 +1,35 @@
-//! Private Windows broker. The host supplies media handles in both modes.
-//! Only the default AppContainer mode restricts independent access by workers.
-#![cfg(windows)]
+//! Private media broker. Both access modes use explicit file grants and the
+//! same bounded control channel. The platform launcher applies isolation.
+#![cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "linux")]
+mod bubblewrap;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{Process, Signal, Subscription, receive_fd, receive_file};
+#[cfg(windows)]
 mod notice;
+#[cfg(windows)]
 mod process;
+#[cfg(windows)]
 mod security;
+#[cfg(windows)]
 pub use notice::{Signal, Subscription};
-pub use security::OutputFile;
-pub use security::allow_gpu_directory;
-pub use security::allow_gpu_image;
+#[cfg(windows)]
+pub use security::{OutputFile, allow_gpu_directory, allow_gpu_image};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(windows)]
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     path::Path,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType},
@@ -29,7 +40,9 @@ use windows_sys::Win32::{
 pub enum Role {
     Preview,
     Playback,
+    #[cfg(windows)]
     Export,
+    #[cfg(windows)]
     Effects,
 }
 
@@ -52,11 +65,11 @@ pub fn access_mode() -> AccessMode {
 /// lock in Sandbox rather than letting a worker inherit elevated privileges.
 pub fn configure_access(mode: AccessMode) -> Result<()> {
     let active = ACCESS.get_or_init(|| {
+        #[cfg(windows)]
         if mode == AccessMode::FullAccess && security::launch_token().is_err() {
-            AccessMode::Sandbox
-        } else {
-            mode
+            return AccessMode::Sandbox;
         }
+        mode
     });
     ensure!(*active == mode, "requested media access mode unavailable");
     Ok(())
@@ -64,6 +77,7 @@ pub fn configure_access(mode: AccessMode) -> Result<()> {
 
 /// Binary buffers are sent separately. The host determines their exact size.
 const MAX_CONTROL: usize = 1024 * 1024;
+#[cfg(windows)]
 const WORKER_ENV: &str = "OPENPLAYER_WORKER_PIPES";
 pub const WORKER_ARG: &str = "--openplayer-isolated";
 
@@ -97,6 +111,7 @@ impl Pipe {
     }
 
     /// Called only by the child before starting any desktop services.
+    #[cfg(windows)]
     pub fn accept() -> Result<(Role, Self)> {
         let descriptor = std::env::var(WORKER_ENV)?;
         let (role, read, write): (Role, usize, usize) = serde_json::from_str(&descriptor)?;
@@ -133,12 +148,14 @@ impl Pipe {
 }
 
 /// Use the process handle, never a PID, for cancellation and handle transfers.
+#[cfg(windows)]
 pub struct Process {
     process: OwnedHandle,
     _job: OwnedHandle,
     deadline: Mutex<Option<Instant>>,
 }
 
+#[cfg(windows)]
 impl Process {
     /// Start the separately installed FFmpeg under the same token and job
     /// restrictions as the in-package encoder, with only three standard handles.
@@ -158,12 +175,6 @@ impl Process {
             return Err(io::Error::last_os_error());
         }
         Ok(Some(std::process::ExitStatus::from_raw(exit)))
-    }
-
-    /// Bound idle residency for cached workers. Reserve a worker again by
-    /// clearing this deadline before issuing another request.
-    pub fn set_idle_deadline(&self, deadline: Option<Instant>) {
-        *self.deadline.lock().unwrap() = deadline;
     }
 
     pub fn terminate(&self) {
@@ -193,10 +204,18 @@ impl Process {
         );
         self.duplicate(file.as_handle())
     }
+}
+
+impl Process {
+    /// Bound idle residency for cached workers. Reserve a worker again by
+    /// clearing this deadline before issuing another request.
+    pub fn set_idle_deadline(&self, deadline: Option<Instant>) {
+        *self.deadline.lock().unwrap() = deadline;
+    }
 
     fn supervise(self: &Arc<Self>) -> Result<()> {
-        // One sleeping watchdog for all roles. A blocked synchronous ReadFile or
-        // WriteFile is released when the other process loses its pipe endpoints.
+        // One sleeping watchdog for all roles. Termination also releases
+        // blocked reads and writes on the control channel.
         static WATCH: OnceLock<Mutex<Vec<Weak<Process>>>> = OnceLock::new();
         let entries = WATCH.get_or_init(Default::default);
         let mut list = entries.lock().unwrap();
@@ -216,7 +235,14 @@ impl Process {
                             let deadline = process.deadline.lock().unwrap();
                             if deadline.is_some_and(|t| t <= Instant::now()) {
                                 process.terminate();
+                                #[cfg(windows)]
                                 return false;
+                            }
+                            // Cached Unix workers can outlive their child. Reap
+                            // it without blocking deadlines for any other role.
+                            #[cfg(target_os = "linux")]
+                            if process.stopping() {
+                                return matches!(process.exit_status(false), Ok(None));
                             }
                             true
                         });
@@ -237,9 +263,8 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// The unit-test harness uses the same process and IPC implementation as
-    /// the product, with an exact libtest entry point in place of main().
-    pub fn start(role: Role, harness: bool) -> Result<Self> {
+    #[cfg(windows)]
+    fn launch(role: Role, harness: bool) -> Result<Self> {
         let (input, child_out) = io::pipe()?;
         let (child_in, output) = io::pipe()?;
         let process = Arc::new(process::launch(
@@ -249,13 +274,19 @@ impl Worker {
             child_out.as_handle(),
         )?);
         drop((child_in, child_out));
-        let worker = Self {
+        Ok(Self {
             process,
             pipe: Mutex::new(Pipe {
                 input: OwnedHandle::from(input).into(),
                 output: OwnedHandle::from(output).into(),
             }),
-        };
+        })
+    }
+
+    /// The unit-test harness uses the same IPC implementation as the
+    /// product, with an exact libtest entry point in place of main().
+    pub fn start(role: Role, harness: bool) -> Result<Self> {
+        let worker = Self::launch(role, harness)?;
         worker.process.supervise()?;
         let expected = (role, access_mode());
         worker.with_pipe(Duration::from_secs(10), |io| {
@@ -301,6 +332,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     mod permissions;
 
     #[test]
@@ -312,6 +344,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "private test worker, launched by the broker only"]
     fn worker_entry() -> Result<()> {
@@ -321,6 +354,7 @@ mod tests {
 
     // Run this test alone in a desktop process. Tests must not share the
     // one-time policy setting across access modes.
+    #[cfg(windows)]
     #[test]
     #[ignore = "requires a fresh interactive desktop process"]
     fn full_access_workers() -> Result<()> {

@@ -31,7 +31,7 @@ Architecture: amd64
 Maintainer: AreChen <AreChen@users.noreply.github.com>
 Section: video
 Priority: optional
-Depends: libmpv2, libxkbcommon-x11-0, libxkbcommon0, libwayland-client0, libxcb1, libvulkan1, libfontconfig1, libssl3t64 | libssl3, pkexec
+Depends: bubblewrap (>= 0.8.0), libmpv2, libxkbcommon-x11-0, libxkbcommon0, libwayland-client0, libxcb1, libvulkan1, libfontconfig1, libssl3t64 | libssl3, pkexec
 Description: Native desktop media player built with Rust, GPUI Fast and libmpv
 CONTROL
 dpkg-deb --root-owner-group --build "$tree" "$bundle/deb/$stem"_amd64.deb

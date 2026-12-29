@@ -335,7 +335,7 @@ impl PlayerView {
                     }),
             )
             .when(filter, |d| d.child(default_hint()));
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let label = label.when(r.target == Target::MediaAccess, |d| {
             d.when_some(self.controller.media_access.status(), |d, key| {
                 d.child(

@@ -1,8 +1,12 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
+#[cfg(target_os = "linux")]
+use crate::player::isolation::playback::SoftwareRenderer as Decoder;
 use anyhow::{Context, Result};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
+#[cfg(not(target_os = "linux"))]
+use openplayer_renderer::SoftwareRenderer as Decoder;
 use tokio::sync::{mpsc as async_mpsc, watch};
 
 type Size = (u32, u32);
@@ -29,7 +33,7 @@ impl SoftwareRenderer {
             .spawn(move || {
                 let init = || -> Result<_> {
                     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-                    let (render, events) = openplayer_renderer::SoftwareRenderer::new(mpv)?;
+                    let (render, events) = Decoder::new(mpv)?;
                     Ok((runtime, render, events))
                 };
                 let (runtime, mut render, mut events) = match init() {

@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod access;
 mod entries;
 pub(super) mod layout_editor;

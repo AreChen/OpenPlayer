@@ -16,6 +16,10 @@ const MAGIC: &[u8] = b"OpenPlayer pending capture 1\n";
 pub(super) struct WorkingFile {
     #[cfg(windows)]
     access: openplayer_isolation::OutputFile,
+    #[cfg(target_os = "linux")]
+    destination: File,
+    #[cfg(target_os = "linux")]
+    staging: Option<super::linux_output::Staging>,
     path: TempPath,
     target: PathBuf,
     _lease: NamedTempFile,
@@ -38,13 +42,39 @@ impl AsRef<OsStr> for WorkingFile {
     }
 }
 impl WorkingFile {
-    #[cfg(windows)]
-    pub(super) fn allow_playback(&self, mpv: &openplayer_backend_mpv::Mpv) -> Result<()> {
-        if mpv.isolated() {
-            self.access.allow(openplayer_isolation::Role::Playback)?
+    /// Prepare the name visible to the active mpv instance. The host's
+    /// validation and publication paths always stay in the target directory.
+    pub(super) fn playback_path(&mut self, _mpv: &openplayer_backend_mpv::Mpv) -> Result<&str> {
+        #[cfg(windows)]
+        if _mpv.isolated() {
+            self.access.allow(openplayer_isolation::Role::Playback)?;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = _mpv.worker()
+            && let Some(dir) = worker.process.output_directory()
+        {
+            let extension = self
+                .path
+                .extension()
+                .and_then(OsStr::to_str)
+                .context("Missing output extension")?;
+            let staging = self
+                .staging
+                .insert(super::linux_output::Staging::new(dir, extension)?);
+            return Ok(staging.path());
+        }
+        super::file_path(self)
+    }
+
+    /// Run on the capture or recording writer thread, never during stop().
+    pub(super) fn collect_playback(&mut self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(staging) = &mut self.staging {
+            staging.copy_to(&mut self.destination)?;
         }
         Ok(())
     }
+
     #[cfg(windows)]
     pub(super) fn allow_export(&self) -> Result<()> {
         self.access.allow(openplayer_isolation::Role::Export)
@@ -76,7 +106,9 @@ pub(super) fn reserve_file(directory: &Path, prefix: &str, extension: &str) -> R
         .context("Invalid capture name")?;
     let target = directory.join(format!("{prefix}{nonce}.{extension}"));
     // Create exclusively. Never turn an existing file into a cleanup candidate.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let destination = File::create_new(&payload)?;
+    #[cfg(not(any(windows, target_os = "linux")))]
     drop(File::create_new(&payload)?);
     #[cfg(windows)]
     let access = openplayer_isolation::OutputFile::reserve(&payload)?;
@@ -85,6 +117,10 @@ pub(super) fn reserve_file(directory: &Path, prefix: &str, extension: &str) -> R
     Ok(WorkingFile {
         #[cfg(windows)]
         access,
+        #[cfg(target_os = "linux")]
+        destination,
+        #[cfg(target_os = "linux")]
+        staging: None,
         path,
         target,
         _lease: lease,

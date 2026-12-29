@@ -57,8 +57,10 @@ unicode-normalization = "0.1"
 jiff = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+openplayer-isolation = { path = "../../../crates/openplayer-isolation" }
 gpui-platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["x11", "wayland"] }
 libc = "0.2"
+memmap2 = "0.9"
 x11rb = "0.13"
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "inhibit"] }
 url = "2"

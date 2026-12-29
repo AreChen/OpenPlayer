@@ -3,7 +3,24 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use gpui::{RenderImage, Window};
 use image::{Frame, RgbaImage};
-use libmpv2::Mpv;
+use openplayer_backend_mpv::Mpv;
+
+#[cfg(target_os = "linux")]
+#[path = "video_unix/preparation.rs"]
+mod preparation;
+#[cfg(target_os = "linux")]
+pub(super) use preparation::{Preparation, PreparedVideo};
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(super) struct WorkerUnavailable;
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for WorkerUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not initialize isolated playback")
+    }
+}
 
 use tokio::sync::mpsc::Receiver;
 

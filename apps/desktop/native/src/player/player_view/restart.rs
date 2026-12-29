@@ -3,7 +3,6 @@ use crate::player::controller::ResumePlayback;
 use openplayer_isolation::{AccessMode, access_mode};
 use std::{
     io::Write,
-    os::windows::process::CommandExt,
     process::{ChildStdin, Command, Stdio},
 };
 
@@ -16,12 +15,24 @@ pub(super) struct Restart {
 }
 
 fn prepare(session: Option<ResumePlayback>, adapter: Option<u32>) -> anyhow::Result<ChildStdin> {
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg("--resume-local-session")
-        .stdin(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
+    let executable = std::env::current_exe()?;
+    // The AppImage's private mount disappears when the original process exits.
+    #[cfg(target_os = "linux")]
+    let executable = if std::env::var_os("APPIMAGE").is_some()
+        && let Some(crate::unix_package::InstalledPackage::AppImage { path, .. }) =
+            crate::unix_package::InstalledPackage::detect()
+    {
+        path
+    } else {
+        executable
+    };
+    let mut command = Command::new(executable);
+    command.arg("--resume-local-session").stdin(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
     if let Some(adapter) = adapter {
         command.arg("--adapter").arg(adapter.to_string());
     }
@@ -73,7 +84,7 @@ impl PlayerView {
                 };
                 let Some(next) = next else { return };
                 if let Some((session, adapter, generation, private)) = next {
-                    // Never run CreateProcess or a large pipe write while GPUI
+                    // Never spawn a process or write a large pipe while GPUI
                     // holds a mutable borrow of the window.
                     let ready = cx
                         .background_executor()

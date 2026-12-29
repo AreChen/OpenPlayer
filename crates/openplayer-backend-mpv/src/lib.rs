@@ -2,18 +2,18 @@
 use libmpv2::events::Event;
 mod overlay;
 pub use overlay::measure_overlay;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod isolated;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use isolated::{Mpv, ReadValue as GetData};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use libmpv2::{GetData, Mpv};
 
 /// Only for direct FFI calls on locally constructed contexts.
 pub fn local(mpv: &Mpv) -> &libmpv2::Mpv {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return mpv.local().expect("local mpv context required for FFI");
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     mpv
 }
 use libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF;
@@ -91,13 +91,22 @@ pub fn create_d3d11_player() -> libmpv2::Result<Mpv> {
     primary(Some("d3d11va"), false)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn create_local_worker(direct: bool) -> libmpv2::Result<Mpv> {
-    primary(direct.then_some("d3d11va"), true)
+    primary((cfg!(windows) && direct).then_some("d3d11va"), true)
 }
 
 fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
     let mpv = Mpv::with_initializer(|init| {
+        #[cfg(target_os = "linux")]
+        if confined
+            && std::env::var_os("PULSE_SERVER").as_deref()
+                == Some(std::ffi::OsStr::new("unix:/run/pulse/native"))
+        {
+            // In a sandbox only the PulseAudio-compatible endpoint is mounted.
+            // Skip probing the desktop's private PipeWire configuration first.
+            let _ = init.set_option("ao", "pulse,");
+        }
         if confined {
             for option in [
                 "config",
@@ -326,7 +335,7 @@ pub fn track_count(mpv: &Mpv) -> i64 {
 }
 
 pub fn tracks(mpv: &Mpv) -> Vec<Track> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(tracks) = mpv.remote_tracks() {
         return tracks;
     }
@@ -417,7 +426,7 @@ pub fn poll_events(mpv: &Mpv) -> PlaybackEvents {
 }
 
 pub fn clock(mpv: &Mpv, ended: bool) -> ClockSample {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if mpv.isolated() {
         return mpv.remote_clock(ended).unwrap_or(ClockSample {
             paused: true,

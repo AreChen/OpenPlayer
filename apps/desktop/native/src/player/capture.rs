@@ -15,6 +15,8 @@ use image::{
 use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{ImageFormat, RecordingCodec, RecordingEncoding, RecordingFormat};
 use serde::Deserialize;
+#[cfg(target_os = "linux")]
+mod linux_output;
 mod work;
 pub(in crate::player) use work::cleanup;
 use work::{WorkingFile, reserve_file};
@@ -98,8 +100,8 @@ impl Screenshot {
                 image::RgbaImage::from_raw(width, height, frame.rgba)
                     .context("Invalid enhanced frame")?
             } else {
-                let png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
-                write_screenshot(mpv, &png, ImageFormat::Png, self.subtitles)?;
+                let mut png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
+                write_screenshot(mpv, &mut png, ImageFormat::Png, self.subtitles)?;
                 image::open(&png)?.into_rgba8()
             };
             composite(&mut image, self.overlay.as_ref());
@@ -142,16 +144,16 @@ fn save_original(
     subtitles: bool,
 ) -> Result<PathBuf> {
     ensure_source(mpv, source)?;
-    let file = reserve_file(directory, "OpenPlayer-", format.extension())?;
-    if let Err(error) = write_screenshot(mpv, &file, format, subtitles) {
+    let mut file = reserve_file(directory, "OpenPlayer-", format.extension())?;
+    if let Err(error) = write_screenshot(mpv, &mut file, format, subtitles) {
         if format == ImageFormat::Png {
             return Err(error);
         }
         // Distribution builds can omit the FFmpeg encoder for the requested format.
         let fallback = (|| -> Result<()> {
             ensure_source(mpv, source)?;
-            let png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
-            write_screenshot(mpv, &png, ImageFormat::Png, subtitles)?;
+            let mut png = reserve_file(directory, "OpenPlayer-capture-", "png")?;
+            write_screenshot(mpv, &mut png, ImageFormat::Png, subtitles)?;
             transcode_screenshot(&png, &file, format)
         })();
         fallback.with_context(|| format!("Could not use the image encoder after {error:#}"))?;
@@ -186,13 +188,11 @@ fn transcode_screenshot(png: &Path, output: &Path, format: ImageFormat) -> Resul
 
 fn write_screenshot(
     mpv: &Mpv,
-    file: &WorkingFile,
+    file: &mut WorkingFile,
     format: ImageFormat,
     subtitles: bool,
 ) -> Result<()> {
-    #[cfg(windows)]
-    file.allow_playback(mpv)?;
-    let path = file_path(file)?;
+    let path = file.playback_path(mpv)?;
     // mpv detaches screenshot writing from its core using a copy of these options.
     let fast_compression = match format {
         ImageFormat::Png => Some(("screenshot-png-compression", 2)),
@@ -210,7 +210,8 @@ fn write_screenshot(
     if let Some((name, previous)) = restore {
         let _ = mpv.set_property(name, previous);
     }
-    result.with_context(|| format!("Write {} screenshot with mpv", format.extension()))
+    result.with_context(|| format!("Write {} screenshot with mpv", format.extension()))?;
+    file.collect_playback()
 }
 
 fn ensure_source(mpv: &Mpv, source: &str) -> Result<()> {
@@ -307,13 +308,12 @@ impl Recording {
         encoding: RecordingEncoding,
     ) -> Result<Self> {
         ensure_source(mpv, source)?;
-        let output = reserve_file(
+        let mut output = reserve_file(
             directory,
             "OpenPlayer-recording-",
             source_format(format, encoding).extension(),
         )?;
-        #[cfg(windows)]
-        output.allow_playback(mpv)?;
+        let path = output.playback_path(mpv)?;
         let client = mpv.create_client(None)?;
         let seekable = mpv
             .get_property::<String>("seekable")
@@ -323,11 +323,10 @@ impl Recording {
                 mpv.get_property::<String>("stream-record")?.is_empty(),
                 "A stream recording is already active"
             );
-            mpv.set_property("stream-record", file_path(&output)?)?;
+            mpv.set_property("stream-record", path)?;
             RecordingState::Stream
         } else {
             let start = playback_time(mpv)?;
-            let path = file_path(&output)?;
             let cache = CacheSettings::enable(mpv)?;
             // Start while this demuxer is active. The open-ended dump replies only
             // when stopped, so its command must not wait for that reply.
@@ -410,19 +409,17 @@ impl Recording {
             .as_deref()
             .and_then(Path::parent)
             .context("The recording directory is missing")?;
-        let output = reserve_file(
+        let mut output = reserve_file(
             directory,
             "OpenPlayer-recording-",
             source_format(self.format, self.encoding).extension(),
         )?;
-        #[cfg(windows)]
-        output.allow_playback(mpv)?;
         mpv.command(
             "dump-cache",
             &[
                 &format!("{start:.6}"),
                 &format!("{end:.6}"),
-                file_path(&output)?,
+                output.playback_path(mpv)?,
             ],
         )?;
         Ok(Some(output))
@@ -463,18 +460,20 @@ impl Recording {
             anyhow::bail!("Stop the recording before saving it");
         };
         let live = *live;
-        if let Some(bounded) = bounded.take()
+        if let Some(mut bounded) = bounded.take()
+            && bounded.collect_playback().is_ok()
             && let Some(media) = playable(&bounded)
         {
             return Ok((bounded, media));
         }
-        let file = self
+        let mut file = self
             .output
             .take()
             .context("The recording file is missing")?;
         // Live muxers can finish writing their trailers after stream-record was cleared.
         let deadline = Instant::now() + LIVE_TRAILER_TIMEOUT;
         loop {
+            file.collect_playback()?;
             if let Some(media) = playable(&file) {
                 return Ok((file, media));
             }
@@ -655,6 +654,10 @@ mod tests {
 
     #[test]
     fn captures_all_requested_image_formats_without_overwriting() -> Result<()> {
+        check_image_formats(headless_mpv()?)
+    }
+
+    fn check_image_formats(mpv: Mpv) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let video = directory.path().join("sample.y4m");
         let mut frames = b"YUV4MPEG2 W16 H16 F1:1 Ip A1:1 C420jpeg\n".to_vec();
@@ -663,7 +666,6 @@ mod tests {
             frames.extend([80; 384]);
         }
         fs::write(&video, frames)?;
-        let mpv = headless_mpv()?;
         let source = file_path(&video)?;
         mpv.command("loadfile", &[source])?;
         wait_for(&mpv, || {
@@ -698,12 +700,15 @@ mod tests {
 
     #[test]
     fn seals_a_short_clip_before_loading_another_file() -> Result<()> {
+        check_short_clip(headless_mpv()?)
+    }
+
+    fn check_short_clip(mpv: Mpv) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let source = directory.path().join("sample.wav");
         let replacement = directory.path().join("other.wav");
         write_wave(&source, SAMPLE_RATE)?;
         write_wave(&replacement, SAMPLE_RATE * 2)?;
-        let mpv = headless_mpv()?;
         mpv.set_property("speed", 4.)?;
         let cache_before = CLIP_CACHE
             .iter()
@@ -748,10 +753,13 @@ mod tests {
 
     #[test]
     fn saves_the_continuous_recording_after_the_start_leaves_the_cache() -> Result<()> {
+        check_continuous_recording(headless_mpv()?, false)
+    }
+
+    fn check_continuous_recording(mpv: Mpv, staged: bool) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let source = directory.path().join("sample.wav");
         write_wave(&source, SAMPLE_RATE)?;
-        let mpv = headless_mpv()?;
         mpv.set_property("speed", 4.)?;
         mpv.command("loadfile", &[file_path(&source)?])?;
         wait_for(&mpv, || playback_time(&mpv).is_ok())?;
@@ -771,16 +779,44 @@ mod tests {
         recording.stop(&mpv)?;
 
         let continuous = fs::read(&spool)?;
+        assert_eq!(
+            continuous.is_empty(),
+            staged,
+            "Sandbox import must wait for finish()"
+        );
         let path = recording.finish()?;
         assert!(!spool.exists(), "Temporary recording survived publication");
-        assert!(
-            fs::read(&path)? == continuous,
-            "Expected the continuous spool"
-        );
+        if !staged {
+            assert_eq!(
+                fs::read(&path)?,
+                continuous,
+                "Expected the continuous spool"
+            );
+        }
         let clip = probe_local(&path)?;
         assert!(clip.duration_seconds.is_some_and(|duration| duration >= 5.));
         assert_eq!(fs::read_dir(directory.path())?.count(), 2);
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires OPENPLAYER_TEST_BWRAP=1, bubblewrap and user namespaces"]
+    fn sandboxed_capture_saves_screenshots_and_recordings() -> Result<()> {
+        fn player() -> Result<Mpv> {
+            let (mpv, worker) = crate::player::isolation::playback::headless_worker()?;
+            ensure!(
+                worker.process.output_directory().is_some(),
+                "set OPENPLAYER_TEST_BWRAP=1 to exercise the real sandbox"
+            );
+            mpv.set_property("demuxer-seekable-cache", "yes")?;
+            mpv.set_property("demuxer-max-back-bytes", LOCAL_RECORDING_PREROLL)?;
+            mpv.set_property("pause", true)?;
+            Ok(mpv)
+        }
+        check_image_formats(player()?)?;
+        check_short_clip(player()?)?;
+        check_continuous_recording(player()?, true)
     }
 
     #[test]

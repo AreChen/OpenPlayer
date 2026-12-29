@@ -5,11 +5,14 @@ use anyhow::{Context, Result, ensure};
 use libmpv2_sys as sys;
 use openplayer_isolation::Process;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char, c_void},
     fs::File,
-    os::windows::io::{AsRawHandle, FromRawHandle},
     path::Path,
     sync::{
         Arc, LazyLock, Mutex,
@@ -23,8 +26,14 @@ pub struct Input {
     suffix: String,
 }
 
-type SharedFile = Arc<Mutex<File>>;
-static ACTIVE: LazyLock<Mutex<HashMap<CString, SharedFile>>> = LazyLock::new(Default::default);
+struct SharedFile {
+    file: File,
+    // Windows uses a synchronous file pointer. Linux pread has no shared offset.
+    #[cfg(windows)]
+    position_lock: Mutex<()>,
+}
+
+static ACTIVE: LazyLock<Mutex<HashMap<CString, Arc<SharedFile>>>> = LazyLock::new(Default::default);
 
 pub struct Lease(pub CString);
 
@@ -54,21 +63,29 @@ impl Input {
     /// and is consumed exactly once. No requests originate from the media.
     pub fn receive(self) -> Result<Lease> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        #[cfg(windows)]
         let file = unsafe { File::from_raw_handle(self.handle as _) };
+        #[cfg(target_os = "linux")]
+        let file = openplayer_isolation::receive_file(self.handle)?;
         ensure!(file.metadata()?.is_file(), "invalid media handle");
+        let shared = Arc::new(SharedFile {
+            file,
+            #[cfg(windows)]
+            position_lock: Mutex::new(()),
+        });
         let key = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let url = CString::new(format!("oplocal://media/{key}.{}", self.suffix))?;
         ACTIVE
             .lock()
             .ok()
             .context("media registry unavailable")?
-            .insert(url.clone(), Arc::new(Mutex::new(file)));
+            .insert(url.clone(), shared);
         Ok(Lease(url))
     }
 }
 
 struct Cursor {
-    file: SharedFile,
+    shared: Arc<SharedFile>,
     position: u64,
 }
 
@@ -81,14 +98,17 @@ unsafe extern "C" fn open(
     out: *mut sys::mpv_stream_cb_info,
 ) -> i32 {
     let name = unsafe { CStr::from_ptr(uri) };
-    let Some(file) = ACTIVE
+    let Some(shared) = ACTIVE
         .lock()
         .ok()
         .and_then(|files| files.get(name).cloned())
     else {
         return sys::mpv_error_MPV_ERROR_LOADING_FAILED;
     };
-    let cursor = Box::new(Cursor { file, position: 0 });
+    let cursor = Box::new(Cursor {
+        shared,
+        position: 0,
+    });
     unsafe {
         *out = sys::mpv_stream_cb_info {
             cookie: Box::into_raw(cursor).cast(),
@@ -107,14 +127,36 @@ unsafe extern "C" fn read(cookie: *mut c_void, data: *mut c_char, len: u64) -> i
         return 0;
     }
     let cursor = unsafe { &mut *cookie.cast::<Cursor>() };
-    // The buffer is write-only. ReadFile initializes exactly the returned prefix.
-    let Ok(file) = cursor.file.lock() else {
+    // libmpv's output buffer may be uninitialized. Pass the pointer directly
+    // to the OS and never form a Rust slice over it.
+    let n = unsafe { read_at(cursor, data, len.min(4 << 20) as usize) };
+    if n > 0 {
+        cursor.position += n as u64;
+    }
+    n
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
+    let Ok(offset) = libc::off_t::try_from(cursor.position) else {
         return -1;
     };
+    loop {
+        let n = unsafe { libc::pread(cursor.shared.file.as_raw_fd(), data.cast(), len, offset) };
+        if n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return n as i64;
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
     use windows_sys::Win32::Storage::FileSystem::{FILE_BEGIN, ReadFile, SetFilePointerEx};
-    let handle = file.as_raw_handle();
+    let Ok(_guard) = cursor.shared.position_lock.lock() else {
+        return -1;
+    };
+    let handle = cursor.shared.file.as_raw_handle();
     let mut n = 0;
-    // No Rust reference is created to libmpv's uninitialized output buffer.
     if unsafe {
         SetFilePointerEx(
             handle,
@@ -127,7 +169,7 @@ unsafe extern "C" fn read(cookie: *mut c_void, data: *mut c_char, len: u64) -> i
             ReadFile(
                 handle,
                 data.cast(),
-                len.min(4 << 20) as u32,
+                len as u32,
                 &mut n,
                 std::ptr::null_mut(),
             )
@@ -135,7 +177,6 @@ unsafe extern "C" fn read(cookie: *mut c_void, data: *mut c_char, len: u64) -> i
     {
         return -1;
     }
-    cursor.position += n as u64;
     n as i64
 }
 
@@ -149,12 +190,7 @@ unsafe extern "C" fn seek(cookie: *mut c_void, at: i64) -> i64 {
 
 unsafe extern "C" fn size(cookie: *mut c_void) -> i64 {
     let cursor = unsafe { &*cookie.cast::<Cursor>() };
-    cursor
-        .file
-        .lock()
-        .ok()
-        .and_then(|file| file.metadata().ok())
-        .map_or(-1, |m| m.len() as i64)
+    cursor.shared.file.metadata().map_or(-1, |m| m.len() as i64)
 }
 
 unsafe extern "C" fn close(cookie: *mut c_void) {
@@ -173,4 +209,43 @@ pub fn register(mpv: &super::Mpv) -> Result<()> {
     };
     ensure!(result >= 0, "failed to register the media stream");
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn independent_reads_preserve_the_broker_file_offset() {
+    use std::io::{Seek, SeekFrom};
+
+    let mut file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+    let mut broker = file.try_clone().unwrap();
+    file.seek(SeekFrom::Start(3)).unwrap();
+    let shared = Arc::new(SharedFile { file });
+    let mut first = Cursor {
+        shared: shared.clone(),
+        position: 0,
+    };
+    let mut reopened = Cursor {
+        shared,
+        position: 0,
+    };
+    let read_four = |cursor: &mut Cursor| {
+        let mut bytes = [0_u8; 4];
+        // SAFETY: a live cursor and four writable bytes for this synchronous call.
+        let len = unsafe {
+            read(
+                std::ptr::from_mut(cursor).cast(),
+                bytes.as_mut_ptr().cast(),
+                4,
+            )
+        };
+        assert_eq!(len, 4);
+        bytes
+    };
+    let start = read_four(&mut first);
+    assert_eq!(read_four(&mut reopened), start);
+    assert_eq!(
+        &read_four(&mut first),
+        &include_bytes!("../../Cargo.toml")[4..8]
+    );
+    assert_eq!(broker.stream_position().unwrap(), 3);
 }

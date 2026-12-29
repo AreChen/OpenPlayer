@@ -171,7 +171,16 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
     let mut decoder: Option<SoftwareDecoder> = None;
     let mut lease: Option<Lease> = None;
     loop {
-        match io.recv()? {
+        let request = match io.recv() {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof) =>
+            {
+                return Ok(());
+            }
+            other => other?,
+        };
+        match request {
             #[cfg(test)]
             Request::Check(path) => {
                 io.send(&(
@@ -240,7 +249,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn appcontainer_reads_only_the_granted_fixture_and_releases_on_timeout() -> Result<()> {
+    #[cfg_attr(target_os = "linux", ignore = "run with OPENPLAYER_TEST_BWRAP=1")]
+    fn worker_reads_only_the_granted_fixture_and_releases_on_timeout() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("synthetic.wav");
         let mut data = b"RIFF".to_vec();

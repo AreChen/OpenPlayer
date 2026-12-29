@@ -28,7 +28,7 @@ fn window_frame<T: gpui::ParentElement + gpui::Styled>(root: T, _window: &gpui::
     root
 }
 pub(super) use quick_open::browser_cache_bytes;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod restart;
 mod search_box;
 mod settings_window;
@@ -110,16 +110,16 @@ pub(super) struct PlayerView {
     render_updates: Option<Task<()>>,
     #[cfg(all(test, windows))]
     video_updates: cadence_probe::settings::VideoUpdates,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) video_preparation: Option<super::video::Preparation>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     preparing_video: Option<Task<()>>,
     #[cfg(windows)]
     reveal_on_frame: bool,
     pending_files: Option<opening::PendingFiles>,
     video_adapter: Option<u32>,
     pub(super) controller: Controller,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     access_restart: restart::Restart,
     pub(super) layout_editor: super::settings::layout_editor::State,
     pub(super) preferences: super::settings::PreferencesView,
@@ -352,9 +352,9 @@ impl PlayerView {
             render_updates: None,
             #[cfg(all(test, windows))]
             video_updates: Default::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             video_preparation: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             preparing_video: None,
             #[cfg(windows)]
             reveal_on_frame: false,
@@ -362,7 +362,7 @@ impl PlayerView {
             video_adapter,
             plans: control::plans::Plans::new(&controller.control_profile(), cx),
             control: control::Control::load(controller.control_profile(), mcp_request),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             access_restart: Default::default(),
             controller,
             plugins: plugins::PluginPanel::default(),
@@ -514,7 +514,7 @@ impl PlayerView {
         }
     }
 
-    fn sync_playback_core(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_playback_core(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.should_release_playback_core() {
             self.render_updates = None;
             if let Some(mut renderer) = self.renderer.take() {
@@ -527,7 +527,7 @@ impl PlayerView {
             return;
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if self.preparing_video.is_some() {
                 return;
@@ -570,7 +570,7 @@ impl PlayerView {
             );
             self.install_core(core, window, cx);
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         {
             let core = (|| -> anyhow::Result<_> {
                 let mpv = Arc::new(openplayer_backend_mpv::create_player()?);
@@ -2210,7 +2210,7 @@ impl Render for PlayerView {
                         .child(message.clone()),
                 )
             });
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if self.controller.media_access.notice
             && !modal
             && self.ui.settings.is_none()

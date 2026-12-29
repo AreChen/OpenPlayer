@@ -32,6 +32,42 @@ impl SoftwareRenderer {
     }
 
     pub fn draw(&mut self, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
+        self.draw_with(width, height, packed_bgra)
+    }
+
+    /// Pack directly into the worker's reusable output surface, without
+    /// allocating a temporary frame or copying it into a second buffer.
+    #[cfg(target_os = "linux")]
+    pub fn draw_into(&mut self, width: u32, height: u32, output: &mut [u8]) -> Result<bool> {
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .context("invalid video surface")?;
+        ensure!(len <= output.len(), "video surface too small");
+        let frame = self.draw_with(width, height, |source, stride, row| {
+            for (src, dst) in source
+                .chunks_exact(stride)
+                .zip(output[..len].chunks_exact_mut(row))
+            {
+                for (pixel, target) in src[..row]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<4>().0)
+                {
+                    *target = (u32::from_le_bytes(*pixel) | 0xff00_0000).to_le_bytes();
+                }
+            }
+        })?;
+        Ok(frame.is_some())
+    }
+
+    fn draw_with<T>(
+        &mut self,
+        width: u32,
+        height: u32,
+        pack: impl FnOnce(&[u8], usize, usize) -> T,
+    ) -> Result<Option<T>> {
         let updated = self.render.updated();
         if width == 0 || height == 0 {
             if updated {
@@ -82,7 +118,7 @@ impl SoftwareRenderer {
         })?;
         let source =
             unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast::<u8>(), bytes) };
-        let bgra = packed_bgra(source, stride, row);
+        let bgra = pack(source, stride, row);
         self.dimensions = (width, height);
         Ok(Some(bgra))
     }

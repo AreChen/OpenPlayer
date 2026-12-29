@@ -175,7 +175,7 @@ impl Controller {
             .cloned()
             .unwrap_or_else(|| "system".into());
         self.ui.incognito = stored.get(INCOGNITO).is_some_and(|value| value == "true");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.media_access.restore(&stored);
         self.ui.mouse = MouseBindings::load(stored.get(MOUSE));
         self.ui.hide_delay =

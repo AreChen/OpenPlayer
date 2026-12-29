@@ -28,7 +28,7 @@ pub(super) enum Target {
     Shortcut(String),
     Plugin(String, String, bool),
     Layout(bool),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     MediaAccess,
     #[cfg(windows)]
     Picture(&'static str),
@@ -169,6 +169,8 @@ impl Entry {
         let help_key = match key {
             "design.remember" => "design.rememberHint".into(),
             "settings.playback.controlsIdle" => "preferences.hideHelp".into(),
+            #[cfg(target_os = "linux")]
+            "settings.access.mode" => "settings.access.linuxDescription".into(),
             _ => format!("{key}Description"),
         };
         let help = locale::label(&ui.language, &help_key);
@@ -471,7 +473,7 @@ impl PlayerView {
                 Switch,
             );
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         rows.push(Entry::new(
             ui,
             Playback,
@@ -679,7 +681,7 @@ impl PlayerView {
         self.preferences.invalidate();
         self.preferences.conflict = None;
         match target {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Target::MediaAccess => {
                 return self.request_media_access(value.as_bool(), _window, cx);
             }

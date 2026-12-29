@@ -12,7 +12,7 @@ mod capture;
 mod controller;
 mod frame_read;
 mod interaction;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod isolation;
 mod locale;
 mod media_info;
@@ -52,7 +52,7 @@ const WINDOW_TITLE: &str = "OpenPlayer";
 #[derive(Default)]
 struct Options {
     media: Vec<PathBuf>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     resume: Option<controller::ResumePlayback>,
     packages: Vec<PathBuf>,
     market: Option<String>,
@@ -64,7 +64,7 @@ struct Options {
 
 impl Options {
     fn parse() -> Result<Option<Self>> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if std::env::args_os().nth(1).as_deref()
             == Some(std::ffi::OsStr::new("--resume-local-session"))
         {
@@ -184,7 +184,7 @@ impl Options {
 }
 
 pub fn run() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(openplayer_isolation::WORKER_ARG))
     {
@@ -253,7 +253,7 @@ fn run_player() -> Result<()> {
 
     // Read the same profile once, before early video preparation can spawn the
     // first worker. A running player never changes its worker policy in place.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let (controller, resuming) = {
         let mut controller = Controller::new(Vec::new());
         controller.configure_media_access()?;
@@ -275,6 +275,9 @@ fn run_player() -> Result<()> {
         };
         video::PreparedVideo::start_with_file(options.adapter, stream.is_none(), file)
     });
+    #[cfg(target_os = "linux")]
+    let preparation = (resuming || !options.media.is_empty())
+        .then(|| video::PreparedVideo::start(options.adapter, stream.is_none()));
     let startup_files = (stream.is_none() && !options.media.is_empty()).then(|| {
         player_view::FileRequest::start(
             options
@@ -303,7 +306,7 @@ fn run_player() -> Result<()> {
     app.run(move |cx: &mut App| {
         // A dropdown fits the viewport. Keep it on its existing swap chain.
         gpui_base::set_popups_beyond_window(false, cx);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let controller = Controller::new(Vec::new());
         let launch = window_layout::placement::launch(
             &controller.snapshot().layout,
@@ -361,12 +364,17 @@ fn run_player() -> Result<()> {
                         window,
                         cx,
                     );
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     {
                         player.video_preparation = preparation;
+                        #[cfg(windows)]
                         if resuming {
                             player.begin_file_launch(window, cx);
                         }
+                    }
+                    #[cfg(target_os = "linux")]
+                    if resuming {
+                        player.sync_playback_core(window, cx);
                     }
                     if let Some(address) = stream {
                         player.send("submitStream", serde_json::Value::String(address), cx);

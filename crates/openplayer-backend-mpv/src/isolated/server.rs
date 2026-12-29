@@ -158,7 +158,10 @@ impl Server {
             Operation::Signal(handle) => {
                 let client = self.clients.get_mut(&client).ok_or_else(failed)?;
                 // SAFETY: the broker sends a freshly duplicated event handle.
+                #[cfg(windows)]
                 let signal = unsafe { Signal::receive(handle) };
+                #[cfg(target_os = "linux")]
+                let signal = Signal::receive(handle).map_err(|_| failed())?;
                 client.set_wakeup_callback(move || signal.wake());
             }
             Operation::Close => {

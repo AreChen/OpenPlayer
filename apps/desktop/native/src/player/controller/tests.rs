@@ -149,9 +149,9 @@ fn pending_history_resumes_immediately_and_cannot_refill_a_cleared_list() -> Res
 }
 
 fn headless() -> Result<Mpv> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     return crate::player::isolation::playback::headless();
-    #[cfg(unix)]
+    #[cfg(not(any(windows, target_os = "linux")))]
     Ok(Mpv::with_initializer(|init| {
         init.set_option("vo", "null")?;
         init.set_option("ao", "null")?;
@@ -356,7 +356,76 @@ fn first_local_file_preloads_paused_and_attaches_only_once() -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_sandbox_preserves_queue_without_using_the_network_core() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let path = profile.path().join("clip.mp4");
+    c.open_ordered(vec![path.to_string_lossy().into_owned()], false)?;
+    c.playback_core_failed(
+        anyhow::anyhow!("failed to spawn").context(crate::player::video::WorkerUnavailable),
+    );
+    assert!(!c.awaiting_playback_core() && c.mpv.is_none());
+    let message = crate::player::locale::label(&c.ui.language, "media.linuxWorkerUnavailable");
+    assert!(!message.is_empty());
+    assert_eq!(c.ui.error.as_deref(), Some(message));
+    c.execute(PlaybackCommand::Restart)?;
+    assert!(c.awaiting_playback_core() && c.needs_local_worker());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn switching_local_and_network_requires_a_new_core_in_both_directions() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let network_core = Arc::new(backend::create_player()?);
+    c.mpv = Some(network_core.clone());
+    c.load_at(Media::local("local.y4m".into()), 0.)?;
+    assert!(c.needs_local_worker() && c.awaiting_playback_core());
+    assert!(c.should_release_playback_core());
+    assert!(network_core.get_property::<String>("path").is_err());
+    c.detach_playback_core();
+
+    let worker = Arc::new(headless()?);
+    c.mpv = Some(worker.clone());
+    c.load_at(Media::stream(PUBLIC_STREAM.into(), "Live".into()), 0.)?;
+    assert!(!c.needs_local_worker() && c.awaiting_playback_core());
+    assert!(c.should_release_playback_core());
+    assert!(worker.get_property::<String>("path").is_err());
+    assert!(c.attach_playback_core(worker).is_err());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_loop_skips_streams_audio_and_unseekable_sources() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let mpv = headless()?;
+    c.action("loop", json!("one"))?;
+
+    c.current = Some(Media::stream(PUBLIC_STREAM.into(), "Live".into()));
+    assert!(!c.update_file_loop(&mpv, false)?);
+    assert_eq!(c.file_loops, None);
+    c.current = Some(Media::local("audio.wav".into()));
+    c.ui.audio_only = true;
+    assert!(!c.update_file_loop(&mpv, false)?);
+    assert_eq!(c.file_loops, None);
+
+    // No seekable file in this context. Remember that the controller owns EOF
+    // until a new source is loaded, without modifying mpv's global options.
+    c.current = Some(Media::local("video.y4m".into()));
+    c.ui.audio_only = false;
+    assert!(!c.update_file_loop(&mpv, false)?);
+    assert_eq!(c.file_loops, Some(0));
+    c.clear_media();
+    assert_eq!(c.file_loops, None);
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn local_video_loops_without_polling_and_only_reports_automatic_wraps() -> Result<()> {
     let profile = tempfile::tempdir()?;
@@ -378,6 +447,20 @@ fn local_video_loops_without_polling_and_only_reports_automatic_wraps() -> Resul
         std::thread::sleep(Duration::from_millis(5));
     }
     let remaining = || mpv.get_property::<i64>("remaining-file-loops");
+    #[cfg(target_os = "linux")]
+    if remaining().is_err() {
+        assert_eq!(c.file_loops, Some(0));
+        c.execute(PlaybackCommand::SeekTo(1.7))?;
+        while !c.take_finished_episode() {
+            c.refresh(Instant::now())?;
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "missing fallback EOF notification"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        return Ok(());
+    }
     let initial = remaining()?;
     assert!(initial > 0);
     c.execute(PlaybackCommand::SeekTo(0.))?;
@@ -452,7 +535,7 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     fs::write(&a, &data)?;
     fs::write(&b, data)?;
     let mut controller = Controller::with_storage(profile.path().into(), vec![a, b.clone()]);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let network_core = Arc::new(backend::create_player()?);
         assert!(
@@ -483,6 +566,25 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     assert!(media::same_local_path(Path::new(&path), &b));
     controller.execute(PlaybackCommand::TogglePlayback)?;
     wait_until(&mut controller, |c| !c.ui.playing)?;
+    #[cfg(target_os = "linux")]
+    {
+        let session = controller
+            .restart_snapshot()
+            .context("missing local session")?;
+        let mut restored = test_controller(profile.path())?;
+        restored.resume_after_restart(session)?;
+        attach(&mut restored)?;
+        assert!(
+            restored
+                .mpv
+                .as_ref()
+                .unwrap()
+                .get_property::<bool>("pause")?
+        );
+        wait_until(&mut restored, |c| c.ui.loaded)?;
+        assert!(!restored.ui.playing);
+        assert_eq!(restored.ui.queue_index, Some(1));
+    }
     let paused_at = controller.ui.position;
     controller.execute(PlaybackCommand::FrameForward)?;
     wait_until(&mut controller, |c| {
@@ -510,7 +612,7 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     attach(&mut controller)?;
     wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
     assert_eq!(controller.ui.queue_index, Some(1));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         // A decoder exit must keep the host and its queue intact, and must
         // never retry the failed input on the in-process network backend.
