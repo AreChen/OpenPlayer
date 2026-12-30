@@ -72,10 +72,8 @@ struct Producer {
     queue: ID3D12CommandQueue,
     device: ID3D12Device,
     free: Receiver<Option<Slot>>,
-    pending: SyncSender<Pending>,
-    frames: SyncSender<Result<OutputFrame>>,
+    pending: Option<SyncSender<Result<Pending>>>,
     once: bool,
-    done: bool,
     cadence: Limit,
 }
 
@@ -106,6 +104,42 @@ struct Pending {
     media_seconds: Option<f64>,
 }
 
+fn readbacks(
+    work: Receiver<Result<Pending>>,
+    writer: SyncSender<Result<OutputFrame>>,
+    recycle: SyncSender<Option<Slot>>,
+) {
+    while let Ok(job) = work.recv() {
+        match job.and_then(|mut job| {
+            let rgba = job.slot.read()?;
+            let frame = OutputFrame {
+                size: job.slot.size,
+                rgba,
+                timestamp: job.timestamp,
+                interpolated: job.interpolated,
+                media_seconds: job.media_seconds,
+            };
+            Ok((frame, job.slot))
+        }) {
+            Ok((frame, slot)) => {
+                let _ = writer.try_send(Ok(frame));
+                let _ = recycle.try_send(Some(slot));
+            }
+            Err(error) => {
+                let _ = writer.try_send(Err(error));
+                break;
+            }
+        }
+    }
+    // This worker owns the only sender. Even a full frame queue will
+    // disconnect once drained, without waiting for a paused producer.
+    drop(writer);
+    drop(recycle);
+    for job in work.into_iter().flatten() {
+        let _ = job.slot.retire();
+    }
+}
+
 impl Tap {
     pub(super) fn new(
         device: &ID3D12Device,
@@ -118,37 +152,21 @@ impl Tap {
             "Invalid capture frame rate"
         );
         let depth = if once { 1 } else { 3 };
-        let (pending, work) = mpsc::sync_channel::<Pending>(depth);
+        let (pending, work) = mpsc::sync_channel(depth);
         let (recycle, free) = mpsc::sync_channel(depth);
         let (send, frames) = mpsc::sync_channel(depth);
         for _ in 0..depth {
             recycle.try_send(None).unwrap();
         }
-        let writer = send.clone();
         thread::Builder::new()
             .name("video-output".into())
-            .spawn(move || {
-                while let Ok(mut job) = work.recv() {
-                    // Always retire all submitted jobs, including on cancellation.
-                    let result = job.slot.read().map(|rgba| OutputFrame {
-                        size: job.slot.size,
-                        rgba,
-                        timestamp: job.timestamp,
-                        interpolated: job.interpolated,
-                        media_seconds: job.media_seconds,
-                    });
-                    let _ = writer.try_send(result);
-                    let _ = recycle.try_send(Some(job.slot));
-                }
-            })?;
+            .spawn(move || readbacks(work, send, recycle))?;
         let owner = Arc::new(Mutex::new(Producer {
             queue: queue.clone(),
             device: device.clone(),
             free,
-            pending,
-            frames: send,
+            pending: Some(pending),
             once,
-            done: false,
             cadence: Limit {
                 period: max_fps.map(|n| Duration::from_secs_f64(1. / f64::from(n))),
                 next: None,
@@ -199,7 +217,11 @@ impl Tap {
         let Ok(mut producer) = owner.try_lock() else {
             return;
         };
-        if producer.done || !producer.cadence.accept(timestamp) {
+        let producer = &mut *producer;
+        let Some(pending) = &producer.pending else {
+            return;
+        };
+        if !producer.cadence.accept(timestamp) {
             return;
         }
         let Ok(slot) = producer.free.try_recv() else {
@@ -221,13 +243,14 @@ impl Tap {
             };
             slot.copy(&producer.queue, texture)?;
             // Each submission consumes one free slot. Work can never exceed depth.
-            if let Err(e) = producer.pending.try_send(Pending {
+            if let Err(e) = pending.try_send(Ok(Pending {
                 slot,
                 timestamp,
                 interpolated,
                 media_seconds,
-            }) {
+            })) {
                 let (mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) = e;
+                let job = job?;
                 thread::spawn(move || {
                     let _ = job.slot.retire();
                 });
@@ -236,10 +259,13 @@ impl Tap {
             Ok(())
         })();
         if let Err(e) = result {
-            producer.done = true;
-            let _ = producer.frames.try_send(Err(e));
-        } else {
-            producer.done = producer.once;
+            // Close after the already submitted work even if the error
+            // itself cannot fit. Never wait for the capture client here.
+            if let Some(pending) = producer.pending.take() {
+                let _ = pending.try_send(Err(e));
+            }
+        } else if producer.once {
+            producer.pending = None;
         }
     }
 }
@@ -454,6 +480,38 @@ impl Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_readback_ends_a_full_stream_even_while_the_session_is_live() {
+        for full in [false, true] {
+            let (pending, work) = mpsc::sync_channel(1);
+            let (writer, frames) = mpsc::sync_channel(1);
+            let (recycle, _free) = mpsc::sync_channel(1);
+            let live = Arc::new(());
+            let stream = OutputStream::from_receiver(frames, live.clone(), Arc::downgrade(&live));
+            if full {
+                writer
+                    .try_send(Ok(OutputFrame {
+                        size: [1, 1],
+                        rgba: vec![0; 4],
+                        timestamp: Instant::now(),
+                        interpolated: false,
+                        media_seconds: None,
+                    }))
+                    .unwrap();
+            }
+            pending
+                .try_send(Err(anyhow::anyhow!("readback failed")))
+                .unwrap();
+            drop(pending);
+            readbacks(work, writer, recycle);
+            if full {
+                assert!(stream.poll(Duration::ZERO).unwrap().is_some());
+            }
+            assert!(stream.poll(Duration::ZERO).is_err());
+        }
+    }
+
     #[test]
     fn cap_skips_real_frames_without_catchup_bursts() {
         let start = Instant::now();

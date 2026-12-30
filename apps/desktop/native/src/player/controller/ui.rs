@@ -208,9 +208,9 @@ impl Controller {
             paths
         };
         self.favorite_directories = favorites(FAVORITE_DIRECTORIES);
-        self.favorite_media = favorites(FAVORITE_MEDIA);
-        self.favorite_media
-            .retain(|path| crate::media_paths::is_supported_media_path(path));
+        let mut media = favorites(FAVORITE_MEDIA);
+        media.retain(|path| crate::media_paths::is_supported_media_path(path));
+        *self.favorite_media.paths_mut() = media;
         self.media_browser_options = stored
             .get(MEDIA_BROWSER_OPTIONS)
             .and_then(|value| serde_json::from_str(value).ok())

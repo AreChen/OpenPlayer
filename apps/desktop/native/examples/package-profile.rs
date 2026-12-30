@@ -9,11 +9,37 @@ const PREFERENCES: TableDefinition<&str, &str> = TableDefinition::new("settings_
 const FAVORITES: &str = "mediaFavoriteFiles";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let [_, action, storage, media] = env::args()
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| "expected package-profile <read|seed> STORAGE_DIRECTORY MEDIA_PATH")?;
+    let [_, action, storage, media] = env::args().collect::<Vec<_>>().try_into().map_err(
+        |_| "expected package-profile <read|seed|seed-loop|seed-resume> STORAGE_DIRECTORY MEDIA_PATH",
+    )?;
     let storage = Path::new(&storage);
+    if matches!(action.as_str(), "seed-loop" | "seed-resume") {
+        use openplayer_storage::playback_store::{
+            PlaybackHistoryUpdate, PlaybackSettingsUpdate, PlaybackStore,
+        };
+        let path = storage.join("playback-history.redb");
+        if path.try_exists()? {
+            return Err("playback benchmarks require a fresh profile".into());
+        }
+        let mut store = PlaybackStore::open(path)?;
+        if action == "seed-loop" {
+            store.update_settings(PlaybackSettingsUpdate {
+                loop_mode: Some("one".into()),
+                ..Default::default()
+            })?;
+        } else {
+            // Synthetic prior progress. Playback reads the real duration
+            // from the input and replaces this record on exit.
+            store.remember(PlaybackHistoryUpdate {
+                path: media,
+                name: None,
+                position: 4.6,
+                duration: 30.,
+                updated_at: None,
+            })?;
+        }
+        return Ok(());
+    }
     let playback = Database::open(storage.join("playback-history.redb"))?;
     if action == "seed" {
         seed(&playback, storage, &media)?;

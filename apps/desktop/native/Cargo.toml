@@ -122,6 +122,7 @@ features = [
   "Win32_System_Pipes",
   "Win32_System_DataExchange",
   "Win32_System_Memory",
+  "Win32_System_Performance",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_JobObjects",

@@ -35,6 +35,7 @@ pub struct Control {
 #[derive(Serialize, Deserialize)]
 enum Operation {
     Clock(bool),
+    CaptionSample { speech: bool },
     Tracks,
     Get(String, Kind),
     Set(String, Value),
@@ -50,6 +51,7 @@ enum Operation {
 
 #[derive(Serialize, Deserialize)]
 pub enum Value {
+    CaptionSample(Option<crate::CaptionSample>),
     Clock {
         eof: bool,
         paused: bool,
@@ -313,6 +315,16 @@ impl Mpv {
         };
         (tracks.len() <= crate::MAX_TRACKS as usize)
             .then(|| tracks.into_iter().map(|t| t.0).collect())
+    }
+
+    pub(crate) fn remote_caption_sample(&self, speech: bool) -> Option<crate::CaptionSample> {
+        let Inner::Remote(remote) = &self.0 else {
+            return None;
+        };
+        match remote.call(Operation::CaptionSample { speech }).ok()? {
+            Value::CaptionSample(sample) => sample,
+            _ => None,
+        }
     }
 
     // A single clock sample per poll avoids six synchronous IPC round trips.

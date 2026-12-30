@@ -170,7 +170,7 @@ pub(super) struct Controller {
     #[cfg(windows)]
     compute_gpus: ComputeGpuPreferences,
     favorite_directories: Vec<PathBuf>,
-    favorite_media: Vec<PathBuf>,
+    favorite_media: media::Favorites,
     media_browser_options: BrowserOptions,
     last_media_directory: Option<PathBuf>,
     playback: PlaybackSettings,
@@ -233,7 +233,7 @@ impl Controller {
             #[cfg(windows)]
             compute_gpus: ComputeGpuPreferences::default(),
             favorite_directories: Vec::new(),
-            favorite_media: Vec::new(),
+            favorite_media: media::Favorites::default(),
             media_browser_options: BrowserOptions::default(),
             last_media_directory: None,
             playback: PlaybackSettings::default(),
@@ -918,13 +918,11 @@ impl Controller {
     }
 
     pub(super) fn favorite_media(&self) -> &[PathBuf] {
-        &self.favorite_media
+        self.favorite_media.paths()
     }
 
     pub(super) fn is_media_favorite(&self, path: &Path) -> bool {
-        self.favorite_media
-            .iter()
-            .any(|favorite| media::same_local_path(favorite, path))
+        self.favorite_media.contains(path)
     }
 
     pub(super) fn toggle_favorite_directory(&mut self, directory: PathBuf) {
@@ -942,7 +940,7 @@ impl Controller {
             return;
         }
         let (favorites, key) = if is_media {
-            (&mut self.favorite_media, preferences::FAVORITE_MEDIA)
+            (self.favorite_media.paths_mut(), preferences::FAVORITE_MEDIA)
         } else {
             (
                 &mut self.favorite_directories,

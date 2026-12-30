@@ -2,6 +2,11 @@
 use super::*;
 use openplayer_backend_mpv::Mpv;
 
+#[cfg(windows)]
+mod memory;
+#[cfg(windows)]
+pub(super) use memory::MemoryMonitor;
+
 const INTERVAL: Duration = Duration::from_millis(800);
 
 pub(super) struct DecodeStats {
@@ -142,13 +147,10 @@ impl PlayerView {
             .text_size(px(if compact { 11. } else { 12. }))
             .line_height(px(if compact { 16. } else { 18. }))
             .child(title);
-        let Some(stats) = &self.decode_stats else {
-            return panel;
-        };
-        let cell = |key: &str, value: String| {
+        let cell = |key: &str, value: SharedString| {
             let color = match key {
                 "monitor.videoRate" | "monitor.audioRate" => p.accent,
-                "plugins.drops" if value != "0" && value != "—" => p.danger,
+                "plugins.drops" if &*value != "0" && &*value != "—" => p.danger,
                 _ => p.text,
             };
             div()
@@ -167,8 +169,17 @@ impl PlayerView {
                         .child(value),
                 )
         };
-        let row = |[(a, av), (b, bv)]: [(&str, String); 2]| {
+        let shared_row = |[(a, av), (b, bv)]: [(&str, SharedString); 2]| {
             div().flex().gap_4().child(cell(a, av)).child(cell(b, bv))
+        };
+        let row =
+            |values: [(&str, String); 2]| shared_row(values.map(|(key, text)| (key, text.into())));
+        #[cfg(windows)]
+        if let Some(memory) = &self.memory_monitor {
+            panel = panel.children(memory.rows.iter().cloned().map(shared_row));
+        }
+        let Some(stats) = &self.decode_stats else {
+            return panel;
         };
         let codec = |kind: &str| {
             ui.tracks
@@ -218,22 +229,26 @@ impl PlayerView {
             && let Some(renderer) = &self.renderer
         {
             if let Some(source) = renderer.source_label() {
-                panel = panel.child(cell("monitor.color", source));
+                panel = panel.child(cell("monitor.color", source.into()));
             }
             if let Some(output) = renderer.output_label() {
                 panel = panel.child(cell("settings.picture.output", output.into()));
             }
             if ui.advancing
-                && let Some(report) = renderer.report()
+                && let Some(rows) = renderer.monitor_rows()
             {
-                let count = ((height - 245.) / 18.).clamp(0., 7.) as usize;
+                let memory_height = self
+                    .memory_monitor
+                    .as_ref()
+                    .map_or(0., |m| m.rows.len() as f32 * 18.);
+                let count = ((height - 245. - memory_height) / 18.).max(0.) as usize;
                 panel = panel.child(
                     div()
                         .border_t_1()
                         .border_color(p.line)
                         .mt_1()
                         .pt_1()
-                        .children(report.rows().into_iter().take(count).map(row)),
+                        .children(rows.iter().take(count).cloned().map(shared_row)),
                 );
             }
         }

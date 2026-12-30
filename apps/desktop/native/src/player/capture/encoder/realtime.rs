@@ -2,30 +2,27 @@
 //! uncompressed history. Only the selected audio track is read at mux time.
 use super::filter::{self, Child, Mode};
 use super::{Encoder, FFMPEG, HARDWARE, rgba::Matroska};
-use crate::player::capture::WorkingFile;
 use crate::player::capture::{
-    Recording, SavedRecording, captions::RecordingCaptions, playable, reserve_file,
+    Captions, OutputStream, Recording, SavedRecording, WorkingFile, buffers::Sample,
+    captions::RecordingCaptions, playable, reserve_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use openplayer_backend_mpv::Mpv;
 use openplayer_plugin_sdk::{
     RecordingAcceleration, RecordingCodec, RecordingEncoding, RecordingFormat,
 };
-use openplayer_video_effects::{OutputFrame, OutputStream};
 use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-
-use crate::player::capture::Captions;
 
 pub(in crate::player) struct EnhancedRecording {
     stop: Arc<AtomicBool>,
@@ -262,36 +259,35 @@ fn record(
     // NVENC/QSV startup may take several frame intervals. Keep only a bounded
     // burst in memory while probing. Backpressure must never block playback.
     let (send, recv) = mpsc::sync_channel::<Sample>(48);
-    let buffered = AtomicUsize::new(0);
     let child = Mutex::new(None);
     thread::scope(|scope| {
         let pipe = &child;
-        let bytes = &buffered;
-        let writer = scope.spawn(move || encode(binary, path, encoding, recv, bytes, pipe));
+        let writer = scope.spawn(move || encode(binary, path, encoding, recv, pipe));
         let mut failure = None;
         while !stop.load(Ordering::Acquire) && !writer.is_finished() {
-            let frame = match stream.poll(Duration::from_millis(50)) {
-                Ok(Some(frame)) => frame,
+            let next = stream.poll(captions.as_ref());
+            // Stop can arrive during the blocking read. Subsequent redraws
+            // have no recording clock and a closing tap can return EOF.
+            if stop.load(Ordering::Acquire) {
+                #[cfg(test)]
+                if let Ok(Some(sample)) = &next {
+                    eprintln!(
+                        "CADENCE recording stopped during read, pts={:?}",
+                        sample.frame.media_seconds
+                    );
+                }
+                break;
+            }
+            let sample = match next {
+                Ok(Some(sample)) => sample,
                 Ok(None) => continue,
                 Err(e) => {
                     failure = Some(e);
                     break;
                 }
             };
-            let overlay = captions
-                .as_ref()
-                .and_then(|layer| layer.lock().ok()?.clone());
-            let sample = Sample { frame, overlay };
-            let n = sample.bytes();
-            if buffered.load(Ordering::Acquire).saturating_add(n) > 128 * 1024 * 1024
-                && buffered.load(Ordering::Relaxed) > 0
-            {
-                continue;
-            }
-            buffered.fetch_add(n, Ordering::AcqRel);
-            if send.try_send(sample).is_err() {
-                buffered.fetch_sub(n, Ordering::AcqRel);
-            }
+            // A rejected sample immediately returns its frame to the pool.
+            let _ = send.try_send(sample);
         }
         drop(stream);
         drop(send);
@@ -318,15 +314,40 @@ fn record(
     })
 }
 
-struct Sample {
-    frame: OutputFrame,
-    overlay: Option<Arc<image::RgbaImage>>,
+#[derive(Default)]
+struct RecordingClock {
+    first: Option<f64>,
+    last_ms: Option<u64>,
 }
 
-impl Sample {
-    fn bytes(&self) -> usize {
-        self.frame.rgba.len() + self.overlay.as_ref().map_or(0, |s| s.as_raw().len())
+impl RecordingClock {
+    // A redraw or a transiently unavailable mpv clock does not invalidate
+    // earlier frames. Keep the real media timeline for the audio mux.
+    fn advance(&mut self, pts: Option<f64>) -> Option<u64> {
+        let pts = pts.filter(|t| t.is_finite())?;
+        let start = *self.first.get_or_insert(pts);
+        let ms = ((pts - start) * 1000.).round() as u64;
+        if self.last_ms.is_some_and(|last| ms <= last) || ms == u64::MAX {
+            return None;
+        }
+        self.last_ms = Some(ms);
+        Some(ms)
     }
+}
+
+#[test]
+fn enhanced_recording_ignores_untimed_redraws_without_shifting_audio() {
+    let mut clock = RecordingClock::default();
+    assert_eq!(clock.advance(None), None);
+    assert_eq!(clock.advance(Some(f64::NAN)), None);
+    assert_eq!(clock.advance(Some(6.25)), Some(0));
+    assert_eq!(clock.advance(Some(6.2501)), None);
+    assert_eq!(clock.advance(Some(6.20)), None);
+    assert_eq!(clock.advance(None), None);
+    assert_eq!(clock.advance(Some(6.35)), Some(100));
+    assert_eq!(clock.advance(None), None);
+    assert_eq!(clock.first, Some(6.25));
+    assert_eq!(clock.last_ms, Some(100));
 }
 
 fn encode(
@@ -334,7 +355,6 @@ fn encode(
     path: WorkingFile,
     encoding: RecordingEncoding,
     recv: mpsc::Receiver<Sample>,
-    buffered: &AtomicUsize,
     process: &Mutex<Option<Process>>,
 ) -> Result<Video> {
     // Close the child before WorkingFile tries to remove a failed recording on Windows.
@@ -387,52 +407,42 @@ fn encode(
     let mut input = child.0.stdin.take();
     *process.lock().unwrap() = Some(child);
     let mut writer = None;
-    let mut first = None;
-    let mut last = None;
+    let mut clock = RecordingClock::default();
     let mut count = 0u64;
     let mut generated = 0u64;
     let mut size = [0, 0];
     let mut captions = RecordingCaptions::default();
-    for sample in recv {
-        buffered.fetch_sub(sample.bytes(), Ordering::AcqRel);
-        let Sample { frame, overlay } = sample;
-        let pts = frame.media_seconds.context("Missing output timestamp")?;
-        let start = *first.get_or_insert(pts);
-        let ms = ((pts - start) * 1000.).round() as u64;
-        if last.is_some_and(|n| n >= ms) {
+    for mut sample in recv {
+        let frame = &mut sample.frame;
+        let Some(ms) = clock.advance(frame.media_seconds) else {
             continue;
-        }
+        };
         if let Some(pipe) = input.take() {
             size = frame.size;
             writer = Some(Matroska::new(pipe, size)?);
         }
-        if overlay.is_none() {
+        let [w, h] = frame.size;
+        if let Some(layer) = &sample.overlay {
+            // The direct FFmpeg path above always discards alpha in yuv420p.
+            // Keep the opaque surface for resizing and all screenshot formats.
+            captions.apply(&mut frame.rgba, (w, h), layer, frame.size != size);
+        } else {
             captions = RecordingCaptions::default();
         }
-        let rgba = if frame.size == size && overlay.is_none() {
-            frame.rgba
+        let sink = writer.as_mut().context("Missing encoder")?;
+        if frame.size == size {
+            sink.frame(ms, &frame.rgba)?;
         } else {
-            let [w, h] = frame.size;
-            let mut image =
-                image::RgbaImage::from_raw(w, h, frame.rgba).context("Invalid output")?;
-            if let Some(layer) = overlay {
-                captions.apply(&mut image, &layer);
-            }
-            if frame.size != size {
-                image = image::imageops::resize(
-                    &image,
-                    size[0],
-                    size[1],
-                    image::imageops::FilterType::Triangle,
-                );
-            }
-            image.into_raw()
-        };
-        writer
-            .as_mut()
-            .context("Missing encoder")?
-            .frame(ms, &rgba)?;
-        last = Some(ms);
+            let image = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, &frame.rgba[..])
+                .context("Invalid output")?;
+            let resized = image::imageops::resize(
+                &image,
+                size[0],
+                size[1],
+                image::imageops::FilterType::Triangle,
+            );
+            sink.frame(ms, resized.as_raw())?;
+        }
         count += 1;
         generated += u64::from(frame.interpolated);
     }
@@ -446,13 +456,13 @@ fn encode(
     child.finish(&AtomicBool::new(false), Duration::from_secs(30))?;
     // The raw stream has millisecond ticks and no nominal frame duration.
     // Bound muxed audio by the final real presentation time plus one tick.
-    let duration = (last.unwrap_or(0) + 1) as f64 / 1000.;
+    let duration = (clock.last_ms.unwrap_or(0) + 1) as f64 / 1000.;
     #[cfg(test)]
     eprintln!("CADENCE encoded {name} frames={count} generated={generated} seconds={duration:.3}");
     let _ = generated;
     Ok(Video {
         path,
-        start: first.unwrap_or_default(),
+        start: clock.first.unwrap_or_default(),
         duration,
         encoder: name,
     })

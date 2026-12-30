@@ -15,6 +15,34 @@ fn test_controller(directory: &Path) -> Result<Controller> {
 }
 
 #[test]
+fn media_favorite_index_follows_toggles_and_profile_reload() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path();
+    let a = root.join("第一集.mp4");
+    let b = root.join("Clip.mkv");
+    let alias = root.join("CLIP.MKV");
+    let mut player = test_controller(root)?;
+    assert!(!player.is_media_favorite(&a));
+    player.toggle_favorite_media(a.clone());
+    assert!(player.is_media_favorite(&a));
+    player.toggle_favorite_media(b.clone());
+    assert!(player.is_media_favorite(&alias));
+    assert_eq!(player.favorite_media(), [a.clone(), b.clone()]);
+    drop(player);
+    let mut player = test_controller(root)?;
+    assert_eq!(player.favorite_media(), [a.clone(), b.clone()]);
+    assert!(player.is_media_favorite(&alias));
+    player.toggle_favorite_media(alias.clone());
+    assert!(!player.is_media_favorite(&b));
+    player.toggle_favorite_directory(root.to_owned());
+    assert!(player.is_media_favorite(&a));
+    player.toggle_favorite_media(a.clone());
+    assert!(player.favorite_media().is_empty());
+    assert!(!player.is_media_favorite(&a));
+    Ok(())
+}
+
+#[test]
 fn media_errors_show_localized_guidance_instead_of_raw_mpv_codes() -> Result<()> {
     use crate::player::locale::{LANGUAGES, label};
     use libmpv2::{Error::Raw, mpv_error};

@@ -19,6 +19,10 @@ use std::{
 };
 use tokio::sync::mpsc::{self, Receiver};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
+use windows::{Win32::Graphics::Dxgi::IDXGIDevice3, core::Interface};
+
+mod reclamation;
+use reclamation::Reclamation;
 
 #[derive(Serialize, Deserialize)]
 struct Start {
@@ -36,6 +40,7 @@ enum Render {
     Draw(Option<usize>),
     Skip,
     Present,
+    Idle,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +55,7 @@ struct Decoder {
     server: Server,
     shared: Option<SharedTexture>,
     device: ID3D11Device,
+    reclaim: Reclamation,
 }
 
 impl Decoder {
@@ -63,19 +69,13 @@ impl Decoder {
         });
         let server = Server::new(mpv.clone())?;
         let (device, _) = create_device(start.adapter)?;
-        let (render, mut updates) = RenderContext::new(mpv, &device)?;
-        std::thread::Builder::new()
-            .name("render-notify".into())
-            .spawn(move || {
-                while updates.blocking_recv().is_some() {
-                    signal.wake()
-                }
-            })?;
+        let render = RenderContext::new_worker(mpv, &device, signal)?;
         Ok(Self {
             render,
             server,
             shared: None,
             device,
+            reclaim: Reclamation::default(),
         })
     }
 
@@ -92,6 +92,7 @@ impl Decoder {
                     // SAFETY: only the broker sends graphics handles. Each new
                     // handle is consumed by the first draw after resize.
                     self.shared = Some(unsafe { SharedTexture::receive(&self.device, handle) }?);
+                    self.reclaim.changed();
                 }
                 self.shared
                     .as_ref()
@@ -100,8 +101,27 @@ impl Decoder {
             }
             Render::Skip => self.render.skip_frame()?,
             Render::Present => self.render.report_swap(),
+            Render::Idle => self.release_unused_buffers(true),
         }
         Ok(Reply::Done)
+    }
+
+    fn release_unused_buffers(&mut self, idle: bool) {
+        if !self.reclaim.due(idle) {
+            return;
+        }
+        // Only touch the decoder's own device on its render thread, outside
+        // mpv_render_context_render and after releasing the keyed mutex. The
+        // broker can already display this frame while the driver frees caches.
+        if let Ok(dxgi) = self.device.cast::<IDXGIDevice3>()
+            && let Ok(context) = unsafe { self.device.GetImmediateContext() }
+        {
+            unsafe {
+                context.ClearState();
+                context.Flush();
+                dxgi.Trim();
+            }
+        }
     }
 }
 
@@ -148,12 +168,23 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
     let mut decoder = decoder?;
     while let Ok(message) = io.recv::<Message<Render>>() {
         match message {
-            Message::Control(request) => decoder.server.dispatch(request, io)?,
-            // Swap reports are ordered with the following draw but carry no
-            // data back to the caller. Avoid another round trip for each frame.
-            Message::Render(Render::Present) => decoder.render.report_swap(),
+            Message::Control(request) => {
+                let events = decoder.server.dispatch_with_events(request, io)?;
+                if decoder.shared.is_some() {
+                    decoder.reclaim.observe(&events);
+                }
+            }
+            // Notifications are ordered with the next draw but have no reply.
+            Message::Render(request @ (Render::Present | Render::Idle)) => {
+                decoder.execute(request)?;
+            }
             Message::Render(request) => {
-                io.send(&decoder.execute(request).map_err(|e| format!("{e:#}")))?
+                let drew = matches!(request, Render::Draw(_));
+                let reply = decoder.execute(request).map_err(|e| format!("{e:#}"));
+                io.send(&reply)?;
+                if drew && reply.is_ok() {
+                    decoder.release_unused_buffers(false);
+                }
             }
         }
     }
@@ -177,6 +208,13 @@ pub(in crate::player) struct Remote {
 }
 
 impl Remote {
+    fn notify(&self, notification: Render) {
+        debug_assert!(matches!(notification, Render::Idle | Render::Present));
+        let _ = self.worker.with_pipe(Duration::from_secs(5), |io| {
+            io.send(&Message::Render(notification))
+        });
+    }
+
     fn request(&self, request: Render) -> Result<Reply> {
         self.worker
             .request::<Result<Reply, String>>(&Message::Render(request))?
@@ -192,7 +230,7 @@ impl Remote {
         Ok(None)
     }
 
-    fn draw(&self, target: &ID3D11Texture2D) -> Result<()> {
+    fn draw(&self, target: &ID3D11Texture2D, wait: Option<&mut Option<Duration>>) -> Result<()> {
         self.frame.set(None);
         self.effect_target.set(None);
         let mut shared = self.shared.borrow_mut();
@@ -206,10 +244,14 @@ impl Remote {
             None
         };
         let result = self.request(Render::Draw(new)).and_then(|_| {
+            let timer = wait.map(|out| (out, Instant::now()));
             shared
                 .as_ref()
                 .context("missing texture")?
                 .consume(|texture| {
+                    if let Some((out, start)) = timer {
+                        *out = Some(start.elapsed());
+                    }
                     unsafe { self.context.CopyResource(target, texture) };
                     Ok(())
                 })
@@ -343,19 +385,30 @@ impl Renderer {
         }
     }
     pub(in crate::player) fn draw(&self, target: &ID3D11Texture2D) -> Result<()> {
+        self.draw_timed(target, None)
+    }
+    pub(in crate::player) fn draw_timed(
+        &self,
+        target: &ID3D11Texture2D,
+        wait: Option<&mut Option<Duration>>,
+    ) -> Result<()> {
         match self {
             Self::Local(renderer) => renderer.draw(target),
-            Self::Worker(remote) => remote.draw(target),
+            Self::Worker(remote) => remote.draw(target, wait),
         }
     }
+    /// One-way, only when the host has finished polling a paused video.
+    /// No worker timer or further UI wakeups are needed to retire a seek.
+    pub(in crate::player) fn idle(&self) {
+        if let Self::Worker(remote) = self {
+            remote.notify(Render::Idle);
+        }
+    }
+
     pub(in crate::player) fn report_swap(&self) {
         match self {
             Self::Local(renderer) => renderer.report_swap(),
-            Self::Worker(remote) => {
-                let _ = remote.worker.with_pipe(Duration::from_secs(5), |io| {
-                    io.send(&Message::Render(Render::Present))
-                });
-            }
+            Self::Worker(remote) => remote.notify(Render::Present),
         }
     }
 }

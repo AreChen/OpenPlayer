@@ -91,7 +91,22 @@ impl Server {
     }
 
     pub fn dispatch(&mut self, request: Control, pipe: &mut Pipe) -> anyhow::Result<()> {
-        pipe.send(&self.execute(request).map_err(code))
+        self.dispatch_with_events(request, pipe).map(drop)
+    }
+
+    /// Let a renderer react to the same events the controller received.
+    /// No second event client, synchronous property read or extra IPC.
+    pub fn dispatch_with_events(
+        &mut self,
+        request: Control,
+        pipe: &mut Pipe,
+    ) -> anyhow::Result<Vec<Change>> {
+        let reply = self.execute(request).map_err(code);
+        pipe.send(&reply)?;
+        Ok(match reply {
+            Ok(Value::Changes(changes)) => changes,
+            _ => Vec::new(),
+        })
     }
 
     fn execute(&mut self, Control { client, op }: Control) -> Result<Value> {
@@ -101,6 +116,11 @@ impl Server {
             self.clients.get(&client).ok_or_else(failed)?
         };
         match op {
+            Operation::CaptionSample { speech } => {
+                return Ok(Value::CaptionSample(crate::read_caption_sample(
+                    mpv, speech,
+                )));
+            }
             Operation::Tracks => return track_snapshot(crate::read_tracks(&self.mpv)),
             Operation::Clock(ended) => {
                 let sample = crate::clock(&self.mpv, ended);

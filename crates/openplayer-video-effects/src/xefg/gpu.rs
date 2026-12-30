@@ -560,11 +560,11 @@ impl Commands {
                 slot.timed = false;
             }
             if let Some(clock) = &mut self.clock {
-                clock.recent_ms = None;
+                clock.sample_ms = None;
             }
             self.profile = requested;
         }
-        self.clock.as_ref().and_then(|clock| clock.recent_ms)
+        self.clock.as_mut().and_then(|clock| clock.sample_ms.take())
     }
 
     fn consumer_fence(&self) -> &ID3D12Fence {

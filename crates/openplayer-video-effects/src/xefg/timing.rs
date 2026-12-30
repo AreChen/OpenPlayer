@@ -11,7 +11,7 @@ pub(super) struct Clock {
     heap: ID3D12QueryHeap,
     readback: ID3D12Resource,
     hz: u64,
-    pub(super) recent_ms: Option<f64>,
+    pub(super) sample_ms: Option<f64>,
     total_us: f64,
     max_us: f64,
     samples: u32,
@@ -68,7 +68,7 @@ impl Clock {
             heap: heap.context("missing query heap")?,
             readback: readback.context("missing readback")?,
             hz,
-            recent_ms: None,
+            sample_ms: None,
             total_us: 0.,
             max_us: 0.,
             samples: 0,
@@ -125,10 +125,9 @@ impl Clock {
             return;
         };
         let us = delta as f64 * 1_000_000. / self.hz as f64;
-        self.recent_ms = Some(
-            self.recent_ms
-                .map_or(us / 1000., |average| average * 0.85 + us * 0.00015),
-        );
+        // Consume each completed query exactly once. Averaging here would hide
+        // the tail and count a previous frame again when a queue sits idle.
+        self.sample_ms = Some(us / 1000.);
         if !super::abi::tracing_enabled() {
             return;
         }

@@ -1,8 +1,8 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -29,6 +29,43 @@ pub(super) fn mpv_path(path: String) -> String {
 
 pub(super) fn same_local_path(left: &Path, right: &Path) -> bool {
     left == right || path_key(left) == path_key(right)
+}
+
+// Keep the persisted order and duplicates intact. Only build the lookup
+// sets on first use by the browser, never when just starting playback.
+#[derive(Default)]
+pub(super) struct Favorites {
+    paths: Vec<PathBuf>,
+    index: OnceLock<FavoriteIndex>,
+}
+
+struct FavoriteIndex {
+    exact: HashSet<PathBuf>,
+    aliases: HashSet<String>,
+}
+
+impl Favorites {
+    pub(super) fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub(super) fn paths_mut(&mut self) -> &mut Vec<PathBuf> {
+        self.index.take();
+        &mut self.paths
+    }
+
+    pub(super) fn contains(&self, path: &Path) -> bool {
+        if self.paths.is_empty() {
+            return false;
+        }
+        // Path equality and mpv's normalized key are separate conditions
+        // in same_local_path (e.g. redundant trailing directory separators).
+        let index = self.index.get_or_init(|| FavoriteIndex {
+            exact: self.paths.iter().cloned().collect(),
+            aliases: self.paths.iter().map(|p| path_key(p)).collect(),
+        });
+        index.exact.contains(path) || index.aliases.contains(&path_key(path))
+    }
 }
 
 /// A slow disk may still be finishing the previous read. Keep one scan in
@@ -224,6 +261,74 @@ mod tests {
     use openplayer_media::Media;
 
     use super::*;
+
+    #[test]
+    fn favorite_lookup_preserves_path_and_alias_equality_including_duplicates() {
+        let root = std::env::temp_dir();
+        let movie = root.join("Show").join("第一集.mp4");
+        let mut favorites = Favorites::default();
+        favorites.paths_mut().extend([movie.clone(), movie.clone()]);
+        let paths = [
+            movie.clone(),
+            movie.join(""),
+            root.join("Show").join(".").join("第一集.mp4"),
+            root.join("show").join("第一集.MP4"),
+            root.join("show").join("第二集.MP4"),
+            #[cfg(windows)]
+            PathBuf::from(movie.to_string_lossy().replace('\\', "/")),
+        ];
+        for _ in 0..2 {
+            for path in &paths {
+                assert_eq!(favorites.contains(path), same_local_path(&movie, path));
+            }
+            favorites.paths_mut().pop();
+        }
+        assert!(!favorites.contains(&movie));
+    }
+
+    #[test]
+    #[ignore = "Compare visible-card lookups against the original linear search"]
+    fn measure_browser_favorites() {
+        use std::hint::black_box;
+        let root = std::env::temp_dir().join("归档 2026");
+        let movie = |i: usize| root.join(format!("playback-demo-{i:04}-long-name-1080p.mp4"));
+        let visible: Vec<_> = (0..20).map(movie).collect();
+        for count in [100, 500] {
+            let mut favorites = Favorites::default();
+            favorites.paths_mut().extend((20..20 + count).map(movie));
+            let start = Instant::now();
+            assert!(!favorites.contains(&visible[0]));
+            let first_lookup = start.elapsed();
+            let mut times = [Vec::new(), Vec::new()];
+            for round in 0..23 {
+                for mode in [round % 2, 1 - round % 2] {
+                    let start = Instant::now();
+                    let hits = black_box(&visible)
+                        .iter()
+                        .filter(|p| {
+                            if mode == 0 {
+                                favorites.paths().iter().any(|f| same_local_path(f, p))
+                            } else {
+                                favorites.contains(p)
+                            }
+                        })
+                        .count();
+                    let elapsed = start.elapsed();
+                    assert_eq!(hits, 0);
+                    if round >= 3 {
+                        times[mode].push(elapsed);
+                    }
+                }
+            }
+            let [linear, indexed] = times.map(|mut v| {
+                v.sort_unstable();
+                v[v.len() / 2]
+            });
+            eprintln!(
+                "browser favorites={count} visible=20 first_lookup={first_lookup:?} linear_median={linear:?} indexed_median={indexed:?}"
+            );
+        }
+    }
 
     #[test]
     fn only_current_media_can_deliver_sidecar_results() {

@@ -26,14 +26,7 @@ pub struct Input {
     suffix: String,
 }
 
-struct SharedFile {
-    file: File,
-    // Windows uses a synchronous file pointer. Unix pread has no shared offset.
-    #[cfg(windows)]
-    position_lock: Mutex<()>,
-}
-
-static ACTIVE: LazyLock<Mutex<HashMap<CString, Arc<SharedFile>>>> = LazyLock::new(Default::default);
+static ACTIVE: LazyLock<Mutex<HashMap<CString, Arc<File>>>> = LazyLock::new(Default::default);
 
 pub struct Lease(pub CString);
 
@@ -68,11 +61,7 @@ impl Input {
         #[cfg(unix)]
         let file = openplayer_isolation::receive_file(self.handle)?;
         ensure!(file.metadata()?.is_file(), "invalid media handle");
-        let shared = Arc::new(SharedFile {
-            file,
-            #[cfg(windows)]
-            position_lock: Mutex::new(()),
-        });
+        let shared = Arc::new(file);
         let key = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let url = CString::new(format!("oplocal://media/{key}.{}", self.suffix))?;
         ACTIVE
@@ -85,7 +74,7 @@ impl Input {
 }
 
 struct Cursor {
-    shared: Arc<SharedFile>,
+    shared: Arc<File>,
     position: u64,
 }
 
@@ -142,7 +131,7 @@ unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
         return -1;
     };
     loop {
-        let n = unsafe { libc::pread(cursor.shared.file.as_raw_fd(), data.cast(), len, offset) };
+        let n = unsafe { libc::pread(cursor.shared.as_raw_fd(), data.cast(), len, offset) };
         if n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             return n as i64;
         }
@@ -151,33 +140,40 @@ unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
 
 #[cfg(windows)]
 unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_BEGIN, ReadFile, SetFilePointerEx};
-    let Ok(_guard) = cursor.shared.position_lock.lock() else {
-        return -1;
+    use windows_sys::Win32::{
+        Foundation::ERROR_HANDLE_EOF,
+        Storage::FileSystem::ReadFile,
+        System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0},
     };
-    let handle = cursor.shared.file.as_raw_handle();
+    let mut at = OVERLAPPED {
+        Anonymous: OVERLAPPED_0 {
+            Anonymous: OVERLAPPED_0_0 {
+                Offset: cursor.position as u32,
+                OffsetHigh: (cursor.position >> 32) as u32,
+            },
+        },
+        ..Default::default()
+    };
     let mut n = 0;
+    // SAFETY: Process::open_input duplicates a synchronous File::open disk
+    // handle. ReadFile consumes this explicit offset before returning. No
+    // cursor relies on the shared file pointer, even across concurrent opens.
     if unsafe {
-        SetFilePointerEx(
-            handle,
-            cursor.position as i64,
-            std::ptr::null_mut(),
-            FILE_BEGIN,
+        ReadFile(
+            cursor.shared.as_raw_handle(),
+            data.cast(),
+            len as u32,
+            &mut n,
+            &mut at,
         )
-    } == 0
-        || unsafe {
-            ReadFile(
-                handle,
-                data.cast(),
-                len as u32,
-                &mut n,
-                std::ptr::null_mut(),
-            )
-        } == 0
+    } != 0
     {
-        return -1;
+        i64::from(n)
+    } else if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_HANDLE_EOF as i32) {
+        0
+    } else {
+        -1
     }
-    n as i64
 }
 
 unsafe extern "C" fn seek(cookie: *mut c_void, at: i64) -> i64 {
@@ -190,7 +186,7 @@ unsafe extern "C" fn seek(cookie: *mut c_void, at: i64) -> i64 {
 
 unsafe extern "C" fn size(cookie: *mut c_void) -> i64 {
     let cursor = unsafe { &*cookie.cast::<Cursor>() };
-    cursor.shared.file.metadata().map_or(-1, |m| m.len() as i64)
+    cursor.shared.metadata().map_or(-1, |m| m.len() as i64)
 }
 
 unsafe extern "C" fn close(cookie: *mut c_void) {
@@ -211,15 +207,16 @@ pub fn register(mpv: &super::Mpv) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[test]
-fn independent_reads_preserve_the_broker_file_offset() {
+fn reopened_inputs_read_independently() {
     use std::io::{Seek, SeekFrom};
 
     let mut file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+    #[cfg(target_os = "linux")]
     let mut broker = file.try_clone().unwrap();
     file.seek(SeekFrom::Start(3)).unwrap();
-    let shared = Arc::new(SharedFile { file });
+    let shared = Arc::new(file);
     let mut first = Cursor {
         shared: shared.clone(),
         position: 0,
@@ -247,5 +244,19 @@ fn independent_reads_preserve_the_broker_file_offset() {
         &read_four(&mut first),
         &include_bytes!("../../Cargo.toml")[4..8]
     );
+    #[cfg(target_os = "linux")]
     assert_eq!(broker.stream_position().unwrap(), 3);
+    let mut byte = 0u8;
+    for offset in [include_bytes!("../../Cargo.toml").len() as u64, 1 << 32] {
+        reopened.position = offset;
+        // SAFETY: the output is valid for one byte even on a short read.
+        assert_eq!(
+            unsafe { read_at(&reopened, std::ptr::from_mut(&mut byte).cast(), 1) },
+            0
+        );
+    }
+    assert_eq!(
+        &read_four(&mut first),
+        &include_bytes!("../../Cargo.toml")[8..12]
+    );
 }

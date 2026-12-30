@@ -301,7 +301,8 @@ fn scan(
         .filter_entry(move |entry| searchable_entry(entry, filter.show_dot_folders))
         .build_parallel()
         .run(|| {
-            Box::new(|result| {
+            let mut matches = query.matcher();
+            Box::new(move |result| {
                 if progress.cancelled.load(Ordering::Relaxed) {
                     return WalkState::Quit;
                 }
@@ -322,9 +323,7 @@ fn scan(
                 } else {
                     return WalkState::Continue;
                 };
-                if !filter.includes(kind)
-                    || !query.matches(&candidate.file_name().to_string_lossy())
-                {
+                if !filter.includes(kind) || !matches(&candidate.file_name().to_string_lossy()) {
                     return WalkState::Continue;
                 }
                 let metadata = candidate.metadata().ok();

@@ -1,5 +1,65 @@
 # Windows playback measurements
 
+[Windows 4.1.0 candidate results](windows-4.1.0.md) · [Apple Silicon 4.0.0 investigation](macos-4.0.0.md)
+
+## Comparing two Windows packages
+
+Stage each unpacked player alongside its own pinned `libmpv-2.dll`. Use a local silent fixture long enough for startup, settling and sampling. The comparison refuses different libmpv hashes and checks for a media worker, source frames and saved progress. Run from PowerShell 7 in the checkout root.
+
+~~~powershell
+cargo build --locked -p openplayer-desktop --example package-profile
+$clips = foreach ($size in '1920x1080','3840x2160') {
+    $path = "target/pattern-$size.mp4"
+    ffmpeg -n -v error -f lavfi -i "testsrc2=size=${size}:rate=60" -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t 16 -c:v libx264 -preset ultrafast -crf 22 -c:a aac $path
+    if ($LASTEXITCODE) { throw 'Failed to generate a silent fixture' }
+    $path
+}
+./tools/benchmarks/windows-compare.ps1 -Baseline $oldExe -Candidate $newExe -Media $clips -Rounds 3
+./tools/benchmarks/windows.ps1 -Player $newExe -Media $clips[0] -Runs 1 -FrameTimings -RenderTimings
+~~~
+
+The comparison alternates launch order by round. It includes idle launches and writes `trials.csv`, `medians.csv` and `medians.json` alongside the raw per-run data. A core at full utilization is 100% in the three core columns. `cpuPercent` uses the whole machine. The total and component private working sets have independent medians. Long gaps count intervals above 50 ms between source Presents, including startup. They are not decoded drop counts.
+
+### Decoder memory and playback exercises
+
+Both scripts accept `-Exercise`. Each test uses a new temporary profile and targets only the window it started. For the examples below generate a 90-second clip like the ones above and assign its path to `$longClip`. Use a shorter clip for the loop test.
+
+~~~powershell
+$ab = @{Baseline = $oldExe; Candidate = $newExe; Media = $longClip; Rounds = 3; SettleSeconds = 1}
+./tools/benchmarks/windows-compare.ps1 @ab -Exercise seek -SampleSeconds 23 -GpuMemory
+./tools/benchmarks/windows-compare.ps1 @ab -Exercise paused-seek -SampleSeconds 13
+./tools/benchmarks/windows-compare.ps1 @ab -Exercise resume -SampleSeconds 8
+./tools/benchmarks/windows-compare.ps1 @ab -Exercise resize -SampleSeconds 35 -GpuMemory
+./tools/benchmarks/windows.ps1 -Player $newExe -Media $clips[1] -Runs 1 -Exercise loop -SampleSeconds 90 -FrameTimings
+~~~
+
+- `plain` starts from the beginning. `resume` seeds a history entry. `seek` alternates right and left at 1.75, 6.75, 11.25 and 14.75 seconds after settling, up to the end of sampling. `paused-seek` pauses at 3 seconds and steps forward at 5.25 seconds. Its long frame gap includes the intentional pause.
+- `resize` applies six window sizes over 2.5 seconds. `loop` sets repeat-one and checks that source frames continue past the first playthrough when frame timings are enabled. Sample at least two seconds beyond the clip duration. For long runs the frame probe stores only the first 32,769 timestamps. Memory sampling continues for the entire run.
+- `memory.csv` records private working sets on a 250 ms schedule. `sinceWindowMs` is the actual start of each sample relative to the responsive window, before dispatching the recorded action. Tail values use the median of the last five samples.
+- `-GpuMemory` warms up the Windows GPU counter provider before launch and queries per-process counters once per second. Use separate runs for timing and GPU accounting. Check the recorded action times if samples arrive late. GPU peaks are sampled peaks. Shared GPU mappings may overlap private working sets. Never sum these counters with RAM. Empty fields indicate unavailable counters.
+
+### Stage timings
+
+Run detailed probes separately from normal playback comparisons. Use `-RenderTimings` on `windows.ps1` or `windows-effects.ps1` to collect `render-stages.jsonl` under each run's isolated APPDATA. Only complete windows of about one second are logged. Each stage stores up to 512 samples per window. The process retains up to 1,024 windows and writes them at exit. A missing sample is null. For effects, filter by `case` to exclude warmup and setup. Add `-PackageProfile` to use the Windows distribution compiler settings. Use `-FullscreenCycles 4` for four fullscreen round trips before steady playback.
+
+- `wall_ms` measures elapsed host time including IPC. The shared texture wait is part of draw for ordinary playback and part of present for effects. Total spans update through submission. Queue wait can span multiple attempts including time yielded to the UI.
+- `gpu_ms` measures retired D3D12 timestamps for transfer, NR on its own queue when combined with interpolation, and presentation. NR alone runs on the presentation queue. Samples arrive after slot reuse. They do not cover every operation inside third-party providers.
+- `source`, `generated`, `submissions` and `dxgi` distinguish input, additional frames reported by a provider, host submissions and DXGI's reported rate. Delayed provider reports can cross sampling boundaries. No counter measures physical display scanout.
+
+Use [render-report.ps1](render-report.ps1) to summarize one or more logs. Each row covers a single log, case, viewport and processing mode. Rates use the total measured seconds. Latencies are medians of the individual windows' percentiles. Keep the raw logs to inspect individual spikes. For effects runs with named steady phases add `-NamedCasesOnly` to exclude setup.
+
+~~~powershell
+./tools/benchmarks/render-report.ps1 -Path $logs | Export-Csv -LiteralPath target/render-summary.csv
+~~~
+
+To compare isolated steps, use the packaging flags on a quiet system. Set `OPENPLAYER_BENCH_MEDIA` to an absolute path to the trusted 4K synthetic clip above.
+
+~~~powershell
+$env:RUSTFLAGS = '-Ctarget-feature=+crt-static'
+$env:OPENPLAYER_BENCH_MEDIA = (Resolve-Path $clips[1]).Path
+cargo test --locked --release --config apps/desktop/scripts/windows-release.toml -p openplayer-desktop --lib -- measure_browser_ measure_preview_residency measure_demux_buffers measure_caption_ipc benchmark_enhanced_ --ignored --nocapture --test-threads=1
+~~~
+
 ## Library queries and history submission
 
 Run the two ignored probes from the checkout root with the pinned libmpv on PATH. Use the same build flags on both revisions, alternate their order and keep measurements local.

@@ -128,6 +128,22 @@ impl RenderContext {
     }
 
     pub fn new(mpv: Arc<Mpv>, device: &ID3D11Device) -> Result<(Self, Receiver<()>)> {
+        let (sender, receiver) = mpsc::channel(1);
+        Ok((
+            Self::with_device(mpv, device, Wake::Local(sender))?,
+            receiver,
+        ))
+    }
+
+    pub fn new_worker(
+        mpv: Arc<Mpv>,
+        device: &ID3D11Device,
+        signal: openplayer_isolation::Signal,
+    ) -> Result<Self> {
+        Self::with_device(mpv, device, Wake::Worker(signal))
+    }
+
+    fn with_device(mpv: Arc<Mpv>, device: &ID3D11Device, wake: Wake) -> Result<Self> {
         let mut init = D3d11RenderParam {
             interface: device.as_raw(),
         };
@@ -139,7 +155,7 @@ impl RenderContext {
             render_param(D3D11_INIT_PARAMS, &mut init),
             param_end(),
         ];
-        Self::create(mpv, &mut params)
+        Self::with_wake(mpv, &mut params, wake)
     }
 
     pub fn draw(&self, texture: &ID3D11Texture2D) -> Result<()> {

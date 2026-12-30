@@ -315,20 +315,18 @@ enum Reply {
 }
 
 impl Reply {
-    fn finish(self, frames: PreviewFrames, info: CoverInfo) {
+    fn finish(self, frames: PreviewFrames, info: CoverInfo) -> bool {
         match self {
-            Self::Batch(reply) => {
-                let _ = reply.send(frames);
-            }
-            Self::Cover(reply) | Self::Scrub(reply, ..) => {
-                let _ = reply.send(
+            Self::Batch(reply) => reply.send(frames).is_ok(),
+            Self::Cover(reply) | Self::Scrub(reply, ..) => reply
+                .send(
                     frames
                         .into_iter()
                         .next()
                         .map(|image| VideoCover { image, info }),
-                );
-            }
-            Self::Hover(..) | Self::Strip(..) => {}
+                )
+                .is_ok(),
+            Self::Hover(..) | Self::Strip(..) => false,
         }
     }
 }
@@ -485,18 +483,18 @@ fn lookup(mut request: Request) {
 
 impl Request {
     fn run(self) {
-        if matches!(self.reply, Reply::Scrub(..)) {
-            // Publish the interactive frame before waiting for libmpv to
-            // tear down the decoder. Scrubs never write to the cover cache.
-            let mut decoder = Decoder::new(WIDTH, HEIGHT);
-            let (frames, info) = decoder
-                .as_mut()
-                .map_or_else(Default::default, |d| d.preview(&self));
-            self.reply.finish(frames, info);
-            return;
+        // Each request owns its decoder. Deliver pixels before the synchronous
+        // worker reset, JPEG encoding and cache eviction. Keep that work on
+        // the same bounded queue so it cannot accumulate during rapid scrolls.
+        let mut decoder = Decoder::new(WIDTH, HEIGHT);
+        let (frames, info) = decoder
+            .as_mut()
+            .map_or_else(Default::default, |d| d.preview(&self));
+        let store = self.publish(frames, info);
+        drop(decoder);
+        if let Some(store) = store {
+            store();
         }
-        let (frames, info) = self.decode();
-        self.reply.finish(frames, info);
     }
 
     fn lookup(&mut self, metadata: &Metadata) -> Option<VideoCover> {
@@ -518,27 +516,31 @@ impl Request {
         })
     }
 
-    fn decode(&self) -> (PreviewFrames, CoverInfo) {
-        // Never share an mpv render context between different videos.
-        let (frames, info) = Decoder::new(WIDTH, HEIGHT)
-            .map_or_else(Default::default, |mut decoder| decoder.preview(self));
-        if !self.is_cancelled()
-            && let Some(slot) = &self.slot
-            && let Some(image) = frames.first()
-        {
-            if self.cache.is_none() {
-                self.private.put(
-                    slot.key(),
-                    VideoCover {
-                        image: image.clone(),
-                        info,
-                    },
-                );
-            } else if let Some(data) = image.as_bytes(0) {
+    fn publish(self, frames: PreviewFrames, info: CoverInfo) -> Option<impl FnOnce()> {
+        let image = self.slot.as_ref().and_then(|_| frames.first().cloned());
+        if self.is_cancelled() || !self.reply.finish(frames, info) {
+            return None;
+        }
+        let image = image?;
+        let slot = self.slot?;
+        Some(move || {
+            if self.session_closed.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(root) = self.cache else {
+                self.private.put(slot.key(), VideoCover { image, info });
+                return;
+            };
+            // A newer revision could already be queued for this cache path.
+            if let Some(data) = image.as_bytes(0)
+                && let Ok(metadata) = self.path.metadata()
+                && Slot::cover_from_metadata(&root, &self.path, &metadata)
+                    .is_some_and(|current| current.key() == slot.key())
+                && !self.session_closed.load(Ordering::Relaxed)
+            {
                 let _ = slot.write_cover(data, info);
             }
-        }
-        (frames, info)
+        })
     }
 }
 
@@ -704,6 +706,113 @@ mod tests {
     use std::{fs, time::SystemTime};
 
     use super::*;
+
+    fn batch(
+        path: &Path,
+        cache: Option<&Path>,
+        private: &PrivateCovers,
+    ) -> (Request, oneshot::Receiver<PreviewFrames>) {
+        let (reply, receiver) = oneshot::channel();
+        (
+            Request {
+                path: path.to_owned(),
+                private: private.clone(),
+                slot: None,
+                animated: false,
+                cache: cache.map(Path::to_owned),
+                reply: Reply::Batch(reply),
+                session_closed: Arc::default(),
+            },
+            receiver,
+        )
+    }
+
+    #[test]
+    fn cover_is_ready_before_storage_and_stale_results_are_discarded() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cover.mp4");
+        let root = Some(temp.path());
+        let private = PrivateCovers::default();
+        fs::write(&path, b"original").unwrap();
+        let metadata = path.metadata().unwrap();
+        let frames = || {
+            vec![Arc::new(RenderImage::new([Frame::new(RgbaImage::new(
+                WIDTH as u32,
+                HEIGHT as u32,
+            ))]))]
+        };
+        let (mut request, receiver) = batch(&path, root, &private);
+        assert!(request.lookup(&metadata).is_none());
+        drop(receiver);
+        assert!(request.publish(frames(), CoverInfo::default()).is_none());
+
+        let slot = Slot::cover(temp.path(), &path).unwrap();
+        for close in [true, false] {
+            let (mut request, mut receiver) = batch(&path, root, &private);
+            let closed = request.session_closed.clone();
+            assert!(request.lookup(&metadata).is_none());
+            let store = request.publish(frames(), CoverInfo::default()).unwrap();
+            assert_eq!(receiver.try_recv().unwrap().len(), 1);
+            assert!(slot.read_cover(true).is_none());
+            if close {
+                closed.store(true, Ordering::Relaxed);
+            } else {
+                fs::write(&path, b"replacement").unwrap();
+            }
+            store();
+            assert!(slot.read_cover(true).is_none());
+        }
+        assert!(private.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "Compare time to publish a cold cover with completion after reset and disk cache"]
+    fn measure_browser_cover_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cover.y4m");
+        let mut video = b"YUV4MPEG2 W320 H180 F24:1 Ip A1:1 C420jpeg\n".to_vec();
+        for _ in 0..24 {
+            video.extend_from_slice(b"FRAME\n");
+            video.extend((0..320 * 180).map(|i| (i % 220 + 16) as u8));
+            video.extend(std::iter::repeat_n(128, 320 * 180 / 2));
+        }
+        fs::write(&path, video).unwrap();
+        let metadata = path.metadata().unwrap();
+        let mut ready = Vec::new();
+        let mut drained = Vec::new();
+        for round in 0..13 {
+            let disk = tempfile::tempdir().unwrap();
+            let (mut request, mut receiver) =
+                batch(&path, Some(disk.path()), &PrivateCovers::default());
+            assert!(request.lookup(&metadata).is_none());
+            let t = Instant::now();
+            let mut decoder = Decoder::new(WIDTH, HEIGHT).unwrap();
+            let (frames, info) = decoder.preview(&request);
+            let store = request.publish(frames, info).unwrap();
+            let published = receiver.try_recv().unwrap();
+            let published_after = t.elapsed();
+            drop(decoder);
+            store();
+            let drained_after = t.elapsed();
+            assert_eq!(published.len(), 1);
+            assert!(
+                Slot::cover(disk.path(), &path)
+                    .unwrap()
+                    .read_cover(true)
+                    .is_some()
+            );
+            if round >= 2 {
+                ready.push(published_after);
+                drained.push(drained_after);
+            }
+        }
+        ready.sort_unstable();
+        drained.sort_unstable();
+        eprintln!(
+            "browser cold cover runs=11 ready_median={:?} after_cache_median={:?}",
+            ready[5], drained[5]
+        );
+    }
 
     #[test]
     fn rotated_movies_keep_portrait_layout_across_covers_and_timeline_frames() {
@@ -891,6 +1000,28 @@ mod tests {
             }
             frames.extend(pending.into_iter().map(|rx| rx.blocking_recv().unwrap()));
             eprintln!("{mode} {} covers in {:?}", frames.len(), start.elapsed());
+            // Publishing is independent of teardown and cache writes. Wait
+            // outside the measured UI path before measuring the warm reads.
+            if matches!(mode, "parallel" | "disk_cold") {
+                let start_wait = Instant::now();
+                loop {
+                    let stored = if mode == "parallel" {
+                        private.0.lock().unwrap().len() == files.len()
+                    } else {
+                        files.iter().all(|path| {
+                            Slot::cover(disk.path(), path)
+                                .unwrap()
+                                .read_cover(true)
+                                .is_some()
+                        })
+                    };
+                    if stored {
+                        break;
+                    }
+                    assert!(start_wait.elapsed() < Duration::from_secs(15));
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
             worker.close();
             if baseline.is_empty() {
                 baseline = frames;
@@ -1114,20 +1245,14 @@ mod tests {
             video.extend(std::iter::repeat_n(100, chroma_samples));
         }
         fs::write(&path, video).unwrap();
-        let (reply, _receiver) = oneshot::channel();
         let cache = tempfile::tempdir().unwrap();
-        let mut request = Request {
-            path,
-            private: PrivateCovers::default(),
-            slot: None,
-            animated: false,
-            cache: Some(cache.path().to_owned()),
-            reply: Reply::Batch(reply),
-            session_closed: Arc::default(),
-        };
-        let metadata = request.path.metadata().unwrap();
+        let private = PrivateCovers::default();
+        let (mut request, receiver) = batch(&path, Some(cache.path()), &private);
+        let metadata = path.metadata().unwrap();
         assert!(request.lookup(&metadata).is_none());
-        let (frames, _) = request.decode();
+        request.run();
+        let frames = receiver.blocking_recv().unwrap();
+        let (mut request, receiver) = batch(&path, Some(cache.path()), &private);
         assert_similar(
             frames[0].as_bytes(0).unwrap(),
             request
@@ -1142,12 +1267,14 @@ mod tests {
         request.animated = false;
         request.cache = None;
         assert!(request.lookup(&metadata).is_none());
-        let (private_frames, _) = request.decode();
+        request.run();
+        let private_frames = receiver.blocking_recv().unwrap();
+        let (mut request, _receiver) = batch(&path, None, &private);
         let cached = request.lookup(&metadata).unwrap();
         assert!(Arc::ptr_eq(&cached.image, &private_frames[0]));
         request.private = PrivateCovers::default();
         assert!(request.lookup(&metadata).is_none());
-        let _ = fs::remove_file(request.path);
+        let _ = fs::remove_file(path);
         let bytes = frames.first().unwrap().as_bytes(0).unwrap();
         assert_eq!(bytes.len(), BYTES);
         assert!(bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[0] > 100));

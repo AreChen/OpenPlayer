@@ -636,7 +636,7 @@ impl PlayerView {
         mpv: &Mpv,
         settings: CaptureSettings,
         once: bool,
-    ) -> Result<Option<openplayer_video_effects::OutputStream>> {
+    ) -> Result<Option<crate::player::capture::OutputStream>> {
         let config = self.enhancement_config();
         let active = config.is_some();
         ensure!(

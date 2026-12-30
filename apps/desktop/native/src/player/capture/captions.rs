@@ -27,7 +27,7 @@ pub(super) fn composite(video: &mut RgbaImage, overlay: Option<&RgbaImage>) {
         .as_ref()
         .or(overlay)
         .map_or(&[][..], |layer| layer.as_raw());
-    blend(video.as_mut(), 0, pixels)
+    blend(video.as_mut(), 0, pixels, true)
 }
 
 // The renderer publishes a fresh, immutable Arc for every subtitle redraw.
@@ -41,10 +41,16 @@ pub(super) struct RecordingCaptions {
 }
 
 impl RecordingCaptions {
-    pub(super) fn apply(&mut self, video: &mut RgbaImage, overlay: &Arc<RgbaImage>) {
-        if self.source.as_ptr() != Arc::as_ptr(overlay) || self.size != video.dimensions() {
+    pub(super) fn apply(
+        &mut self,
+        video: &mut [u8],
+        size: (u32, u32),
+        overlay: &Arc<RgbaImage>,
+        opaque: bool,
+    ) {
+        if self.source.as_ptr() != Arc::as_ptr(overlay) || self.size != size {
             self.source = Arc::downgrade(overlay);
-            self.size = video.dimensions();
+            self.size = size;
             self.scaled = None;
             let resized = resize(overlay, self.size);
             let pixels = resized
@@ -68,14 +74,16 @@ impl RecordingCaptions {
             .scaled
             .as_deref()
             .unwrap_or_else(|| &overlay.as_raw()[self.span.clone()]);
-        blend(video.as_mut(), self.span.start, ink);
+        blend(video, self.span.start, ink, opaque);
     }
 }
 
 #[optimize(speed)]
-fn blend(video: &mut [u8], offset: usize, ink: &[u8]) {
-    for pixel in video.as_chunks_mut::<4>().0 {
-        pixel[3] = 255;
+fn blend(video: &mut [u8], offset: usize, ink: &[u8], opaque: bool) {
+    if opaque {
+        for pixel in video.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
     }
     // DirectComposition uses premultiplied alpha. Skip transparent pixels.
     for (pixel, fg) in video[offset..]
@@ -118,12 +126,55 @@ mod tests {
             (&layer, 13, 7),
         ] {
             let mut video = RgbaImage::from_pixel(w, h, image::Rgba([64, 33, 12, 8]));
+            let mut yuv = video.clone();
             let mut expected = video.clone();
             composite(&mut expected, Some(overlay));
-            cache.apply(&mut video, overlay);
+            cache.apply(video.as_mut(), (w, h), overlay, true);
             assert_eq!(video, expected);
             assert_eq!(cache.scaled.is_some(), (w, h) != overlay.dimensions());
             assert_eq!(cache.span.is_empty(), Arc::ptr_eq(overlay, &clear));
+            cache.apply(yuv.as_mut(), (w, h), overlay, false);
+            for (pixel, reference) in yuv.pixels().zip(expected.pixels()) {
+                assert_eq!(pixel.0[..3], reference.0[..3]);
+                assert_eq!(pixel.0[3], 8);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release-mode subtitle blend comparison"]
+    fn benchmark_enhanced_captions() {
+        use std::{hint::black_box, time::Instant};
+        for (w, h) in [(1920, 1080), (3840, 2160)] {
+            let overlay = Arc::new(RgbaImage::from_fn(w, h, |x, y| {
+                if (h - h / 6..h - h / 12).contains(&y) && (y * w + x) % 7 == 2 {
+                    image::Rgba([120, 71, 23, 140])
+                } else {
+                    image::Rgba([0; 4])
+                }
+            }));
+            let mut video = RgbaImage::from_pixel(w, h, image::Rgba([64, 33, 12, 8]));
+            let mut cache = RecordingCaptions::default();
+            let mut times = [vec![], vec![]];
+            // ABBA order on the same host with an unchanged subtitle surface.
+            for i in 0..168 {
+                let opaque = matches!(i % 4, 0 | 3);
+                let t = Instant::now();
+                cache.apply(black_box(video.as_mut()), (w, h), &overlay, opaque);
+                black_box(&video);
+                if i >= 8 {
+                    times[opaque as usize].push(t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            for (opaque, mut values) in times.into_iter().enumerate() {
+                values.sort_by(f64::total_cmp);
+                let n = values.len();
+                eprintln!(
+                    "enhanced-captions {w}x{h} opaque={opaque} n={n} median={:.3}ms p95={:.3}ms",
+                    values[n / 2],
+                    values[n * 95 / 100]
+                );
+            }
         }
     }
 }

@@ -1269,25 +1269,25 @@ impl PlayerView {
             cx.notify();
             return Ok(());
         }
-        if eof || mpv.get_property::<bool>("seeking").unwrap_or(false) {
+        let speech = self.plugins.studio.config.speech;
+        // Use the live clock (the UI snapshot can be 160 ms old). Read the
+        // active track in the same worker request, and never poll across EOF.
+        let sample = if eof {
+            None
+        } else {
+            openplayer_backend_mpv::caption_sample(&mpv, speech)
+        };
+        let Some(sample) = sample else {
             let s = &mut self.plugins.studio;
             s.live.as_mut().unwrap().caption.clear();
             if s.active.take().is_some() {
                 cx.notify();
             }
             return Ok(());
-        }
-        // Sample the media clock rather than the last UI snapshot (160 ms).
-        let position = mpv
-            .get_property::<f64>("time-pos")
-            .ok()
-            .filter(|v| v.is_finite())
-            .unwrap_or(self.ui.position);
+        };
+        let position = sample.position.unwrap_or(self.ui.position);
         let pos = (position * 1000.) as u64;
-        let speech = self.plugins.studio.config.speech;
-        let current = mpv
-            .get_property::<i64>(if speech { "aid" } else { "sid" })
-            .unwrap_or(0);
+        let current = sample.track;
         if (speech && live.track.0 != current)
             || (!speech && (live.track.1 != current || live.delay != self.ui.subtitle_delay))
         {
@@ -1299,7 +1299,9 @@ impl PlayerView {
         let s = &mut self.plugins.studio;
         let cfg = &s.config;
         let l = s.live.as_mut().unwrap();
-        if l.last > pos + 500 || pos > l.last + 2000 || l.generation != self.ui.timeline_generation
+        if l.last > pos.saturating_add(500)
+            || pos > l.last.saturating_add(2000)
+            || l.generation != self.ui.timeline_generation
         {
             // Seeking (including repeat-one) stays in the same privacy and media
             // session. Keep the model hot and reuse completed intervals.

@@ -104,6 +104,8 @@ pub(super) use fields::EditTarget;
 pub(super) struct PlayerView {
     monitor: bool,
     decode_stats: Option<monitor::DecodeStats>,
+    #[cfg(windows)]
+    memory_monitor: Option<monitor::MemoryMonitor>,
     renderer: Option<VideoRenderer>,
     #[cfg(windows)]
     retry_paint: Option<Task<()>>,
@@ -346,6 +348,8 @@ impl PlayerView {
         let mut view = Self {
             monitor: false,
             decode_stats: None,
+            #[cfg(windows)]
+            memory_monitor: None,
             renderer: None,
             #[cfg(windows)]
             retry_paint: None,
@@ -1036,6 +1040,10 @@ impl PlayerView {
                     let keep_sampling =
                         view.controller.needs_poll() || Instant::now() < view.sample_until;
                     if !keep_sampling {
+                        #[cfg(windows)]
+                        if let Some(renderer) = &view.renderer {
+                            renderer.idle();
+                        }
                         view.sample_task = None;
                     }
                     keep_sampling
@@ -2051,7 +2059,13 @@ impl Render for PlayerView {
                 .child(self.stage(window, cx))
                 .children(self.service_caption(show_chrome));
         }
-        if self.monitor && !wall_open && !expanded {
+        let show_monitor = self.monitor && !wall_open && !expanded;
+        #[cfg(windows)]
+        self.monitor_memory(
+            show_monitor && f32::from(window.viewport_size().height) >= 280.,
+            cx,
+        );
+        if show_monitor {
             overlay = overlay.child(self.performance_monitor(window));
         }
 

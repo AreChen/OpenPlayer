@@ -23,7 +23,11 @@ use work::{WorkingFile, reserve_file};
 
 use super::media_info::{MediaInfo, probe_local};
 
+#[cfg(windows)]
+mod buffers;
 pub(super) mod cache;
+#[cfg(windows)]
+pub(in crate::player) use buffers::{FramePool, OutputStream};
 #[cfg(windows)]
 mod captions;
 #[cfg(windows)]
@@ -39,7 +43,7 @@ pub(in crate::player) type Captions =
     std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<image::RgbaImage>>>>;
 #[cfg(windows)]
 pub(in crate::player) struct CaptureFeed {
-    pub stream: openplayer_video_effects::OutputStream,
+    pub stream: OutputStream,
     pub captions: Option<Captions>,
 }
 
@@ -78,7 +82,7 @@ pub(super) fn capture_directory(configured: Option<&Path>) -> Result<PathBuf> {
 pub(super) struct Screenshot {
     pub subtitles: bool,
     #[cfg(windows)]
-    pub enhanced: Option<openplayer_video_effects::OutputStream>,
+    pub enhanced: Option<OutputStream>,
     #[cfg(windows)]
     pub overlay: Option<image::RgbaImage>,
 }

@@ -1,5 +1,5 @@
-use super::Content;
 use super::VideoRenderer;
+use super::{Content, metrics};
 use crate::player::isolation::effects::Surface as EnhancementSurface;
 use anyhow::{Context, Result, ensure};
 use gpui::{Bounds, DevicePixels, Window};
@@ -215,7 +215,7 @@ impl VideoRenderer {
         once: bool,
         max_fps: Option<u32>,
         paused: bool,
-    ) -> Result<openplayer_video_effects::OutputStream> {
+    ) -> Result<crate::player::capture::OutputStream> {
         let session = self
             .enhancement
             .as_mut()
@@ -395,13 +395,9 @@ impl VideoRenderer {
             generation.generation = None;
             return Ok(None);
         }
-        if generation.profiling || self.metrics.is_some() {
+        if generation.profiling != self.metrics.is_some() {
             generation.profiling = self.metrics.is_some();
-            let (times, extent) = generation.surface.profile(generation.profiling);
-            if let Some(metrics) = &mut self.metrics {
-                metrics.times = times;
-                metrics.extent = extent;
-            }
+            generation.surface.profile(generation.profiling);
         }
         let resolution = playback.frame_generation_resolution;
         let resized = generation.surface.resizing()
@@ -502,6 +498,7 @@ impl VideoRenderer {
             self.retry_requested = true;
             return Ok(None);
         }
+        let mut timer = self.metrics.as_ref().map(|_| metrics::Frame::new());
         let updated = self.render.updated();
         let reset = generation_discontinuity;
         let changed = generation.applied != playback.options;
@@ -518,6 +515,9 @@ impl VideoRenderer {
         }
 
         let info = self.render.next_frame()?;
+        if let Some(timer) = &mut timer {
+            timer.updated();
+        }
         let new_frame = info.new_frame;
         let now = Instant::now();
         let frame_ms = 1000. / input_fps;
@@ -528,6 +528,11 @@ impl VideoRenderer {
             generation.last_generated = None;
         }
         let retrying = generation.pacing.retrying();
+        if (retrying || generation.retry_frame)
+            && let Some(m) = &mut self.metrics
+        {
+            m.retry();
+        }
         let disposable_update =
             playback.advancing && (updated || retrying) && !reset && !generation.retry_frame;
         if disposable_update
@@ -536,17 +541,19 @@ impl VideoRenderer {
         {
             // Keep displaying the last enhanced frame. Consume the update before libmpv
             // draws RGBA or NR evaluates, and preserve audio and media timing.
-            if let Some(m) = &mut self.metrics
-                && !info.repeat
-            {
-                m.skipped(true);
+            if let Some(m) = &mut self.metrics {
+                if info.repeat {
+                    m.repeated();
+                } else {
+                    m.skipped(true);
+                }
             }
             self.render.skip_frame()?;
             return Ok(None);
         }
         if !generation.surface.prepare()? {
             if let Some(m) = &mut self.metrics {
-                m.blocked(now);
+                m.blocked(Instant::now());
             }
             generation.pacing.blocked();
             if generation.pacing.defer_once(
@@ -578,6 +585,9 @@ impl VideoRenderer {
                 generation.frame_report(window, factor, input_fps, activity),
             ));
         }
+        if let Some(timer) = &mut timer {
+            timer.prepared();
+        }
         let late = generation.pacing.missed_deadline(now, interval)
             || (factor.is_some()
                 && new_frame
@@ -595,9 +605,15 @@ impl VideoRenderer {
             || controls_changed
             || generation.retry_frame;
         let reset_history = reset || factor_changed || controls_changed || late;
+        if let Some(timer) = &mut timer {
+            timer.drawing();
+        }
         let drawn = generation
             .surface
             .stage_input(reset_history, process, &self.render)?;
+        if drawn && let Some(timer) = &mut timer {
+            timer.drawn();
+        }
         if !drawn && updated {
             // A repeat still needs consuming. skip_frame reports its own swap.
             self.render.skip_frame()?;
@@ -615,20 +631,23 @@ impl VideoRenderer {
             return Ok(None);
         }
         generation.snapshot_requested = false;
-        let start = self.metrics.as_ref().map(|_| Instant::now());
+        if let Some(timer) = &mut timer {
+            timer.presenting();
+        }
         let status = generation
             .surface
             .present(frame_ms, reset_history, generate, process)?;
-        #[cfg(test)]
-        if new_frame {
-            if self.benchmark_frames {
-                openplayer_renderer::Cadence::record_source_present();
-            }
-            if let Some(probe) = &mut self.probe_sources {
-                probe.record_source_present(true);
-            }
-        }
-        if let Some(metrics) = &mut self.metrics {
+        if let (Some(metrics), Some(timer)) = (&mut self.metrics, timer) {
+            let (gpu, shared, [width, height]) = generation.surface.timings();
+            let mut submission = timer.finish(metrics::Mode {
+                path: "enhanced",
+                factor: factor.map_or(1, FrameGenerationFactor::multiplier),
+                nr_limit: nr_active.then_some(u32::from(controls.max_fps)),
+                width,
+                height,
+            });
+            submission.gpu = gpu;
+            submission.frame.shared = shared;
             let extra = if generate && status.generation_enabled {
                 status.frames_presented.saturating_sub(1)
             } else {
@@ -637,11 +656,22 @@ impl VideoRenderer {
             metrics.submitted(
                 generation.surface.sample(),
                 new_frame,
-                nr_active && process,
+                // A history reset or cache miss also evaluates NR, even
+                // when an ordinary rate-limited frame would reuse its result.
+                nr_active && drawn,
                 extra,
                 late,
-                start.unwrap().elapsed(),
+                submission,
             );
+        }
+        #[cfg(test)]
+        if new_frame {
+            if self.benchmark_frames {
+                openplayer_renderer::Cadence::record_source_present();
+            }
+            if let Some(probe) = &mut self.probe_sources {
+                probe.record_source_present(true);
+            }
         }
         if drawn {
             self.render.report_swap();

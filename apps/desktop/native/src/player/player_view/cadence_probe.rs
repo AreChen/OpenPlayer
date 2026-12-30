@@ -175,6 +175,7 @@ fn probe_xemfg_cadence() -> Result<()> {
             }
         }
     });
+    crate::player::video::finish_render_benchmark();
     outcome
         .borrow_mut()
         .take()
@@ -476,6 +477,11 @@ async fn exercise(
                 );
                 for [(key, value), (other, second)] in report.rows().into_iter().take(3) {
                     eprintln!("CADENCE {key} {value}  {other} {second}");
+                }
+                if let Some(memory) = &v.memory_monitor {
+                    for [(key, value), (other, second)] in &memory.rows {
+                        eprintln!("CADENCE {key} {value}  {other} {second}");
+                    }
                 }
                 Ok(())
             })??;
@@ -872,6 +878,38 @@ async fn exercise(
         if std::env::var_os("OPENPLAYER_TEST_OUTPUT").is_some() && (nr > 0 || fg.is_some()) {
             probe_output(window, cx, fg.is_some()).await?;
         }
+        // Keep transitions separate from steady-state samples. The assertions
+        // below require the original effects to keep producing frames afterwards.
+        let cycles = std::env::var("OPENPLAYER_FULLSCREEN_CYCLES")
+            .ok()
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(0)
+            .min(10);
+        if cycles > 0 {
+            let original = window.update(cx, |_, w, _| w.is_fullscreen())?;
+            for _ in 0..cycles {
+                for expected in [!original, original] {
+                    window.update(cx, |v, w, cx| v.toggle_fullscreen(w, cx))?;
+                    let start = Instant::now();
+                    while !window.update(cx, |_, w, _| w.is_fullscreen() == expected)? {
+                        ensure!(
+                            start.elapsed() < Duration::from_secs(3),
+                            "{name} fullscreen transition stalled"
+                        );
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                }
+            }
+            eprintln!("CADENCE {name} fullscreen round trips={cycles}");
+            cx.background_executor()
+                .timer(Duration::from_millis(900))
+                .await;
+        }
         let first = sample(window, cx)?;
         let trace_sources =
             std::env::var_os("OPENPLAYER_TEST_SOURCE_GAPS").is_some_and(|v| v == "1");
@@ -880,6 +918,11 @@ async fn exercise(
                 view.renderer.as_mut().unwrap().probe_sources = Some(Default::default());
             })?;
         }
+        window.update(cx, |v, _, _| {
+            if let Some(renderer) = &mut v.renderer {
+                renderer.set_render_case(Some(name));
+            }
+        })?;
         eprintln!("CADENCE begin {name} {:.3} {first:?}", tick_ms());
         if std::env::var_os("OPENPLAYER_TEST_SUBTITLE_LAYER").is_some() && (nr > 0 || fg.is_some())
         {
@@ -931,6 +974,11 @@ async fn exercise(
         }
         let last = sample(window, cx)?;
         eprintln!("CADENCE end {name} {:.3} {last:?}", tick_ms());
+        window.update(cx, |v, _, _| {
+            if let Some(renderer) = &mut v.renderer {
+                renderer.set_render_case(None);
+            }
+        })?;
         if trace_sources {
             let trace = window
                 .update(cx, |view, _, _| {

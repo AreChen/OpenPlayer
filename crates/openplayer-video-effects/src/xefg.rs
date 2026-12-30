@@ -89,6 +89,8 @@ impl fmt::Display for EnhancementQueueStalled {
 
 impl std::error::Error for EnhancementQueueStalled {}
 
+/// Newly retired D3D12 queue timestamp pairs, in milliseconds. A result can
+/// trail the current submission and is absent when no query completed.
 #[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct GpuTimes {
     pub transfer: Option<f64>,

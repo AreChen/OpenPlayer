@@ -92,7 +92,14 @@ enum Command {
 struct Report {
     status: PresentStatus,
     statistics: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<Profile>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Profile {
     times: GpuTimes,
+    shared_wait_ns: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -298,7 +305,7 @@ pub(in crate::player) struct Surface {
     profile: bool,
     trace: bool,
     stats: Option<[u32; 2]>,
-    times: GpuTimes,
+    sample: Option<Profile>,
     pts: Option<f64>,
     taps: Vec<Weak<()>>,
     session: Arc<()>,
@@ -363,9 +370,9 @@ impl Surface {
                 .neural_rendering()
                 .map(|_| NeuralRenderingParameters::default()),
             profile: false,
-            trace: std::env::var_os("OPENPLAYER_XEMFG_TRACE").is_some(),
+            trace: std::env::var_os("OPENPLAYER_XEMFG_TRACE").is_some_and(|v| v == "1"),
             stats: None,
-            times: GpuTimes::default(),
+            sample: None,
             pts: None,
             taps: Vec::new(),
             session: Arc::new(()),
@@ -404,9 +411,18 @@ impl Surface {
         Ok(ready)
     }
 
-    pub(in crate::player) fn profile(&mut self, enabled: bool) -> (GpuTimes, [u32; 2]) {
+    pub(in crate::player) fn profile(&mut self, enabled: bool) {
         self.profile = enabled;
-        (self.times, self.extent)
+    }
+
+    pub(in crate::player) fn timings(&self) -> (GpuTimes, Option<Duration>, [u32; 2]) {
+        (
+            self.sample.map(|s| s.times).unwrap_or_default(),
+            self.sample
+                .and_then(|s| s.shared_wait_ns)
+                .map(Duration::from_nanos),
+            self.extent,
+        )
     }
 
     pub(in crate::player) fn timeline_discontinuity_ready(&self) -> Result<bool> {
@@ -586,7 +602,7 @@ impl Surface {
         let Reply::Presented(report) = self.call(request)? else {
             anyhow::bail!("unexpected presentation reply")
         };
-        self.times = report.times;
+        self.sample = report.profile;
         self.stats = report.statistics;
         ensure!(
             report.status.frames_presented <= 6,
@@ -594,6 +610,42 @@ impl Surface {
         );
         Ok(report.status)
     }
+}
+
+#[test]
+fn effects_reply_only_transports_requested_measurements() {
+    let mut report = Report {
+        status: PresentStatus {
+            frames_presented: 1,
+            frame_generation_result: 0,
+            generation_enabled: false,
+        },
+        statistics: None,
+        profile: None,
+    };
+    let payload = serde_json::to_value(&report).unwrap();
+    assert!(payload.get("profile").is_none());
+    assert!(
+        serde_json::from_value::<Report>(payload)
+            .unwrap()
+            .profile
+            .is_none()
+    );
+    report.profile = Some(Profile {
+        times: GpuTimes {
+            nr: Some(12.5),
+            ..Default::default()
+        },
+        shared_wait_ns: Some(15_800),
+    });
+    let wire = serde_json::to_vec(&Reply::Presented(report)).unwrap();
+    let Reply::Presented(report) = serde_json::from_slice(&wire).unwrap() else {
+        panic!("expected presentation reply")
+    };
+    let sample = report.profile.unwrap();
+    assert_eq!(sample.shared_wait_ns, Some(15_800));
+    assert_eq!(sample.times.nr, Some(12.5));
+    assert_eq!(sample.times.transfer, None);
 }
 
 fn valid(size: [u32; 2], viewport: [u32; 2]) -> bool {

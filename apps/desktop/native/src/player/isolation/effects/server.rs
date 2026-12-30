@@ -83,6 +83,22 @@ impl Engine {
 
     fn handle(&mut self, command: Command) -> Result<Reply> {
         let gpu = &mut self.gpu;
+        // Completed timestamps are collected when command slots are reused.
+        // Discard old samples on configuration changes, without draining the
+        // queue or releasing any in-flight query allocations.
+        if self.profiling
+            && matches!(
+                &command,
+                Command::Resize(..)
+                    | Command::ScaleSequence(..)
+                    | Command::Controls(_)
+                    | Command::Multiplier(_)
+                    | Command::Configure(_)
+            )
+        {
+            gpu.profile(false);
+            self.profiling = false;
+        }
         match command {
             Command::Prepare => Ok(Reply::Prepared(
                 gpu.prepare()?,
@@ -130,12 +146,11 @@ impl Engine {
                 if let Some(handle) = attachment {
                     self.shared = Some(unsafe { SharedTexture::receive(&self.device, handle) }?);
                 }
-                let times = if self.profiling || profile {
+                if self.profiling != profile {
                     self.profiling = profile;
-                    gpu.profile(profile).0
-                } else {
-                    GpuTimes::default()
-                };
+                    gpu.profile(profile);
+                }
+                let mut shared_wait_ns = None;
                 ensure!(
                     drawn == gpu.needs_input(reset, process),
                     "stale GPU frame state"
@@ -147,7 +162,9 @@ impl Engine {
                         "wrong GPU frame size"
                     );
                     gpu.stage_input(reset, process, |dest| {
+                        let start = profile.then(Instant::now);
                         target.consume(|src| {
+                            shared_wait_ns = start.map(|t| t.elapsed().as_nanos() as u64);
                             unsafe { self.immediate.CopyResource(dest, src) };
                             Ok(())
                         })
@@ -166,7 +183,10 @@ impl Engine {
                 Ok(Reply::Presented(Report {
                     status,
                     statistics,
-                    times,
+                    profile: profile.then(|| Profile {
+                        times: gpu.profile(true).0,
+                        shared_wait_ns,
+                    }),
                 }))
             }
         }

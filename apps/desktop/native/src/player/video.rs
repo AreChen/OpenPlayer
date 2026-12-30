@@ -2,6 +2,7 @@ mod captions;
 mod color;
 mod frame_generation;
 mod metrics;
+pub(super) use metrics::finish_render_benchmark;
 mod viewport;
 pub(super) use viewport::{Viewport, ViewportSurface};
 
@@ -57,7 +58,8 @@ pub(super) struct VideoRenderer {
     warming: Option<frame_generation::Warmup>,
     redraw: bool,
     pub(super) retry_requested: bool,
-    metrics: Option<metrics::Metrics>,
+    metrics: Option<Box<metrics::Metrics>>,
+    benchmark_stages: bool,
     cadence: Option<openplayer_renderer::Cadence>,
     benchmark_frames: bool,
     pub(super) submitted_video: bool,
@@ -418,6 +420,7 @@ impl PreparedVideo {
                 redraw: false,
                 retry_requested: false,
                 metrics: None,
+                benchmark_stages: metrics::benchmark_enabled(),
                 cadence: openplayer_renderer::Cadence::from_environment(),
                 benchmark_frames: openplayer_renderer::Cadence::benchmark_enabled(),
                 submitted_video: false,
@@ -432,6 +435,10 @@ impl PreparedVideo {
 }
 
 impl VideoRenderer {
+    pub(super) fn idle(&self) {
+        self.render.idle();
+    }
+
     pub(super) fn attach(&mut self, window: &Window) -> Result<()> {
         self.surface = Some(VideoSurface::new(
             window,
@@ -457,10 +464,23 @@ impl VideoRenderer {
     }
 
     pub(super) fn monitor(&mut self, show: bool) {
+        let show = show || self.benchmark_stages;
         if show != self.metrics.is_some() {
-            self.metrics = show.then(metrics::Metrics::new);
+            self.metrics = show.then(|| Box::new(metrics::Metrics::new()));
         }
     }
+    #[cfg(test)]
+    pub(super) fn set_render_case(&mut self, name: Option<&'static str>) {
+        if self.benchmark_stages
+            && let Some(metrics) = &mut self.metrics
+        {
+            metrics.set_case(name);
+        }
+    }
+    pub(super) fn monitor_rows(&self) -> Option<&[metrics::DisplayRow]> {
+        self.metrics.as_ref()?.rows()
+    }
+    #[cfg(test)]
     pub(super) fn report(&self) -> Option<metrics::Report> {
         self.metrics.as_ref().and_then(|m| m.output)
     }
@@ -515,6 +535,7 @@ impl VideoRenderer {
         if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
             return Ok(());
         }
+        let mut timer = self.metrics.as_ref().map(|_| metrics::Frame::new());
         let updated = self.render.updated();
         // An empty render context can be invalidated before the first frame
         // or while seeking. Drawing it would replace the picture with black.
@@ -530,18 +551,36 @@ impl VideoRenderer {
         } else {
             None
         };
+        if let Some(timer) = &mut timer {
+            timer.updated();
+        }
         let resized = surface.resize(&self.immediate, bounds)?;
         #[cfg(test)]
         if resized {
             self.probe_resizes += 1;
         }
         if std::mem::take(&mut self.redraw) || resized || updated {
+            if let Some(timer) = &mut timer {
+                timer.prepared();
+            }
             let texture = unsafe { surface.swap_chain.GetBuffer::<ID3D11Texture2D>(0)? };
             let source = info.is_some_and(|frame| frame.new_frame);
-            self.render.draw(&texture)?;
-            let timer = self.metrics.as_ref().map(|_| std::time::Instant::now());
+            self.render
+                .draw_timed(&texture, timer.as_mut().map(|t| &mut t.shared))?;
+            if let Some(timer) = &mut timer {
+                timer.drawn();
+            }
             let presented = unsafe { surface.swap_chain.Present(0, DXGI_PRESENT(0)) };
             presented.ok()?;
+            let submission = timer.map(|t| {
+                t.finish(metrics::Mode {
+                    path: "plain",
+                    factor: 1,
+                    nr_limit: None,
+                    width: bounds.size.width.0 as u32,
+                    height: bounds.size.height.0 as u32,
+                })
+            });
             if presented.0 == 0 {
                 // Cover both a color-format transition and the ordinary path
                 // bridging an effects resize. Never expose a stale/empty buffer.
@@ -560,21 +599,21 @@ impl VideoRenderer {
                     probe.record_source_present(false);
                 }
             }
-            if let Some(metrics) = &mut self.metrics {
-                metrics.times = Default::default();
-                metrics.extent = [bounds.size.width.0 as u32, bounds.size.height.0 as u32];
-                metrics.submitted(
-                    metrics::sample(&surface.swap_chain),
-                    source,
-                    false,
-                    0,
-                    false,
-                    timer.unwrap().elapsed(),
-                );
+            // The performance monitor and the optional cadence trace can share
+            // one driver query for this submission.
+            let stats = submission
+                .as_ref()
+                .map(|_| metrics::sample(&surface.swap_chain));
+            if let (Some(metrics), Some(sample), Some(submission)) =
+                (&mut self.metrics, stats, submission)
+            {
+                metrics.submitted(sample, source, false, 0, false, submission);
             }
             self.render.report_swap();
             if let Some(cadence) = &mut self.cadence {
-                cadence.submitted(&surface.swap_chain);
+                cadence.submitted_sample(
+                    stats.unwrap_or_else(|| metrics::sample(&surface.swap_chain)),
+                );
             }
         }
         Ok(())

@@ -447,6 +447,8 @@ fn run_player() -> Result<()> {
         .detach();
     });
 
+    #[cfg(windows)]
+    video::finish_render_benchmark();
     match launch_error.borrow_mut().take() {
         Some(error) => Err(error),
         None => Ok(()),
