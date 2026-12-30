@@ -13,6 +13,7 @@ on:
         type: string
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -38,7 +39,40 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.commit }}
+          persist-credentials: false
 
+      # Reuse only the immutable candidate from this platform and workflow run.
+      # A runner that never started has no artifact yet. API failures must stop.
+      - name: Look for the candidate from an earlier attempt
+        if: github.run_attempt != '1'
+        id: previous
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: openplayer-${{ matrix.platform }}
+        run: |
+          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT" --jq '.total_count')"
+          case "$count" in
+            0) echo "reuse=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "reuse=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unexpected artifact count for $ARTIFACT"; exit 1 ;;
+          esac
+
+      # Finish and upload production binaries before enabling any test features.
+      - name: Build the release candidate
+        if: steps.previous.outputs.reuse != 'true'
+        uses: ./.github/actions/build-desktop-packages
+        with:
+          tag: ${{ inputs.tag }}
+          output: packages
+      - uses: actions/upload-artifact@v6
+        if: steps.previous.outputs.reuse != 'true'
+        with:
+          name: openplayer-${{ matrix.platform }}
+          path: packages
+          if-no-files-found: error
+
+      # Always test the uploaded files, independently of the local build tree.
       - uses: actions/download-artifact@v7
         with:
           name: openplayer-${{ matrix.platform }}
@@ -79,6 +113,7 @@ jobs:
         with:
           tag: ${{ inputs.tag }}
           output: fixtures/base
+          install-dependencies: ${{ steps.previous.outputs.reuse == 'true' && 'true' || 'false' }}
         env:
           OPENPLAYER_ENABLE_TEST_UPDATES: "1"
 
@@ -200,3 +235,4 @@ jobs:
           name: package-validation-${{ matrix.platform }}
           path: evidence/
           if-no-files-found: warn
+          overwrite: true

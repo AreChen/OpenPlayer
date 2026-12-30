@@ -90,6 +90,10 @@ cargo test --locked --workspace
 
 Pushing a stable `v4.x.y` tag builds four full packages and a lightweight Windows update, then stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the three installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares uploaded files to the validated artifacts. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
 
+Each platform builds and validates its packages on one runner. The release job uploads the production files before enabling test updates, then downloads the same artifact to test the installation. The two upgrade fixtures reuse local dependencies and the Cargo build directory. Rerunning a platform reuses its uploaded candidate within that run. Staging waits for all platforms. Use a new run to rebuild a candidate from scratch.
+
+The [hosted runner retry workflow](../../.github/workflows/retry-hosted.yml) checks failed CI and Release runs on main and stable release tag pushes. It requests a retry only when GitHub reports that no hosted runner acquired the job and no steps ran. It stops at attempt four. Test failures, manual cancellations, PRs and mixed failures require review.
+
 GitHub Latest tracks the highest stable version. Maintenance releases for older versions keep their direct downloads. Regular in-app updates stay within the installed major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x.
 
 For a verification-only build, leave the dispatch options clear. For a separately approved release, stage a draft and then run the existing `publish` option with its candidate run ID and native acceptance URL.

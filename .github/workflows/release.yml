@@ -103,40 +103,20 @@ jobs:
               --title "OpenPlayer ${RELEASE_TAG#v}" --notes-file "docs/releases/$RELEASE_TAG.md"
           fi
 
-  packages:
-    name: Build ${{ matrix.platform }} packages
+  package-validation:
+    name: Native installation and upgrade validation
     needs: prepare
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-x64
-            runner: windows-latest
-          - platform: linux-x64
-            runner: ubuntu-24.04
-          - platform: macos-arm64
-            runner: macos-26
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/build-desktop-packages
-        with:
-          tag: ${{ needs.prepare.outputs.tag }}
-          output: packages
-      - uses: actions/upload-artifact@v6
-        with:
-          name: openplayer-${{ matrix.platform }}
-          path: packages
-          if-no-files-found: error
-          overwrite: true
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/package-validation.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      commit: ${{ needs.prepare.outputs.commit }}
 
   stage-assets:
     name: Verify and upload all draft assets
-    needs: [prepare, draft, packages]
+    needs: [prepare, draft, package-validation]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -181,15 +161,6 @@ jobs:
           draft_url="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
           printf 'Draft %s for commit `%s`\n\n%s\n' \
             "$RELEASE_TAG" "$RELEASE_COMMIT" "$draft_url" >> "$GITHUB_STEP_SUMMARY"
-
-  package-validation:
-    name: Native installation and upgrade validation
-    needs: [prepare, packages]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.packages.result == 'success' || needs.packages.result == 'failure') }}
-    uses: ./.github/workflows/package-validation.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
-      commit: ${{ needs.prepare.outputs.commit }}
 
   publish:
     name: Publish the verified draft
