@@ -151,6 +151,55 @@ fn bind_va_runtime(cmd: &mut Command, libs: &Path) -> bool {
     false
 }
 
+// The native PulseAudio daemon and PipeWire's compatibility server both
+// publish pulse/native. Seeing pipewire-0 alone doesn't distinguish them.
+// Forward only a timing hint, never the pid, /proc or another socket.
+fn uses_pipewire_pulse(runtime: &Path) -> bool {
+    use rustix::fs::{Mode, OFlags, open};
+    let Ok(fd) = open(
+        runtime.join("pulse/pid"),
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let mut buf = [0; 16];
+    let Ok(n) = rustix::io::read(&fd, &mut buf[..]) else {
+        return false;
+    };
+    let Some(pid) = std::str::from_utf8(&buf[..n])
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return false;
+    };
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .is_ok_and(|name| name.trim() == "pipewire-pulse")
+}
+
+#[test]
+fn pulse_timing_hint_requires_a_matching_server() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("pulse"))?;
+    let pid = root.path().join("pulse/pid");
+    assert!(!uses_pipewire_pulse(root.path()));
+    std::fs::write(&pid, "self")?;
+    assert!(!uses_pipewire_pulse(root.path()));
+    std::fs::write(&pid, std::process::id().to_string())?;
+    assert!(!uses_pipewire_pulse(root.path()));
+    // A named test thread supplies a real Linux comm without an audio server.
+    std::thread::Builder::new()
+        .name("pipewire-pulse".into())
+        .spawn(move || -> Result<()> {
+            let task = std::fs::read_link("/proc/thread-self")?;
+            std::fs::write(pid, task.file_name().unwrap().as_encoded_bytes())?;
+            assert!(uses_pipewire_pulse(root.path()));
+            Ok(())
+        })?
+        .join()
+        .unwrap()
+}
+
 fn playback_devices(cmd: &mut Command) {
     // Keep the audio server private to the playback worker. Do not forward
     // XDG_RUNTIME_DIR itself, the session bus or the user's Pulse config.
@@ -167,6 +216,9 @@ fn playback_devices(cmd: &mut Command) {
                 "PULSE_SERVER",
                 "unix:/run/pulse/native",
             ]);
+            if uses_pipewire_pulse(Path::new(&runtime)) {
+                cmd.args(["--setenv", "OPENPLAYER_PIPEWIRE_PULSE", "1"]);
+            }
         }
     }
     for path in [

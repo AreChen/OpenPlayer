@@ -15,7 +15,10 @@ use std::{
         fd::{AsFd, FromRawFd},
         unix::net::UnixStream,
     },
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::mpsc::{self, Receiver};
@@ -200,16 +203,17 @@ fn surface_file(bytes: usize) -> Result<File> {
 }
 
 pub(super) fn serve(io: &mut Pipe) -> Result<()> {
-    let (handle, channel, mpv) = match io.recv()? {
+    let (handle, channel, mpv, main) = match io.recv()? {
         Start::Playback(handle, channel) => (
             handle,
             channel,
             openplayer_backend_mpv::create_local_worker(false)?,
+            true,
         ),
         Start::Viewport(handle, channel) => {
             let mpv = openplayer_backend_mpv::create_viewport(false)?;
             mpv.set_property("video-rotate", "no")?;
-            (handle, channel, mpv)
+            (handle, channel, mpv, false)
         }
         #[cfg(test)]
         Start::Headless => return serve_headless(io),
@@ -217,19 +221,32 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
     let signal = Signal::receive(handle)?;
     let mpv = Arc::new(mpv);
     let mut server = Server::new(mpv.clone())?;
+    // Keep synchronous mpv property changes off the render thread. It must
+    // still be able to acknowledge a frame while a control request blocks.
+    let size = Arc::new(AtomicU64::new(0));
+    let render_size = size.clone();
+    let render_mpv = mpv.clone();
     let socket = UnixStream::from(openplayer_isolation::receive_fd(channel)?);
     let (ready, started) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("mpv-render".into())
         .spawn(move || {
-            if let Err(err) = serve_render(socket, mpv, signal, ready) {
+            if let Err(err) = serve_render(socket, render_mpv, signal, ready, render_size) {
                 eprintln!("Media render worker stopped: {err:#}");
             }
         })?;
     started.recv().context("initialize media renderer")?;
     io.send(&())?;
+    let mut scaler = super::scaler::PlaybackScaler::default();
     while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
-        server.dispatch(request, io)?;
+        if main {
+            let packed = size.load(Ordering::Relaxed);
+            scaler.resize(&mpv, ((packed >> 32) as u32, packed as u32));
+            let events = server.dispatch_with_events(request, io)?;
+            scaler.observe(&mpv, &events);
+        } else {
+            server.dispatch(request, io)?;
+        }
     }
     Ok(())
 }
@@ -239,6 +256,7 @@ fn serve_render(
     mpv: Arc<Mpv>,
     signal: Signal,
     ready: std::sync::mpsc::SyncSender<()>,
+    size: Arc<AtomicU64>,
 ) -> Result<()> {
     let (mut render, mut updates) = Direct::new(mpv)?;
     std::thread::Builder::new()
@@ -256,6 +274,11 @@ fn serve_render(
         surface,
     }) = Draw::receive(&mut socket)?
     {
+        // Both dimensions are a single value. No frame data is protected by it.
+        size.store(
+            (u64::from(width) << 32) | u64::from(height),
+            Ordering::Relaxed,
+        );
         if let Some(ticket) = surface {
             let file = File::from(openplayer_isolation::receive_fd(ticket)?);
             // SAFETY: the broker seals the size and only reads its own copy
@@ -296,6 +319,104 @@ fn serve_headless(io: &mut Pipe) -> Result<()> {
     while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
         server.dispatch(request, io)?;
     }
+    Ok(())
+}
+
+// Run each mode in a fresh test process. The full-access comparison still
+// uses the worker and shared surface. Direct is an in-process reference.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a locally generated silent clip and a Linux desktop"]
+fn measure_linux_playback() -> Result<()> {
+    use std::time::Instant;
+    let clip = std::env::var("OPENPLAYER_CLIP_SOURCE")?;
+    let mode = std::env::var("OPENPLAYER_BENCH_MODE").unwrap_or_else(|_| "sandbox".into());
+    let width: u32 = std::env::var("OPENPLAYER_BENCH_WIDTH")
+        .unwrap_or_else(|_| "1920".into())
+        .parse()?;
+    ensure!((64..=3840).contains(&width), "invalid output size");
+    let height = width * 9 / 16;
+    let started = Instant::now();
+    let mpv = match mode.as_str() {
+        "sandbox" => {
+            ensure!(
+                std::env::var("OPENPLAYER_TEST_BWRAP").as_deref() == Ok("1"),
+                "set OPENPLAYER_TEST_BWRAP=1"
+            );
+            start()?
+        }
+        "full" => {
+            openplayer_isolation::configure_access(openplayer_isolation::AccessMode::FullAccess)?;
+            start()?
+        }
+        "direct" => Arc::new(openplayer_backend_mpv::create_local_worker(false)?),
+        _ => anyhow::bail!("expected sandbox, full or direct"),
+    };
+    let (mut renderer, mut updates) = SoftwareRenderer::new(mpv.clone())?;
+    mpv.set_property("hwdec", openplayer_backend_mpv::AUTO_HWDEC)?;
+    mpv.set_property("mute", true)?;
+    openplayer_backend_mpv::loadfile(&mpv, &openplayer_media::Media::local(clip), 0.)?;
+    let mut times = Vec::new();
+    let mut costs = Vec::new();
+    let mut first = None;
+    let mut next_poll = Duration::ZERO;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    while started.elapsed() < Duration::from_secs(13) {
+        runtime
+            .block_on(async { tokio::time::timeout(Duration::from_secs(3), updates.recv()).await })?
+            .context("render channel closed")?;
+        let before = Instant::now();
+        if let Some(bytes) = renderer.draw(width, height)? {
+            renderer.report_swap();
+            ensure!(
+                bytes.len() == (width * height * 4) as usize,
+                "invalid frame"
+            );
+            let now = Instant::now();
+            // Exercise the controller's event path for track and scaler changes.
+            if now.duration_since(started) >= next_poll {
+                for _ in 0..48 {
+                    if mpv.wait_event(0.).is_none() {
+                        break;
+                    }
+                }
+                next_poll = now.duration_since(started) + Duration::from_millis(100);
+            }
+            let elapsed = now.duration_since(*first.get_or_insert(now)).as_secs_f64();
+            if elapsed >= 1.0 {
+                times.push(elapsed);
+                costs.push(now.duration_since(before).as_secs_f64() * 1000.);
+            }
+            if elapsed >= 9.0 {
+                break;
+            }
+        }
+    }
+    ensure!(
+        times.len() > 2 && *times.last().unwrap() >= 9.0,
+        "expected at least ten seconds of video"
+    );
+    let mut gaps: Vec<_> = times.windows(2).map(|v| (v[1] - v[0]) * 1000.).collect();
+    gaps.sort_by(f64::total_cmp);
+    costs.sort_by(f64::total_cmp);
+    let rate = gaps.len() as f64 / (times.last().unwrap() - times[0]);
+    let drops = mpv.get_property::<i64>("frame-drop-count")?;
+    let hw = mpv
+        .get_property::<String>("hwdec-current")
+        .unwrap_or_default();
+    let position = mpv.get_property::<f64>("time-pos")?;
+    ensure!(position > 8., "clock did not advance");
+    let state = mpv.get_property::<String>("demuxer-cache-state")?;
+    let scaler = mpv.get_property::<String>("sws-scaler")?;
+    eprintln!("CACHE {state}");
+    eprintln!(
+        "LINUX mode={mode} width={width} hw={hw} scaler={scaler} first_callback_ms={:.2} fps={rate:.2} draw_ms={:.2} p95_ms={:.2} dropped={drops} pos={position:.2}",
+        first.unwrap().duration_since(started).as_secs_f64() * 1000.,
+        costs[costs.len() / 2],
+        gaps[gaps.len() * 95 / 100]
+    );
     Ok(())
 }
 
@@ -349,6 +470,45 @@ mod tests {
         let center = ((height / 2 * width + width / 2) * 4) as usize;
         assert_eq!(frame[center + 3], 255);
         frame[center]
+    }
+
+    #[test]
+    fn playback_scaler_follows_render_socket_and_track_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mpv = start()?;
+        let (mut renderer, mut updates) = SoftwareRenderer::new(mpv.clone())?;
+        mpv.set_property("pause", true)?;
+        for (fps, expected) in [(60, "bicublin"), (30, "lanczos")] {
+            let path = dir.path().join(format!("test-{fps}.y4m"));
+            let mut data =
+                format!("YUV4MPEG2 W3840 H2160 F{fps}:1 Ip A1:1 C420jpeg\nFRAME\n").into_bytes();
+            data.resize(data.len() + 3840 * 2160 * 3 / 2, 128);
+            std::fs::write(&path, data)?;
+            mpv.command("loadfile", &[path.to_str().unwrap()])?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if updates.try_recv().is_ok() {
+                    renderer.draw(640, 360)?;
+                }
+                if let Some(event) = mpv.wait_event(0.)
+                    && matches!(event?, libmpv2::events::Event::PlaybackRestart)
+                {
+                    break;
+                }
+                ensure!(Instant::now() < deadline, "playback did not restart");
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            for (w, h, scaler) in [
+                (640, 360, expected),
+                (3840, 1080, "lanczos"),
+                (721, 405, expected),
+            ] {
+                renderer.draw(w, h)?;
+                assert_eq!(mpv.get_property::<String>("sws-scaler")?, scaler);
+                assert!(mpv.get_property::<bool>("sws-fast")?);
+            }
+        }
+        Ok(())
     }
 
     fn wait_for_frame(

@@ -34,7 +34,7 @@ pub(super) mod playback {
     }
 }
 pub(super) mod preview;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod scaler;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) mod software;

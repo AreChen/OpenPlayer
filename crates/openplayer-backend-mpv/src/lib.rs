@@ -106,6 +106,12 @@ fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
             // In a sandbox only the PulseAudio-compatible endpoint is mounted.
             // Skip probing the desktop's private PipeWire configuration first.
             let _ = init.set_option("ao", "pulse,");
+            // PipeWire already supplies a presentation clock. Reconstructing
+            // it from PulseAudio byte counters causes periodic video stalls.
+            // Keep mpv's workaround for native and unidentified Pulse servers.
+            if std::env::var("OPENPLAYER_PIPEWIRE_PULSE").as_deref() == Ok("1") {
+                let _ = init.set_option("pulse-latency-hacks", false);
+            }
         }
         if confined {
             // Keep the local recording preroll bounded. Unused forward cache
