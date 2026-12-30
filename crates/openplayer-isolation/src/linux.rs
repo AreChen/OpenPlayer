@@ -226,6 +226,12 @@ impl Process {
     }
 
     pub fn open_input(&self, path: &Path) -> Result<usize> {
+        self.grant_input(path).map(|(ticket, _)| ticket)
+    }
+
+    /// Let the broker retain the same inode for a later, user-requested clip.
+    /// Never resolve a path reported by a media worker a second time.
+    pub fn grant_input(&self, path: &Path) -> Result<(usize, File)> {
         // Opening a FIFO must not hang the host before the regular-file check.
         let file = File::from(
             rustix::fs::open(
@@ -236,7 +242,7 @@ impl Process {
             .context("cannot open media input")?,
         );
         ensure!(file.metadata()?.is_file(), "expected a regular media file");
-        self.duplicate_fd(file.as_fd())
+        Ok((self.duplicate_fd(file.as_fd())?, file))
     }
 
     /// Send the descriptor before publishing its ticket on the control pipe.

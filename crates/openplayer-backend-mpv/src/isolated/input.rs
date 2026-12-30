@@ -40,16 +40,23 @@ impl Drop for Lease {
 
 impl Input {
     pub fn open(process: &Process, path: &Path) -> Result<Self> {
+        Ok(Self::new(process.open_input(path)?, path))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn playback(process: &Process, path: &Path) -> Result<(Self, File)> {
+        let (ticket, file) = process.grant_input(path)?;
+        Ok((Self::new(ticket, path), file))
+    }
+
+    fn new(handle: usize, path: &Path) -> Self {
         let suffix = path
             .extension()
             .and_then(|s| s.to_str())
             .filter(|s| s.len() <= 16 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
             .unwrap_or("bin")
             .to_owned();
-        Ok(Self {
-            handle: process.open_input(path)?,
-            suffix,
-        })
+        Self { handle, suffix }
     }
 
     /// Child only. The input was duplicated into this process by the broker

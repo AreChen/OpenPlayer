@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use gpui::{RenderImage, Window};
+use gpui::{AnyElement, IntoElement, RenderImage, Styled, Window};
 use image::{Frame, RgbaImage};
 use openplayer_backend_mpv::Mpv;
 
@@ -20,16 +20,91 @@ impl std::fmt::Display for WorkerUnavailable {
 
 use tokio::sync::mpsc::Receiver;
 
+#[cfg(target_os = "linux")]
+#[path = "video_unix/dmabuf.rs"]
+mod dmabuf;
+
 #[path = "video_unix/worker.rs"]
 mod worker;
 pub(super) use worker::SoftwareRenderer;
+
+// A canvas can outlive the renderer's current frame during resize. Retire
+// the GPUI handle only once the last canvas has finished with it.
+#[cfg(target_os = "linux")]
+pub(super) struct UploadedTexture {
+    handle: gpui::DynamicTexture,
+    size: gpui::Size<gpui::DevicePixels>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for UploadedTexture {
+    fn drop(&mut self) {
+        self.handle.remove();
+    }
+}
+
+pub(super) enum VideoFrame {
+    Image(Arc<RenderImage>),
+    #[cfg(target_os = "linux")]
+    Texture(Arc<UploadedTexture>),
+    #[cfg(target_os = "linux")]
+    Gpu(Arc<dmabuf::Texture>),
+}
+
+impl VideoFrame {
+    pub(super) fn element(&self, overlay: bool) -> AnyElement {
+        fn place(view: impl IntoElement + Styled, overlay: bool) -> AnyElement {
+            let view = view.size_full();
+            if overlay {
+                view.absolute().inset_0().into_any_element()
+            } else {
+                view.into_any_element()
+            }
+        }
+        match self {
+            Self::Image(image) => place(gpui::img(image.clone()), overlay),
+            #[cfg(target_os = "linux")]
+            Self::Gpu(texture) => {
+                let texture = texture.clone();
+                place(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            if let Err(err) = texture.texture.paint(window, bounds) {
+                                eprintln!("OpenPlayer: cannot paint shared video: {err}");
+                            }
+                        },
+                    ),
+                    overlay,
+                )
+            }
+            #[cfg(target_os = "linux")]
+            Self::Texture(texture) => {
+                let texture = texture.clone();
+                place(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            if let Err(err) = window.paint_dynamic_texture(bounds, texture.handle) {
+                                eprintln!("OpenPlayer: cannot paint video texture: {err}");
+                            }
+                        },
+                    ),
+                    overlay,
+                )
+            }
+        }
+    }
+}
 
 /// A libmpv frame is uploaded into the same GPUI scene as the transport. This also
 /// works on Wayland, where clients cannot embed another client's native window.
 pub(super) struct VideoRenderer {
     pub(super) viewport: Option<gpui::Bounds<gpui::Pixels>>,
     render: SoftwareRenderer,
-    frame: Option<Arc<RenderImage>>,
+    frame: Option<VideoFrame>,
+    #[cfg(target_os = "linux")]
+    texture_failed: bool,
 }
 
 impl VideoRenderer {
@@ -40,6 +115,8 @@ impl VideoRenderer {
                 viewport: None,
                 render,
                 frame: None,
+                #[cfg(target_os = "linux")]
+                texture_failed: false,
             },
             updates,
         ))
@@ -49,13 +126,40 @@ impl VideoRenderer {
     }
 
     pub(super) fn detach(&mut self, window: &mut Window) {
-        if let Some(previous) = self.frame.take() {
+        if let Some(VideoFrame::Image(previous)) = self.frame.take() {
             let _ = window.drop_image(previous);
         }
     }
 
-    pub(super) fn frame(&self) -> Option<Arc<RenderImage>> {
-        self.frame.clone()
+    pub(super) fn frame(&self) -> Option<&VideoFrame> {
+        self.frame.as_ref()
+    }
+
+    // The Linux wgpu backend updates one texture in place. Metal has a
+    // different staging path and retains the original image presentation.
+    #[cfg(target_os = "linux")]
+    fn upload(&mut self, window: &mut Window, width: u32, height: u32, bgra: &[u8]) -> Result<()> {
+        let size = gpui::size(
+            gpui::DevicePixels(i32::try_from(width)?),
+            gpui::DevicePixels(i32::try_from(height)?),
+        );
+        let stride = width.checked_mul(4).context("invalid texture stride")?;
+        if let Some(VideoFrame::Texture(current)) = &self.frame
+            && current.size == size
+        {
+            return window.update_dynamic_texture(
+                current.handle,
+                gpui::Bounds::new(Default::default(), size),
+                bgra,
+                stride,
+            );
+        }
+        let handle = window.create_dynamic_texture(size, bgra, stride)?;
+        self.frame = Some(VideoFrame::Texture(Arc::new(UploadedTexture {
+            handle,
+            size,
+        })));
+        Ok(())
     }
 
     pub(super) fn draw(&mut self, window: &mut Window) -> Result<()> {
@@ -69,10 +173,34 @@ impl VideoRenderer {
         let Some(bgra) = self.render.draw(width, height)? else {
             return Ok(());
         };
+        #[cfg(target_os = "linux")]
+        let bgra = match bgra {
+            dmabuf::Pixels::Memory(bytes) => bytes,
+            dmabuf::Pixels::Shared(slot) => {
+                if let Err(err) = slot.present(window, &mut self.frame, width, height) {
+                    self.render.fallback(err);
+                }
+                return Ok(());
+            }
+        };
+        #[cfg(target_os = "linux")]
+        if !self.texture_failed {
+            match self.upload(window, width, height, &bgra) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    // Display this very frame and avoid retrying a rejected
+                    // upload on every subsequent frame of the same renderer.
+                    self.texture_failed = true;
+                    eprintln!("OpenPlayer: falling back to video images: {err}");
+                }
+            }
+        }
         let buffer =
             RgbaImage::from_raw(width, height, bgra).context("invalid video frame size")?;
         self.detach(window);
-        self.frame = Some(Arc::new(RenderImage::new([Frame::new(buffer)])));
+        self.frame = Some(VideoFrame::Image(Arc::new(RenderImage::new([Frame::new(
+            buffer,
+        )]))));
 
         Ok(())
     }

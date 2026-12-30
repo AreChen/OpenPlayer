@@ -42,6 +42,11 @@ impl AsRef<OsStr> for WorkingFile {
     }
 }
 impl WorkingFile {
+    #[cfg(target_os = "linux")]
+    pub(super) fn remux_target(&self) -> std::io::Result<File> {
+        self.destination.try_clone()
+    }
+
     /// Prepare the name visible to the active mpv instance. The host's
     /// validation and publication paths always stay in the target directory.
     pub(super) fn playback_path(&mut self, _mpv: &openplayer_backend_mpv::Mpv) -> Result<&str> {

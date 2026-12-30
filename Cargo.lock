@@ -4027,8 +4027,10 @@ name = "openplayer-desktop"
 version = "4.1.0"
 dependencies = [
  "anyhow",
+ "ash",
  "ashpd",
  "base64",
+ "cc",
  "dirs 7.0.0",
  "embed-resource",
  "futures-util",
@@ -4038,6 +4040,7 @@ dependencies = [
  "gpui-fast",
  "gpui-fast-apple",
  "gpui-fast-platform",
+ "gpui-fast-wgpu",
  "hex",
  "http",
  "httparse",

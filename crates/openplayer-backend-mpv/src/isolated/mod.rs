@@ -32,6 +32,63 @@ pub struct Control {
     op: Operation,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn vulkan_changes_only_automatic_hardware_selection() {
+    for (name, before, video, expected) in [
+        ("hwdec", crate::AUTO_HWDEC, true, "vulkan,vaapi,auto-copy"),
+        ("hwdec", crate::AUTO_HWDEC, false, "vaapi,vulkan,auto-copy"),
+        ("hwdec", "no", true, "no"),
+        ("hwdec", "vaapi-copy", false, "vaapi-copy"),
+        ("other", crate::AUTO_HWDEC, false, crate::AUTO_HWDEC),
+    ] {
+        let control = Control {
+            client: 0,
+            op: Operation::Set(name.into(), Value::Text(before.into())),
+        }
+        .with_vulkan_decode(video);
+        let Operation::Set(property, Value::Text(value)) = control.op else {
+            panic!("lost a property setting");
+        };
+        assert_eq!(name, property);
+        assert_eq!(expected, value);
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl Control {
+    pub fn with_videotoolbox(mut self) -> Self {
+        if let Operation::Set(name, Value::Text(value)) = &mut self.op
+            && name == "hwdec"
+            && value == crate::AUTO_HWDEC
+        {
+            *value = "videotoolbox,auto-copy".into();
+        }
+        self
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Control {
+    /// Only a successfully negotiated Vulkan render context can consume
+    /// decoder images directly. Preserve explicit software mode and the
+    /// existing copy decoders for unsupported codecs.
+    pub fn with_vulkan_decode(mut self, native_video: bool) -> Self {
+        if let Operation::Set(name, Value::Text(value)) = &mut self.op
+            && name == "hwdec"
+            && value == crate::AUTO_HWDEC
+        {
+            *value = if native_video {
+                "vulkan,vaapi,auto-copy"
+            } else {
+                "vaapi,vulkan,auto-copy"
+            }
+            .to_owned();
+        }
+        self
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 enum Operation {
     Clock(bool),
@@ -195,11 +252,17 @@ impl Change {
     }
 }
 
+struct GrantedPath {
+    path: String,
+    #[cfg(target_os = "linux")]
+    media: Option<std::fs::File>,
+}
+
 struct Connection {
     worker: Arc<Worker>,
     // Map worker-only stream IDs to host-authorized paths. Never interpret a
     // string supplied by a decoder as permission to open another local file.
-    paths: Mutex<HashMap<String, String>>,
+    paths: Mutex<HashMap<String, GrantedPath>>,
 }
 
 struct Remote {
@@ -232,6 +295,11 @@ impl Remote {
     fn command(&self, name: &str, args: &[&str]) -> Result<()> {
         if matches!(name, "loadfile" | "sub-add" | "audio-add") {
             let (path, rest) = args.split_first().ok_or_else(failed)?;
+            #[cfg(target_os = "linux")]
+            let (input, file) =
+                input::Input::playback(&self.shared.worker.process, Path::new(path))
+                    .map_err(|_| Error::Raw(libmpv2::mpv_error::LoadingFailed))?;
+            #[cfg(not(target_os = "linux"))]
             let input = input::Input::open(&self.shared.worker.process, Path::new(path))
                 .map_err(|_| Error::Raw(libmpv2::mpv_error::LoadingFailed))?;
             let response = self.call(Operation::Load(
@@ -246,7 +314,14 @@ impl Remote {
             if name == "loadfile" {
                 paths.clear()
             }
-            paths.insert(url, path.to_string());
+            paths.insert(
+                url,
+                GrantedPath {
+                    path: path.to_string(),
+                    #[cfg(target_os = "linux")]
+                    media: (name == "loadfile").then_some(file),
+                },
+            );
         } else {
             self.call(Operation::Command(
                 name.into(),
@@ -267,7 +342,7 @@ impl Remote {
                 .lock()
                 .map_err(|_| failed())?
                 .get(value)
-                .cloned()
+                .map(|grant| grant.path.clone())
                 .ok_or_else(failed)?;
         }
         T::from_value(result)
@@ -370,6 +445,22 @@ impl Mpv {
 
     pub fn isolated(&self) -> bool {
         matches!(self.0, Inner::Remote(_))
+    }
+
+    /// Clone the existing read grant, never a path returned by the decoder.
+    #[cfg(target_os = "linux")]
+    pub fn recording_input(&self, source: &str) -> Option<std::fs::File> {
+        let Inner::Remote(remote) = &self.0 else {
+            return None;
+        };
+        let paths = remote.shared.paths.lock().ok()?;
+        paths
+            .values()
+            .find(|g| g.media.is_some() && g.path == source)?
+            .media
+            .as_ref()?
+            .try_clone()
+            .ok()
     }
 
     /// Share the playback connection with the Unix software renderer.

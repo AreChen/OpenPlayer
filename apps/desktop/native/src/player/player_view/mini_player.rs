@@ -159,7 +159,7 @@ impl PlayerView {
                 self.renderer
                     .as_ref()
                     .and_then(VideoRenderer::frame)
-                    .map(|frame| gpui::img(frame).size_full()),
+                    .map(|frame| frame.element(false)),
             );
             layer = layer.child(
                 preview.children(

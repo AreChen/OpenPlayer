@@ -2,6 +2,33 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$root"
+vulkan=${OPENPLAYER_BUILD_VULKAN:-1}
+case "$vulkan" in
+  0|1) ;;
+  *) echo "OPENPLAYER_BUILD_VULKAN must be 0 or 1" >&2; exit 1 ;;
+esac
+check_variant() {
+  # Both builds report the same mpv version. Reject stale cached runtimes.
+  local library=$1
+  if [[ ! -s "$library" ]]; then
+    echo "Missing media runtime: $library" >&2
+    exit 1
+  fi
+  local found=0
+  if LC_ALL=C grep -aFq 'openplayer-vulkan-v1' "$library"; then
+    found=1
+  elif [[ $? != 1 ]]; then
+    echo "Could not inspect media runtime: $library" >&2
+    exit 1
+  fi
+  if [[ "$found" != "$vulkan" ]]; then
+    echo "Media runtime does not match OPENPLAYER_BUILD_VULKAN=$vulkan. Rebuild it or unset OPENPLAYER_APPIMAGE_RUNTIME." >&2
+    exit 1
+  fi
+}
+if [[ -n "${OPENPLAYER_APPIMAGE_RUNTIME:-}" ]]; then
+  check_variant "$OPENPLAYER_APPIMAGE_RUNTIME/lib/libmpv.so.2"
+fi
 cargo build --release --locked --bin openplayer-desktop --bin openplayer-mcp
 metadata=$(cargo metadata --no-deps --format-version=1)
 target=$(jq -r '.target_directory' <<< "$metadata")
@@ -34,14 +61,15 @@ Priority: optional
 Depends: bubblewrap (>= 0.8.0), libmpv2, libxkbcommon-x11-0, libxkbcommon0, libwayland-client0, libxcb1, libvulkan1, libfontconfig1, libssl3t64 | libssl3, pkexec
 Description: Native desktop media player built with Rust, GPUI Fast and libmpv
 CONTROL
+# The deb continues to use system libmpv.
 dpkg-deb --root-owner-group --build "$tree" "$bundle/deb/$stem"_amd64.deb
+export OUTPUT="$bundle/appimage/${stem}_amd64.AppImage"
 tool="$work/linuxdeploy"
-curl --fail --location --retry 3 -o "$tool" \
+curl --fail --location --retry 3 --retry-all-errors -o "$tool" \
   https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
 echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $tool" | sha256sum --check --status
 chmod +x "$tool"
 export APPIMAGE_EXTRACT_AND_RUN=1
-export OUTPUT="$bundle/appimage/$stem"_amd64.AppImage
 appdir="$work/AppDir"
 install -Dm644 "$tree/usr/share/mime/packages/$mime" "$appdir/usr/share/mime/packages/$mime"
 install -Dm755 "$target/release/openplayer-mcp" "$appdir/usr/bin/openplayer-mcp"
@@ -50,11 +78,23 @@ install -Dm644 "$tree/usr/share/doc/open-player/NOTICE" "$appdir/usr/share/doc/o
 runtime="${OPENPLAYER_APPIMAGE_RUNTIME:-$work/runtime}"
 if [[ -z "${OPENPLAYER_APPIMAGE_RUNTIME:-}" ]]; then
   bash apps/desktop/scripts/build-media-runtime.sh "$runtime"
+  check_variant "$runtime/lib/libmpv.so.2"
+fi
+if [[ "$vulkan" == 1 ]]; then
+  # Only this AppImage has the private render API. Keep the same executable
+  # for the deb and do not rely on inherited APPDIR or launch environment.
+  install -Dm644 /dev/null "$appdir/usr/lib/openplayer-vulkan-v1"
 fi
 LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   "$tool" --appdir "$appdir" --library "$runtime/lib/libmpv.so.2" --executable "$target/release/openplayer-desktop" \
   --desktop-file "$tree/usr/share/applications/$desktop" --icon-file "$tree/usr/share/icons/hicolor/128x128/apps/openplayer.png" --output appimage
 test -f "$appdir/usr/lib/libavcodec.so.63"
 test -f "$appdir/usr/lib/libplacebo.so.387"
+if [[ "$vulkan" == 1 ]]; then
+  # Bundle the distribution loader so lack of a system loader does not stop
+  # the app from starting and using software video. Drivers stay on the host.
+  test -s "$appdir/usr/lib/libvulkan.so.1"
+fi
+check_variant "$appdir/usr/lib/libmpv.so.2"
 LD_LIBRARY_PATH="$appdir/usr/lib" python3 apps/desktop/scripts/check-media-runtime.py "$appdir/usr/lib/libmpv.so.2"
 test -s "$OUTPUT"

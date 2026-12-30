@@ -2,6 +2,7 @@
 # Shared libraries for the AppImage. The deb uses system libmpv.
 set -euo pipefail
 prefix=$1
+sources=$(cd "$(dirname "$0")" && pwd)/linux
 mkdir -p "$prefix/lib/pkgconfig" "$prefix/include"
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
@@ -10,7 +11,7 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PAT
 jobs=$(getconf _NPROCESSORS_ONLN)
 fetch() {
   local url=$1 digest=$2 file=$3
-  curl --fail --location --retry 3 --output "$file" "$url"
+  curl --fail --location --retry 3 --retry-all-errors --output "$file" "$url"
   echo "$digest  $file" | shasum -a 256 -c -
 }
 source_tree() {
@@ -61,17 +62,51 @@ PATCH
   *) echo "Unsupported media runtime target" >&2; exit 1 ;;
 esac
 
+vk=disabled
+vk_ffmpeg=--disable-vulkan
+if [[ ${OPENPLAYER_BUILD_VULKAN:-1} == 1 ]]; then
+  # Ubuntu 24.04 ships older headers than mpv and FFmpeg require. Build a
+  # matched SDK for linking only. Package the distro loader, never the ICD.
+  python3 -c 'import jinja2'
+  source_tree https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.337 \
+    13845b9dc873758cdc1f2be6219f7fc99afea0a2c80586043b5bb435b99e590b placebo/3rdparty/Vulkan-Headers
+  source_tree https://codeload.github.com/KhronosGroup/Vulkan-Loader/tar.gz/refs/tags/v1.4.337 \
+    54190037642f503e6e2c0b6e1f6e8c6647dcab55c469bd067ba285eb35472ed1 loader
+  sdk="$build/sdk"
+  for src in placebo/3rdparty/Vulkan-Headers loader; do
+    cmake -S "$src" -B "$src-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH="$sdk" -DCMAKE_INSTALL_PREFIX="$sdk" -DCMAKE_INSTALL_LIBDIR=lib \
+      -DBUILD_TESTS=OFF -DUPDATE_DEPS=OFF
+    cmake --build "$src-build" --parallel "$jobs" --target install
+  done
+  export PKG_CONFIG_PATH="$sdk/lib/pkgconfig:$PKG_CONFIG_PATH"
+  pkg-config --print-errors --exists 'vulkan >= 1.4.309' glslang
+  # FFmpeg 9.1 requests device-maximum video sessions even for small
+  # pictures. Restrict the change to RADV and SPS-sized frame pools.
+  patch --batch --fuzz=0 -d ffmpeg -p1 < "$sources/ffmpeg-vulkan-extent.patch"
+  patch --batch --fuzz=0 -d mpv -p1 < "$sources/mpv-vulkan.patch"
+  cp "$sources/openplayer-vulkan.c" mpv/video/out/vulkan/openplayer.c
+  # A workstation with libmpv-dev may pull in optional backends absent from
+  # the release image. Match its native FFmpeg HTTPS and audio backends.
+  # GPUI owns Wayland. libmpv uses the render node, never its own display.
+  ff_opts+=(--disable-libcurl)
+  mp_opts+=(-Dlibcurl=disabled -Dcdda=disabled -Ddvdnav=disabled -Ddvda=disabled
+    -Dcaca=disabled -Dsixel=disabled -Djack=disabled -Drubberband=disabled
+    -Dwayland=disabled)
+  vk=enabled
+  vk_ffmpeg=--enable-vulkan
+fi
 (
   cd ffmpeg
   ./configure --prefix="$prefix" --enable-shared --disable-static --enable-gpl --enable-version3 \
-    --disable-doc --disable-debug --disable-vulkan --enable-libdav1d \
+    --disable-doc --disable-debug "$vk_ffmpeg" --enable-libdav1d \
     --enable-libx264 --enable-libx265 "${ff_opts[@]}" || { tail -80 ffbuild/config.log; exit 1; }
   make -j "$jobs"
   make install
 )
-# The desktop uses libmpv's sw render API. Decode remains hardware capable.
-meson_install placebo -Ddemos=false -Dvulkan=disabled -Dopengl=disabled \
-  -Dglslang=disabled -Dshaderc=disabled -Dunwind=disabled
-meson_install mpv -Dcplayer=false -Dlibmpv=true -Dgl=disabled -Dvulkan=disabled \
+# The stock build retains hardware decoding and the software render API.
+meson_install placebo -Ddemos=false -Dvulkan="$vk" -Dopengl=disabled \
+  -Dglslang="$vk" -Dshaderc=disabled -Dunwind=disabled
+meson_install mpv -Dcplayer=false -Dlibmpv=true -Dgl=disabled -Dvulkan="$vk" \
   -Dlua=enabled -Djavascript=disabled -Dmanpage-build=disabled "${mp_opts[@]}"
 pkg-config --modversion libavcodec libplacebo mpv

@@ -2,6 +2,8 @@
 //! context stays on the render thread. Only coalesced wakeups cross threads.
 #[cfg(windows)]
 mod cadence;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod cgl;
 #[cfg(windows)]
 mod d3d11;
 #[cfg(windows)]
@@ -12,6 +14,8 @@ pub use d3d11::{FrameInfo, create_device};
 pub mod shared;
 mod software;
 pub use software::SoftwareRenderer;
+#[cfg(target_os = "linux")]
+pub mod vulkan;
 
 use anyhow::{Context, Result, anyhow};
 use libmpv2_sys as sys;

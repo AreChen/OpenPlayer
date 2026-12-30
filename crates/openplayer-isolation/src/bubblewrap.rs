@@ -16,6 +16,26 @@ pub(super) fn command(
     {
         return Ok((Command::new(exe), None));
     }
+    let mut cmd = base()?;
+    let output = worker(&mut cmd, &exe, role)?;
+    Ok((cmd, output))
+}
+
+/// Local keyframe recovery only needs two seekable descriptors. No application
+/// libraries, GPU, audio socket, media path or user output directory.
+pub fn recording_remux() -> Result<Command> {
+    let mut cmd = base()?;
+    cmd.args([
+        "--ro-bind",
+        "/usr/bin/ffmpeg",
+        "/app/ffmpeg",
+        "--",
+        "/app/ffmpeg",
+    ]);
+    Ok(cmd)
+}
+
+fn base() -> Result<Command> {
     let launcher = Path::new("/usr/bin/bwrap");
     ensure!(
         launcher.is_file(),
@@ -66,6 +86,10 @@ pub(super) fn command(
     ] {
         cmd.args(["--ro-bind-try", path, path]);
     }
+    Ok(cmd)
+}
+
+fn worker(cmd: &mut Command, exe: &Path, role: Role) -> Result<Option<tempfile::TempDir>> {
     // AppImage mounts its binaries in usr/bin and its private DSOs in usr/lib.
     // Portable builds may have lib next to the binary. Never forward arbitrary
     // host loader paths or expose the rest of the executable's directory.
@@ -78,7 +102,7 @@ pub(super) fn command(
     let libs = package.join("lib");
     if libs.join("libmpv.so.2").is_file() && !libs.starts_with("/usr") {
         cmd.arg("--ro-bind").arg(&libs).arg("/app/lib");
-        let search = if role == Role::Playback && bind_va_runtime(&mut cmd, &libs) {
+        let search = if role == Role::Playback && bind_va_runtime(cmd, &libs) {
             "/app/va:/app/lib"
         } else {
             "/app/lib"
@@ -87,7 +111,7 @@ pub(super) fn command(
     }
     let mut output = None;
     if role == Role::Playback {
-        playback_devices(&mut cmd);
+        playback_devices(cmd);
         // mpv reopens screenshots and recordings by filename. Give it a
         // fresh per-worker directory, never the user's destination folder.
         // The host only imports data via descriptors it created itself.
@@ -103,7 +127,7 @@ pub(super) fn command(
     cmd.arg("--ro-bind")
         .arg(exe)
         .args(["/app/worker", "--", "/app/worker"]);
-    Ok((cmd, output))
+    Ok(output)
 }
 
 // A bundled Debian libva may not know the host's DRI path or Mesa's driver

@@ -104,14 +104,117 @@ fn macos_paused_frame_survives_blocked_controls_resize_and_seek() -> Result<()> 
     wait(64, 48, true)?;
     assert_eq!(mpv.get_property::<i64>("frame-drop-count")?, 0);
     wait(325, 244, true)?;
+    // Cross the shared target boundary while paused, then return to it.
+    wait(1921, 1081, true)?;
     wait(64, 48, true)?;
     mpv.command("seek", &["2.5", "absolute+exact"])?;
     wait(64, 48, false)?;
     assert!(mpv.get_property::<bool>("pause")?);
     assert!(renderer.draw(64, 48)?.is_none());
 
+    let saved = crate::player::capture::Screenshot { subtitles: false }.save(
+        &mpv,
+        path.to_str().unwrap(),
+        dir.path(),
+        openplayer_plugin_sdk::ImageFormat::Png,
+    )?;
+    assert_eq!(image::image_dimensions(saved)?, (64, 48));
+
     mpv.worker().unwrap().process.terminate();
     assert!(!mpv.alive());
     assert!(renderer.draw(64, 48).is_err());
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires Apple Silicon GPU and a generated silent H.264 + AAC clip with matching SRT"]
+fn apple_gpu_capture() -> Result<()> {
+    use crate::player::capture::{Recording, Screenshot};
+    use openplayer_plugin_sdk::{ImageFormat, RecordingFormat};
+    let source = std::env::var("OPENPLAYER_CLIP_SOURCE")?;
+    let captions = std::path::Path::new(&source).with_extension("srt");
+    let dir = tempfile::tempdir()?;
+    let mpv = playback::start()?;
+    let (mut renderer, mut updates) = SoftwareRenderer::new(mpv.clone())?;
+    ensure!(
+        matches!(renderer, SoftwareRenderer::Gpu(..)),
+        "expected Metal transport"
+    );
+    mpv.set_property("mute", true)?;
+    mpv.set_property("hwdec", openplayer_backend_mpv::AUTO_HWDEC)?;
+    mpv.set_property("demuxer-seekable-cache", "yes")?;
+    mpv.set_property(
+        "demuxer-max-back-bytes",
+        openplayer_backend_mpv::LOCAL_RECORDING_PREROLL,
+    )?;
+    renderer.draw(1920, 1080)?;
+    mpv.command("loadfile", &[&source])?;
+    let mut play = |seconds: u64| -> Result<()> {
+        let start = Instant::now();
+        let mut count = 0;
+        while start.elapsed() < Duration::from_secs(seconds) {
+            if let Some(event) = mpv.wait_event(0.) {
+                event?;
+            }
+            if updates.try_recv().is_ok() && renderer.draw(1920, 1080)?.is_some() {
+                count += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        eprintln!(
+            "frames={count} time={} drops={}",
+            mpv.get_property::<f64>("time-pos")?,
+            mpv.get_property::<i64>("frame-drop-count")?
+        );
+        ensure!(count > 8, "no playback");
+        Ok(())
+    };
+    play(2)?;
+    let decoder = mpv.get_property::<String>("hwdec-current")?;
+    eprintln!("decoder={decoder}");
+    assert_eq!(decoder, "videotoolbox");
+    mpv.command("sub-add", &[captions.to_str().unwrap(), "select"])?;
+    play(1)?;
+    mpv.set_property("pause", true)?;
+    let save =
+        |subtitles| Screenshot { subtitles }.save(&mpv, &source, dir.path(), ImageFormat::Png);
+    let with = save(true)?;
+    let without = save(false)?;
+    let size = image::image_dimensions(&with)?;
+    assert_eq!(size, image::image_dimensions(&without)?);
+    assert!(std::fs::read(with)? != std::fs::read(without)?);
+    eprintln!("screenshots={size:?}");
+    mpv.set_property("pause", false)?;
+    let mut recording = Recording::start(&mpv, &source, dir.path(), RecordingFormat::Mkv)?;
+    play(5)?;
+    recording.stop(&mpv)?;
+    let file = recording.finish()?;
+    ensure!(file.metadata()?.len() > 0, "empty clip");
+    eprintln!("recorded bytes={}", file.metadata()?.len());
+    mpv.set_property("pause", true)?;
+    let SoftwareRenderer::Gpu(_, _, host) = &mut renderer else {
+        unreachable!()
+    };
+    eprintln!("completed Metal frames={}", host.shared_frames);
+    ensure!(host.shared_frames > 100, "unexpected readback fallback");
+    // A failed blit must retire the pool and redraw even without a new tick.
+    host.fail_next = true;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(frame) = renderer.draw(1280, 720)? {
+            assert_eq!(frame.len(), 1280 * 720 * 4);
+            ensure!(
+                frame.as_chunks::<4>().0.iter().any(|p| p[1] > 80),
+                "black fallback frame"
+            );
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "no paused frame after failed blit"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     Ok(())
 }

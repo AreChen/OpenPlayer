@@ -1,4 +1,20 @@
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
+    {
+        let source = "src/player/isolation/software/apple.m";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new()
+            .file(source)
+            .flag("-fobjc-arc")
+            .flag("-Wno-deprecated-declarations")
+            .compile("openplayer_surface");
+        for framework in ["Foundation", "Metal", "IOSurface", "OpenGL"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+        println!("cargo:rustc-link-lib=bsm");
+    }
     #[cfg(windows)]
     embed_windows_resources();
 }

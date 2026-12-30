@@ -3,6 +3,8 @@
 #![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[cfg(target_os = "linux")]
 mod bubblewrap;
+#[cfg(target_os = "linux")]
+pub use bubblewrap::recording_remux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

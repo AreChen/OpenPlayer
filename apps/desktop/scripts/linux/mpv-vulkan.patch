@@ -1,0 +1,23 @@
+--- a/video/out/gpu/libmpv_gpu.c
++++ b/video/out/gpu/libmpv_gpu.c
+@@ -8,2 +8,4 @@
++extern const struct libmpv_gpu_context_fns openplayer_vk;
+ static const struct libmpv_gpu_context_fns *context_backends[] = {
++    &openplayer_vk,
+ #if HAVE_D3D11
+--- a/video/out/vulkan/context.c
++++ b/video/out/vulkan/context.c
+@@ -155,4 +155,6 @@
+ struct mpvk_ctx *ra_vk_ctx_get(struct ra_ctx *ctx)
+ {
++    if (!ctx->swapchain && ctx->ra)
++        return ra_get_native_resource(ctx->ra, "openplayer-vulkan");
+     if (!ctx->swapchain || ctx->swapchain->fns != &vulkan_swapchain)
+         return NULL;
+--- a/meson.build
++++ b/meson.build
+@@ -1357,3 +1357,4 @@
+                      'video/out/vulkan/context.c',
++                     'video/out/vulkan/openplayer.c',
+                      'video/out/vulkan/utils.c',
+                      'video/filter/vf_gpu_vulkan.c')

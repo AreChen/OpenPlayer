@@ -55,6 +55,7 @@ runs:
         bash apps/desktop/scripts/install-linux-build-deps.sh
         sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
         sudo apt-get install -y meson ninja-build nasm python3-jinja2 python3-mako liblua5.2-dev \
+          glslang-dev glslang-tools patch \
           libass-dev libdav1d-dev libva-dev libdrm-dev libdisplay-info-dev libpulse-dev libpipewire-0.3-dev \
           libgnutls28-dev libx264-dev libx265-dev libopus-dev libvpx-dev libvorbis-dev \
           libmp3lame-dev libsoxr-dev libxml2-dev libbluray-dev libarchive-dev libuchardet-dev \

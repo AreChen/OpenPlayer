@@ -1,5 +1,7 @@
 # Linux playback measurements for 4.1.0
 
+These measurements cover the default software renderer. The [Vulkan and DMA-BUF experiment](linux-vulkan-4.1.0.md) compares the same texture reuse build with two hardware paths and reports graphics memory separately.
+
 ## Test setup
 
 Bazzite 45 (Kinoite), KDE Wayland, Ryzen Z1 Extreme, Mesa 26.3.2, PipeWire 1.6.12 and a 1920 × 1080 display. The source was generated H.264 at 60 fps with a silent AAC track, about 114 Mbit/s at 3840 × 2160. Both builds used the same mpv 0.42.0, FFmpeg 9.1 and VA-API copy-back. The 4K tests measure downscaling to 1080p. Results are for one machine and short clips.
@@ -36,6 +38,21 @@ Two alternating Wayland runs per AppImage used temporary profiles and the same 4
 | 4.1.0 candidate | 100.2% | 285.7, 297.3 | 60.2 |
 
 On XWayland the candidate played in a window, resized to 851 × 499 and 990 × 590 and exited cleanly via `WM_DELETE_WINDOW`. Image samples showed changes at both sizes but some consecutive samples repeated. This is a functional check only. Native Xorg, HDR, physical UHD displays and sustained playback remain unmeasured.
+
+### Linux texture reuse follow-up
+
+This comparison isolates the presentation change after `1bac590`. Both builds use the same bubblewrap policy, media libraries, decoder settings and software scaler. Run the baseline and the installed candidate twice each in ABBA order per clip with fresh profiles. Use generated 18-second H.264 testsrc2 clips (x264 ultrafast, CRF 23 for HD and 24 for UHD, silent stereo AAC). Measure windowed Wayland playback without protocol tracing, using the same sampling interval as the packaged application above. Each column gives the two-run mean. PSS excludes GPU allocations and the host is already included in the tree.
+
+| Input | Presentation | Host PSS at end (MiB) | Tree PSS at end (MiB) | Tree CPU |
+| --- | --- | ---: | ---: | ---: |
+| 1080p60 | Image per frame | 85.25 | 190.85 | 67.25% |
+| 1080p60 | Reused texture | 79.90 | 186.30 | 66.00% |
+| 2160p60 | Image per frame | 85.50 | 291.00 | 97.50% |
+| 2160p60 | Reused texture | 79.35 | 283.50 | 96.45% |
+
+Total CPU varied between runs. The consistent improvement was host memory. In separate traced runs the candidate attached buffers about 60 times per second. A 720 × 236 crop of generated SMPTE bars matched the baseline byte for byte at both 851 × 499 and 990 × 590 on XWayland. Both windows closed cleanly. An experimental limit of five extra decoder frames did not consistently reduce VA-API memory on this device, so the Windows decoder setting stays specific to D3D11.
+
+The Linux main and mini views reuse a GPUI wgpu texture until its dimensions change. Creation or update failure selects image presentation for that renderer, starting with the current frame. The upload still needs a private BGRA copy from the isolated worker. The Metal backend uses a different staging path and keeps image presentation.
 
 ### Reproduction
 

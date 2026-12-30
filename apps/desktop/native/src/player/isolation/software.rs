@@ -14,12 +14,16 @@ use std::{
 };
 use tokio::sync::mpsc::{self, Receiver};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod apple;
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests;
 
 pub(in crate::player) enum SoftwareRenderer {
     Direct(Direct),
     Worker(Arc<Worker>, Subscription),
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    Gpu(Arc<Worker>, Subscription, apple::Host),
 }
 
 impl SoftwareRenderer {
@@ -41,6 +45,14 @@ impl SoftwareRenderer {
         let (notice, handle) = Subscription::new(&worker.process, move || {
             let _ = tx.try_send(());
         })?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if _main {
+            let renderer = match apple::connect(&worker, handle)? {
+                Some(host) => Self::Gpu(worker, notice, host),
+                None => Self::Worker(worker, notice),
+            };
+            return Ok((renderer, rx));
+        }
         #[cfg(target_os = "macos")]
         worker.request::<()>(&(handle, _main))?;
         #[cfg(windows)]
@@ -51,6 +63,8 @@ impl SoftwareRenderer {
     pub(in crate::player) fn draw(&mut self, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Direct(renderer) => renderer.draw(width, height),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Self::Gpu(worker, _keep_alive, host) => host.draw(worker, width, height),
             Self::Worker(worker, _keep_alive) => {
                 ensure!(
                     width <= 16384 && height <= 16384 && width * height <= 128 * 1024 * 1024,
@@ -93,6 +107,13 @@ pub(super) fn serve(
         while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
             server.dispatch(request, io)?;
         }
+        return Ok(());
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if main
+        && let Some(name) = io.recv::<Option<String>>()?
+        && apple::serve(io, handle, name)?
+    {
         return Ok(());
     }
     #[cfg(windows)]

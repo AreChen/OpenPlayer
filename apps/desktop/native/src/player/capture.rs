@@ -17,6 +17,8 @@ use openplayer_plugin_sdk::{ImageFormat, RecordingCodec, RecordingEncoding, Reco
 use serde::Deserialize;
 #[cfg(unix)]
 mod linux_output;
+#[cfg(target_os = "linux")]
+mod linux_remux;
 mod work;
 pub(in crate::player) use work::cleanup;
 use work::{WorkingFile, reserve_file};
@@ -285,6 +287,8 @@ pub(super) struct Recording {
     format: RecordingFormat,
     encoding: RecordingEncoding,
     state: RecordingState,
+    #[cfg(target_os = "linux")]
+    recovery: Option<linux_remux::Clip>,
 }
 
 pub(super) struct SavedRecording {
@@ -322,6 +326,8 @@ impl Recording {
         let seekable = mpv
             .get_property::<String>("seekable")
             .is_ok_and(|value| value == "yes");
+        #[cfg(target_os = "linux")]
+        let mut recovery = None;
         let state = if is_live_protocol(source) || !seekable {
             ensure!(
                 mpv.get_property::<String>("stream-record")?.is_empty(),
@@ -331,6 +337,10 @@ impl Recording {
             RecordingState::Stream
         } else {
             let start = playback_time(mpv)?;
+            #[cfg(target_os = "linux")]
+            {
+                recovery = linux_remux::Clip::prepare(mpv, source, start);
+            }
             let cache = CacheSettings::enable(mpv)?;
             // Start while this demuxer is active. The open-ended dump replies only
             // when stopped, so its command must not wait for that reply.
@@ -349,6 +359,8 @@ impl Recording {
             format,
             encoding,
             state,
+            #[cfg(target_os = "linux")]
+            recovery,
         })
     }
 
@@ -386,7 +398,7 @@ impl Recording {
         Ok(())
     }
 
-    fn seal_clip(&self, mpv: &Mpv, start: f64) -> Result<Option<WorkingFile>> {
+    fn seal_clip(&mut self, mpv: &Mpv, start: f64) -> Result<Option<WorkingFile>> {
         let end = ensure_source(mpv, &self.source)
             .and_then(|()| playback_time(mpv))
             .ok();
@@ -400,7 +412,12 @@ impl Recording {
             end - start >= MINIMUM_CLIP_LENGTH,
             "Play some media before stopping the recording"
         );
-        // Keep the continuous file intact until we have a playable bounded export.
+        #[cfg(target_os = "linux")]
+        if let Some(clip) = self.recovery.as_mut() {
+            clip.set_end(end);
+        }
+        // The demuxer is still open now. Retain both mpv fallbacks in case the
+        // later writer cannot run FFmpeg or its build lacks the fd protocol.
         Ok(self.write_bounded_clip(mpv, start, end).ok().flatten())
     }
 
@@ -435,7 +452,11 @@ impl Recording {
     }
 
     pub(super) fn finish_with_details(mut self, cancelled: &AtomicBool) -> Result<SavedRecording> {
-        let (file, media) = self.take_source()?;
+        #[cfg(target_os = "linux")]
+        let recovered = self.recover_local(cancelled);
+        #[cfg(not(target_os = "linux"))]
+        let recovered = None;
+        let (file, media) = recovered.map_or_else(|| self.take_source(), Ok)?;
         if self.encoding.codec == RecordingCodec::Original {
             return Ok(SavedRecording {
                 path: file.keep()?,
@@ -466,7 +487,7 @@ impl Recording {
         let live = *live;
         if let Some(mut bounded) = bounded.take()
             && bounded.collect_playback().is_ok()
-            && let Some(media) = playable(&bounded)
+            && let Some(media) = self.recorded_media(&bounded)
         {
             return Ok((bounded, media));
         }
@@ -478,7 +499,7 @@ impl Recording {
         let deadline = Instant::now() + LIVE_TRAILER_TIMEOUT;
         loop {
             file.collect_playback()?;
-            if let Some(media) = playable(&file) {
+            if let Some(media) = self.recorded_media(&file) {
                 return Ok((file, media));
             }
             ensure!(
@@ -487,6 +508,17 @@ impl Recording {
             );
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    fn recorded_media(&self, file: &Path) -> Option<MediaInfo> {
+        let media = playable(file)?;
+        #[cfg(target_os = "linux")]
+        if let Some(clip) = &self.recovery
+            && !clip.complete(&media)
+        {
+            return None;
+        }
+        Some(media)
     }
 }
 
@@ -544,6 +576,10 @@ fn playback_time(mpv: &Mpv) -> Result<f64> {
 }
 
 fn contains_capture_range(mpv: &Mpv, start: f64, end: f64) -> Result<bool> {
+    cached_range(mpv, start, end, CLIP_KEYFRAME_MARGIN)
+}
+
+fn cached_range(mpv: &Mpv, start: f64, end: f64, margin: f64) -> Result<bool> {
     #[derive(Deserialize)]
     struct CacheRange {
         start: f64,
@@ -559,15 +595,21 @@ fn contains_capture_range(mpv: &Mpv, start: f64, end: f64) -> Result<bool> {
         serde_json::from_str(&mpv.get_property::<String>("demuxer-cache-state")?)
             .context("The media cache is unavailable")?;
     Ok(state.ranges.iter().any(|range| {
-        range.start <= start + CLIP_KEYFRAME_MARGIN
-            && range.start < end
-            && range.end + CLIP_KEYFRAME_MARGIN >= end
+        range.start <= start + margin
+            && (range.start < end || start == end)
+            && range.end + margin >= end
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    mod linux_vulkan;
+
+    #[cfg(target_os = "linux")]
+    mod linux_recording;
 
     #[cfg(windows)]
     #[test]

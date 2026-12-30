@@ -2040,7 +2040,7 @@ impl Render for PlayerView {
         if mini.is_none()
             && let Some(frame) = self.renderer.as_ref().and_then(VideoRenderer::frame)
         {
-            overlay = overlay.child(gpui::img(frame).absolute().inset_0().size_full());
+            overlay = overlay.child(frame.element(true));
             #[cfg(target_os = "macos")]
             if window.scale_factor() == 1. && !window.is_fullscreen() {
                 overlay = overlay.child(super::unix_window::video_corners());
