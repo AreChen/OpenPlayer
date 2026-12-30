@@ -3,6 +3,57 @@ use crate::player::isolation::playback;
 use std::time::Instant;
 
 #[test]
+fn macos_scaler_follows_the_local_track_and_output_size() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("uhd.y4m");
+    // One neutral, silent frame is enough for mpv to report the track size
+    // and cadence. Reuse the worker so a stale scaler would affect the next file.
+    let slow = dir.path().join("slow.y4m");
+    for (file, rate) in [(&path, 60000), (&slow, 30000)] {
+        let mut media =
+            format!("YUV4MPEG2 W3840 H2160 F{rate}:1001 Ip A1:1 C420jpeg\nFRAME\n").into_bytes();
+        media.resize(media.len() + 3840 * 2160 * 3 / 2, 128);
+        std::fs::write(file, media)?;
+    }
+
+    let mpv = playback::start()?;
+    let (mut renderer, _updates) = SoftwareRenderer::new(mpv.clone())?;
+    mpv.set_property("pause", true)?;
+    let load = |path: &std::path::Path| -> Result<()> {
+        mpv.command("loadfile", &[path.to_str().unwrap()])?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(event) = mpv.wait_event(0.)
+                && matches!(event?, libmpv2::events::Event::PlaybackRestart)
+            {
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "no playback restart");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let check = |expected| -> Result<()> {
+        assert_eq!(mpv.get_property::<String>("sws-scaler")?, expected);
+        assert!(!mpv.get_property::<bool>("sws-fast")?);
+        Ok(())
+    };
+    renderer.draw(1280, 720)?;
+    load(&path)?;
+    check("bicublin")?;
+    renderer.draw(3840, 2160)?;
+    check("lanczos")?;
+    renderer.draw(1673, 961)?;
+    check("bicublin")?;
+    renderer.draw(3840, 1440)?;
+    check("lanczos")?;
+    renderer.draw(1280, 720)?;
+    check("bicublin")?;
+    load(&slow)?;
+    check("lanczos")?;
+    Ok(())
+}
+
+#[test]
 fn macos_paused_frame_survives_blocked_controls_resize_and_seek() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("steps.y4m");

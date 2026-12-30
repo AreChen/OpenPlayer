@@ -112,7 +112,9 @@ pub(super) fn serve(
     // holding the control pipe. Service render callbacks independently in
     // the child. This mpv is local, so the renderer never reconnects to IPC.
     #[cfg(target_os = "macos")]
-    let (mut render, mut updates) = crate::player::video::SoftwareRenderer::new(mpv)?;
+    let (mut render, mut updates) = crate::player::video::SoftwareRenderer::new(mpv.clone())?;
+    #[cfg(target_os = "macos")]
+    let mut scaler = main.then(super::scaler::PlaybackScaler::default);
     // SAFETY: one newly transferred notification event, owned by the worker.
     #[cfg(windows)]
     let signal = unsafe { Signal::receive(handle) };
@@ -128,8 +130,20 @@ pub(super) fn serve(
     io.send(&())?;
     while let Ok(request) = io.recv::<Message<(u32, u32)>>() {
         match request {
+            #[cfg(windows)]
             Message::Control(request) => server.dispatch(request, io)?,
+            #[cfg(target_os = "macos")]
+            Message::Control(request) => {
+                let events = server.dispatch_with_events(request, io)?;
+                if let Some(scaler) = &mut scaler {
+                    scaler.observe(&mpv, &events);
+                }
+            }
             Message::Render((width, height)) => {
+                #[cfg(target_os = "macos")]
+                if let Some(scaler) = &mut scaler {
+                    scaler.resize(&mpv, (width, height));
+                }
                 let frame = render.draw(width, height)?;
                 io.send(&frame.is_some())?;
                 if let Some(bytes) = frame {
