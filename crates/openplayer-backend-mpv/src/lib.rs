@@ -111,7 +111,6 @@ fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
             // Keep the local recording preroll bounded. Unused forward cache
             // would otherwise become additional history during normal playback.
             // Preserve mpv's forward read-ahead and the recording cache override.
-            #[cfg(windows)]
             let _ = init.set_option("demuxer-donate-buffer", "no");
             for option in [
                 "config",
