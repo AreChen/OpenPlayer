@@ -1070,7 +1070,7 @@ impl Controller {
     fn preferred_decoder(&self) -> &'static str {
         #[cfg(windows)]
         if self.ui.vulkan_video {
-            return super::video_devices::VULKAN_DECODE;
+            return super::video_devices::vulkan_decode();
         }
         backend::AUTO_HWDEC
     }

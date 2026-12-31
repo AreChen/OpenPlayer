@@ -489,7 +489,10 @@ fn playback_gpu_and_decoder_preferences_survive_private_sessions() -> Result<()>
         c.action("incognito", json!(true))?;
         c.action("windowsPlaybackGpu", json!("10de:2208@01:00.0"))?;
         c.action("windowsVulkanVideo", json!(true))?;
-        assert!(c.hardware_decode().starts_with("vulkan-copy,"));
+        assert_eq!(
+            c.hardware_decode(),
+            crate::player::video_devices::vulkan_decode()
+        );
         c.action("toggleDecode", Value::Null)?;
         assert_eq!(c.hardware_decode(), "no");
     }
@@ -497,7 +500,10 @@ fn playback_gpu_and_decoder_preferences_survive_private_sessions() -> Result<()>
     assert_eq!(c.ui.playback_gpu.as_deref(), Some("10de:2208@01:00.0"));
     assert!(c.ui.vulkan_video && c.ui.incognito);
     c.action("toggleDecode", Value::Null)?;
-    assert!(c.hardware_decode().starts_with("vulkan-copy,"));
+    assert_eq!(
+        c.hardware_decode(),
+        crate::player::video_devices::vulkan_decode()
+    );
     c.action("windowsVulkanVideo", json!(false))?;
     assert_eq!(c.hardware_decode(), openplayer_backend_mpv::AUTO_HWDEC);
     Ok(())
