@@ -24,8 +24,8 @@
     "deviceDescription": "再起動後の D3D11 出力と既定のデコードに使用。利用できない場合は自動選択。フレーム生成とニューラルレンダリングは個別設定です。",
     "auto": "自動",
     "missing": "使用不可 · 自動",
-    "vulkan": "Vulkan Video デコードを優先（試験的）",
-    "vulkanDescription": "ハードウェアデコード時のみ。mpv とドライバーが GPU を選択します。D3D11 表示用の読み戻しで負荷が増える場合があります。未対応時は自動で切り替えます。"
+    "vulkan": "Vulkan Video デコードを試す（試験的）",
+    "vulkanDescription": "ハードウェアデコード時のみ。HEVC は D3D11、その他の形式は Vulkan を優先し、非対応の場合は自動で切り替えます。Vulkan の GPU は mpv とドライバーが選択します。D3D11 への転送で負荷が増える場合があります。"
   },
   "iconNames": {
     "bookmark": "ブックマーク",

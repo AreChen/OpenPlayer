@@ -24,8 +24,8 @@
     "deviceDescription": "重啟後用於 D3D11 顯示和預設硬解。若不可用則自動選擇。補幀與神經渲染仍使用各自的運算顯示卡。",
     "auto": "自動選擇",
     "missing": "顯示卡不可用 · 自動選擇",
-    "vulkan": "優先使用 Vulkan Video 解碼（實驗）",
-    "vulkanDescription": "僅在開啟硬解時生效。解碼裝置由驅動程式和 mpv 選擇，畫面讀回後以 D3D11 顯示，可能增加負擔。不支援時自動回退。"
+    "vulkan": "嘗試 Vulkan Video 解碼（實驗）",
+    "vulkanDescription": "僅在開啟硬體解碼時生效。HEVC 優先使用 D3D11，其他格式先嘗試 Vulkan，不支援時自動切換。Vulkan 解碼顯示卡由 mpv 和驅動程式選擇，複製畫面到 D3D11 可能增加負擔。"
   },
   "iconNames": {
     "bookmark": "書籤",

@@ -1,4 +1,6 @@
 //! mpv operations on the desktop-owned playback handle. No window or storage state.
+mod decode;
+pub use decode::{AUTO_HWDEC, DecodePath};
 use libmpv2::events::Event;
 mod overlay;
 pub use overlay::measure_overlay;
@@ -18,11 +20,6 @@ pub fn local(mpv: &Mpv) -> &libmpv2::Mpv {
 }
 use libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF;
 use openplayer_media::{ClockSample, Media, Track};
-
-#[cfg(windows)]
-pub const AUTO_HWDEC: &str = "auto-safe";
-#[cfg(unix)]
-pub const AUTO_HWDEC: &str = "auto-copy";
 
 pub const LOCAL_RECORDING_PREROLL: &str = "4MiB";
 
@@ -202,7 +199,7 @@ pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
             ("access-references", if network { "yes" } else { "no" }),
             ("audio-display", "no"),
             ("sid", "no"),
-            ("hwdec", "auto-copy"),
+            ("hwdec", DecodePath::Copy.hwdec()),
             ("vd-lavc-threads", "2"),
             ("mute", "yes"),
             ("network-timeout", "8"),

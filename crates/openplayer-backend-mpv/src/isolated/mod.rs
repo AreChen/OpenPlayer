@@ -3,6 +3,9 @@
 //! are used by workers, OSD-only renderers and the network compatibility path.
 pub mod input;
 mod server;
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+use crate::DecodePath;
+pub use crate::decode::VulkanDecoder;
 use libmpv2::{
     Error, Format, Mpv as Direct, Result,
     events::{Event, PropertyData},
@@ -32,72 +35,60 @@ pub struct Control {
     op: Operation,
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[test]
-fn vulkan_changes_only_automatic_hardware_selection() {
+fn render_paths_change_only_automatic_hardware_selection() {
+    use DecodePath::{VideoToolbox, Vulkan};
     use VulkanDecoder::{Native, Nvdec, VaApi};
-    for (name, before, video, expected) in [
-        ("hwdec", crate::AUTO_HWDEC, Native, "vulkan,vaapi,auto-copy"),
-        ("hwdec", crate::AUTO_HWDEC, VaApi, "vaapi,vulkan,auto-copy"),
-        ("hwdec", crate::AUTO_HWDEC, Nvdec, "nvdec,vulkan,auto-copy"),
-        ("hwdec", "no", Native, "no"),
-        ("hwdec", "no", Nvdec, "no"),
-        ("hwdec", "vaapi-copy", VaApi, "vaapi-copy"),
-        ("hwdec", "nvdec-copy", Nvdec, "nvdec-copy"),
-        ("other", crate::AUTO_HWDEC, VaApi, crate::AUTO_HWDEC),
+    for (path, order) in [
+        (Vulkan(Native), "vulkan,vaapi,auto-copy"),
+        (Vulkan(VaApi), "vaapi,vulkan,auto-copy"),
+        (Vulkan(Nvdec), "nvdec,vulkan,auto-copy"),
+        (VideoToolbox, "videotoolbox,auto-copy"),
     ] {
-        let control = Control {
-            client: 0,
-            op: Operation::Set(name.into(), Value::Text(before.into())),
-        }
-        .with_vulkan_decode(video);
-        let Operation::Set(property, Value::Text(value)) = control.op else {
-            panic!("lost a property setting");
-        };
-        assert_eq!(name, property);
-        assert_eq!(expected, value);
-    }
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-impl Control {
-    pub fn with_videotoolbox(mut self) -> Self {
-        if let Operation::Set(name, Value::Text(value)) = &mut self.op
-            && name == "hwdec"
-            && value == crate::AUTO_HWDEC
-        {
-            *value = "videotoolbox,auto-copy".into();
-        }
-        self
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy)]
-pub enum VulkanDecoder {
-    VaApi,
-    Nvdec,
-    Native,
-}
-
-#[cfg(target_os = "linux")]
-impl Control {
-    /// Only a successfully negotiated Vulkan render context can consume
-    /// decoder images directly. Preserve explicit software mode and the
-    /// existing copy decoders for unsupported codecs.
-    pub fn with_vulkan_decode(mut self, decoder: VulkanDecoder) -> Self {
-        if let Operation::Set(name, Value::Text(value)) = &mut self.op
-            && name == "hwdec"
-            && value == crate::AUTO_HWDEC
-        {
-            *value = match decoder {
-                VulkanDecoder::VaApi => "vaapi,vulkan,auto-copy",
-                VulkanDecoder::Nvdec => "nvdec,vulkan,auto-copy",
-                VulkanDecoder::Native => "vulkan,vaapi,auto-copy",
+        for (name, before, expected) in [
+            ("hwdec", crate::AUTO_HWDEC, order),
+            ("hwdec", "no", "no"),
+            ("hwdec", "vaapi-copy", "vaapi-copy"),
+            ("hwdec", "nvdec-copy", "nvdec-copy"),
+            ("other", crate::AUTO_HWDEC, crate::AUTO_HWDEC),
+        ] {
+            let control = Control {
+                client: 0,
+                op: Operation::Set(name.into(), Value::Text(before.into())),
             }
-            .to_owned();
+            .with_automatic_decoder(path);
+            let Operation::Set(property, Value::Text(value)) = control.op else {
+                panic!("lost a property setting");
+            };
+            assert_eq!(name, property);
+            assert_eq!(expected, value);
+        }
+    }
+}
+
+impl Control {
+    /// Apply only after successful interop negotiation. Preserve software mode
+    /// and explicit decoder choices, including those made by plugins.
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    fn with_automatic_decoder(mut self, path: DecodePath) -> Self {
+        if let Operation::Set(name, Value::Text(value)) = &mut self.op
+            && name == "hwdec"
+            && value == crate::AUTO_HWDEC
+        {
+            *value = path.hwdec().into();
         }
         self
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn with_videotoolbox(self) -> Self {
+        self.with_automatic_decoder(DecodePath::VideoToolbox)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn with_vulkan_decode(self, decoder: VulkanDecoder) -> Self {
+        self.with_automatic_decoder(DecodePath::Vulkan(decoder))
     }
 }
 

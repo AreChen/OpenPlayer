@@ -2,12 +2,13 @@
 //! before creating the render context or opening any media. The UI still
 //! checks both UUIDs separately before granting a single DMA-BUF.
 use super::{Arc, DeviceId, Mpv, Receiver, Result, Vulkan, VulkanDecoder};
-use anyhow::{Context, ensure};
+use anyhow::anyhow;
 use ash::vk;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) enum Vendor {
+    Amd,
     Intel,
     Nvidia,
 }
@@ -44,29 +45,20 @@ impl Selection {
 
     pub(super) fn decoder(self) -> VulkanDecoder {
         match self.vendor {
-            Vendor::Intel => VulkanDecoder::VaApi,
+            Vendor::Amd | Vendor::Intel => VulkanDecoder::VaApi,
             Vendor::Nvidia => VulkanDecoder::Nvdec,
         }
     }
 
     pub(super) fn open(self, mpv: Arc<Mpv>) -> Result<(Vulkan, Receiver<()>)> {
-        let expected = self.probe()?;
-        let mut uuid = hex::encode(&expected[..16]);
-        for at in [20, 16, 12, 8] {
-            uuid.insert(at, '-');
-        }
-        // mpv accepts a UUID as vulkan-device. Names and enumeration indices
-        // are ambiguous on machines with two boards of the same model.
-        mpv.set_property("vulkan-device", uuid.as_str())?;
-        let (renderer, updates) = Vulkan::new(mpv, false)?;
-        ensure!(
-            renderer.device_id() == expected,
-            "unexpected Vulkan adapter or driver"
-        );
-        Ok((renderer, updates))
+        try_candidates(self.probe()?, |uuid| {
+            mpv.set_property("vulkan-device", uuid)?;
+            let (renderer, updates) = Vulkan::new(mpv.clone(), false)?;
+            Ok((renderer.device_id(), (renderer, updates)))
+        })
     }
 
-    fn probe(self) -> Result<DeviceId> {
+    fn probe(self) -> Result<Vec<DeviceId>> {
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_2);
         let info = vk::InstanceCreateInfo::default().application_info(&app);
         // SAFETY: use the same system or bundled loader as the playback worker.
@@ -76,38 +68,44 @@ impl Selection {
             let entry = ash::Entry::load()?;
             let instance = entry.create_instance(&info, None)?;
             let result = instance.enumerate_physical_devices().map(|devices| {
-                devices.into_iter().find_map(|physical| {
-                    let mut ids = vk::PhysicalDeviceIDProperties::default();
-                    let mut driver = vk::PhysicalDeviceDriverProperties::default();
-                    let mut props = vk::PhysicalDeviceProperties2::default()
-                        .push_next(&mut ids)
-                        .push_next(&mut driver);
-                    instance.get_physical_device_properties2(physical, &mut props);
-                    self.match_device(
-                        props.properties.vendor_id,
-                        driver.driver_id,
-                        ids.device_uuid,
-                        ids.driver_uuid,
-                    )
-                })
+                devices
+                    .into_iter()
+                    .filter_map(|physical| {
+                        let mut ids = vk::PhysicalDeviceIDProperties::default();
+                        let mut props =
+                            vk::PhysicalDeviceProperties2::default().push_next(&mut ids);
+                        instance.get_physical_device_properties2(physical, &mut props);
+                        self.match_device(
+                            props.properties.vendor_id,
+                            props.properties.device_type,
+                            ids.device_uuid,
+                            ids.driver_uuid,
+                        )
+                    })
+                    .collect()
             });
             instance.destroy_instance(None);
-            result?.context("no matching hardware Vulkan device")
+            Ok(result?)
         }
     }
 
     fn match_device(
         self,
         vendor: u32,
-        driver: vk::DriverId,
+        kind: vk::PhysicalDeviceType,
         device_uuid: [u8; 16],
         driver_uuid: [u8; 16],
     ) -> Option<DeviceId> {
-        let supported = match self.vendor {
-            Vendor::Intel => (0x8086, vk::DriverId::INTEL_OPEN_SOURCE_MESA),
-            Vendor::Nvidia => (0x10de, vk::DriverId::NVIDIA_PROPRIETARY),
+        let expected_vendor = match self.vendor {
+            Vendor::Amd => 0x1002,
+            Vendor::Intel => 0x8086,
+            Vendor::Nvidia => 0x10de,
         };
-        if (vendor, driver) != supported
+        if vendor != expected_vendor
+            || !matches!(
+                kind,
+                vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::DISCRETE_GPU
+            )
             || device_uuid == [0; 16]
             || driver_uuid == [0; 16]
             || self.uuid.is_some_and(|requested| requested != device_uuid)
@@ -121,36 +119,107 @@ impl Selection {
     }
 }
 
+// The private libmpv backend tests DMA-BUF import, the output format and a
+// first render. A failed probe must not mask another eligible card.
+fn try_candidates<T>(
+    devices: Vec<DeviceId>,
+    mut open: impl FnMut(&str) -> Result<(DeviceId, T)>,
+) -> Result<T> {
+    let mut failure = None;
+    for expected in devices {
+        // mpv accepts a UUID as vulkan-device. Model names and enumeration
+        // indices are ambiguous, and the same device can have multiple ICDs.
+        let mut uuid = hex::encode(&expected[..16]);
+        for at in [20, 16, 12, 8] {
+            uuid.insert(at, '-');
+        }
+        failure = Some(match open(&uuid) {
+            Ok((actual, renderer)) if actual == expected => return Ok(renderer),
+            Ok(_) => anyhow!("unexpected Vulkan adapter or driver"),
+            Err(err) => err,
+        });
+    }
+    Err(failure.unwrap_or_else(|| anyhow!("no matching hardware Vulkan device")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vk::PhysicalDeviceType as Kind;
 
     #[test]
-    fn explicit_adapters_reject_other_drivers_and_similarly_named_devices() {
-        let intel = Selection::new(Vendor::Intel, None).unwrap();
+    fn explicit_adapters_require_physical_gpus_of_the_selected_brand() {
+        for (brand, vendor) in [
+            (Vendor::Amd, 0x1002),
+            (Vendor::Intel, 0x8086),
+            (Vendor::Nvidia, 0x10de),
+        ] {
+            let selection = Selection::new(brand, None).unwrap();
+            let matches = |id, kind| selection.match_device(id, kind, [1; 16], [2; 16]).is_some();
+            for kind in [Kind::INTEGRATED_GPU, Kind::DISCRETE_GPU] {
+                assert!(matches(vendor, kind));
+                for other in [0x1002, 0x8086, 0x10de, 0]
+                    .into_iter()
+                    .filter(|v| *v != vendor)
+                {
+                    assert!(!matches(other, kind));
+                }
+            }
+            for kind in [Kind::CPU, Kind::VIRTUAL_GPU, Kind::OTHER] {
+                assert!(!matches(vendor, kind));
+            }
+            assert!(
+                selection
+                    .match_device(vendor, Kind::DISCRETE_GPU, [0; 16], [2; 16])
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_uuid_never_selects_another_card_of_the_same_brand() {
         let nvidia =
             Selection::new(Vendor::Nvidia, Some("ABABABAB-abab-abab-abab-abababababab")).unwrap();
-        let anv = vk::DriverId::INTEL_OPEN_SOURCE_MESA;
-        let nv = vk::DriverId::NVIDIA_PROPRIETARY;
-        assert!(intel.match_device(0x8086, anv, [1; 16], [2; 16]).is_some());
-        assert!(intel.match_device(0x10de, nv, [1; 16], [2; 16]).is_none());
-        assert!(
-            nvidia
-                .match_device(0x10de, anv, [0xab; 16], [2; 16])
-                .is_none()
-        );
-        assert!(nvidia.match_device(0x10de, nv, [1; 16], [2; 16]).is_none());
-        assert!(
-            nvidia
-                .match_device(0x10de, nv, [0xab; 16], [0; 16])
-                .is_none()
-        );
-        let id = nvidia
-            .match_device(0x10de, nv, [0xab; 16], [2; 16])
-            .unwrap();
+        let candidate =
+            |device, driver| nvidia.match_device(0x10de, Kind::DISCRETE_GPU, device, driver);
+        assert!(candidate([1; 16], [2; 16]).is_none());
+        assert!(candidate([0xab; 16], [0; 16]).is_none());
+        let id = candidate([0xab; 16], [2; 16]).unwrap();
         assert_eq!(&id[..16], &[0xab; 16]);
         assert_eq!(&id[16..], &[2; 16]);
+        assert_eq!(
+            Selection::new(Vendor::Nvidia, Some(&"ab".repeat(16))),
+            Some(nvidia)
+        );
         assert!(Selection::new(Vendor::Nvidia, Some(&"0".repeat(32))).is_none());
         assert!(Selection::new(Vendor::Intel, Some("help")).is_none());
+    }
+
+    #[test]
+    fn retries_failed_initialization_and_rejects_adapter_or_driver_mismatches() {
+        let mut calls = 0;
+        let opened = try_candidates(vec![[1; 32], [2; 32], [3; 32], [4; 32]], |uuid| {
+            calls += 1;
+            match calls {
+                1 => Err(anyhow!("missing import support")),
+                2 => {
+                    let mut wrong_driver = [2; 32];
+                    wrong_driver[16] = 0;
+                    Ok((wrong_driver, 2))
+                }
+                3 => {
+                    assert_eq!(uuid, "03030303-0303-0303-0303-030303030303");
+                    Ok(([3; 32], 3))
+                }
+                _ => unreachable!(),
+            }
+        });
+        assert_eq!(opened.unwrap(), 3);
+        assert_eq!(calls, 3);
+        assert!(try_candidates::<()>(vec![], |_| unreachable!()).is_err());
+        let mut wrong_device = [1; 32];
+        wrong_device[0] = 9;
+        assert!(try_candidates(vec![[1; 32]], |_| Ok((wrong_device, ()))).is_err());
+        assert!(try_candidates::<()>(vec![[1; 32]], |_| Err(anyhow!("unavailable"))).is_err());
     }
 }

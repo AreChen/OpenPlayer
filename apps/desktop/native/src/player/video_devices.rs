@@ -1,8 +1,6 @@
 //! DXGI indices are short-lived. Save the PCI address and device identity,
 //! resolve again on launch, and keep the CLI override authoritative.
 use super::player_view::PlayerView;
-// The worker outputs D3D11 textures regardless of the selected decoder.
-pub(super) const VULKAN_DECODE: &str = "vulkan-copy,d3d11va,auto-safe";
 use gpui::Context;
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory2,

@@ -24,8 +24,8 @@
     "deviceDescription": "Tras reiniciar, se usa para D3D11 y la decodificación predeterminada. Selección automática si falta. La interpolación y el renderizado neuronal conservan su GPU.",
     "auto": "Automática",
     "missing": "No disponible · Automática",
-    "vulkan": "Preferir Vulkan Video (experimental)",
-    "vulkanDescription": "Requiere decodificación por hardware. mpv y el controlador eligen el dispositivo. La copia para D3D11 puede consumir más recursos. Cambio automático si no hay compatibilidad."
+    "vulkan": "Probar Vulkan Video (experimental)",
+    "vulkanDescription": "Requiere decodificación por hardware. Para HEVC se prueba primero D3D11 y para otros formatos, Vulkan. Si no es compatible, se cambia automáticamente. mpv y el controlador eligen la GPU de Vulkan. Copiar fotogramas a D3D11 puede consumir más recursos."
   },
   "iconNames": {
     "bookmark": "Marcador",

@@ -642,7 +642,7 @@ fn isolated_render_resize_seek_and_exit() -> Result<()> {
 fn isolated_vulkan_video_decode() -> Result<()> {
     verify_isolated_render(
         None,
-        super::video_devices::VULKAN_DECODE,
+        openplayer_backend_mpv::DecodePath::windows(true).hwdec(),
         Some("vulkan-copy"),
     )
 }
@@ -670,20 +670,23 @@ fn isolated_dxgi_hevc_main10() -> Result<()> {
     let devices = super::video_devices::devices();
     anyhow::ensure!(!devices.is_empty(), "No physical adapters");
     for adapter in devices {
-        eprintln!("Testing HEVC Main10 on {}", adapter.label);
-        verify_isolated_fixture(
-            Some(adapter.index),
-            openplayer_backend_mpv::AUTO_HWDEC,
-            Some("d3d11va"),
-            &[
-                "-c:v",
-                "libx265",
-                "-pix_fmt",
-                "yuv420p10le",
-                "-x265-params",
-                "pools=4:log-level=error",
-            ],
-        )?;
+        for prefer_vulkan in [false, true] {
+            let hwdec = openplayer_backend_mpv::DecodePath::windows(prefer_vulkan).hwdec();
+            eprintln!("Testing HEVC Main10 on {} with {hwdec}", adapter.label);
+            verify_isolated_fixture(
+                Some(adapter.index),
+                hwdec,
+                Some("d3d11va"),
+                &[
+                    "-c:v",
+                    "libx265",
+                    "-pix_fmt",
+                    "yuv420p10le",
+                    "-x265-params",
+                    "pools=4:log-level=error",
+                ],
+            )?;
+        }
     }
     Ok(())
 }

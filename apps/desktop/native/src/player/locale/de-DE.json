@@ -24,8 +24,8 @@
     "deviceDescription": "Nach Neustart für D3D11 und die Standarddekodierung. Bei Ausfall automatisch. Zwischenbilder und neuronales Rendering haben eigene GPU-Einstellungen.",
     "auto": "Automatisch",
     "missing": "Nicht verfügbar · Automatisch",
-    "vulkan": "Vulkan Video bevorzugen (experimentell)",
-    "vulkanDescription": "Nur bei Hardwaredekodierung. mpv und Treiber wählen das Gerät. Rückkopieren für D3D11 kann mehr Leistung kosten. Automatische Ausweichlösung bei fehlender Unterstützung."
+    "vulkan": "Vulkan Video ausprobieren (experimentell)",
+    "vulkanDescription": "Nur bei Hardwaredekodierung. Für HEVC hat D3D11 Vorrang, sonst Vulkan. Bei fehlender Unterstützung erfolgt ein automatischer Wechsel. mpv und Treiber wählen die Vulkan-GPU. Das Kopieren zu D3D11 kann die Last erhöhen."
   },
   "iconNames": {
     "bookmark": "Lesezeichen",

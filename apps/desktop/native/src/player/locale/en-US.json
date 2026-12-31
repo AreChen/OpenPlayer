@@ -24,8 +24,8 @@
     "deviceDescription": "Used after restart for D3D11 output and default decoding. Falls back to automatic if unavailable. Frame generation and neural rendering keep their own GPU settings.",
     "auto": "Automatic",
     "missing": "Unavailable · Automatic",
-    "vulkan": "Prefer Vulkan Video decoding (experimental)",
-    "vulkanDescription": "Requires hardware decoding. mpv and the driver select the decoder device. Frames are copied back for D3D11 output, which may cost more. Unsupported formats fall back automatically."
+    "vulkan": "Try Vulkan Video decoding (experimental)",
+    "vulkanDescription": "Requires hardware decoding. HEVC tries D3D11 first, other formats try Vulkan first. Unsupported formats fall back automatically. mpv and the driver choose the Vulkan GPU. Copying frames to D3D11 may add overhead."
   },
   "iconNames": {
     "bookmark": "Bookmark",

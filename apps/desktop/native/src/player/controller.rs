@@ -1069,10 +1069,13 @@ impl Controller {
 
     fn preferred_decoder(&self) -> &'static str {
         #[cfg(windows)]
-        if self.ui.vulkan_video {
-            return super::video_devices::VULKAN_DECODE;
+        {
+            backend::DecodePath::windows(self.ui.vulkan_video).hwdec()
         }
-        backend::AUTO_HWDEC
+        #[cfg(not(windows))]
+        {
+            backend::AUTO_HWDEC
+        }
     }
 
     fn apply_video_layout(&self, mpv: &Mpv) -> Result<()> {

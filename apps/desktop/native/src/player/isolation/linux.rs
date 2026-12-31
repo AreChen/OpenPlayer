@@ -54,6 +54,9 @@ fn preference(
     match value {
         Some("vulkan") => Some(Preference::VaApi),
         Some("vulkan-video") => Some(Preference::VulkanVideo),
+        Some("vulkan-amd") => {
+            adapter::Selection::new(adapter::Vendor::Amd, uuid).map(Preference::Explicit)
+        }
         Some("vulkan-intel") => {
             adapter::Selection::new(adapter::Vendor::Intel, uuid).map(Preference::Explicit)
         }
@@ -629,11 +632,24 @@ mod tests {
         ] {
             assert_eq!(preference(Some(key), None, || unreachable!()), expected);
         }
-        for key in ["vulkan-intel", "vulkan-nvidia"] {
-            assert!(matches!(
+        for (key, brand) in [
+            ("vulkan-amd", adapter::Vendor::Amd),
+            ("vulkan-intel", adapter::Vendor::Intel),
+            ("vulkan-nvidia", adapter::Vendor::Nvidia),
+        ] {
+            let selection = adapter::Selection::new(brand, None).unwrap();
+            assert_eq!(
                 preference(Some(key), None, || unreachable!()),
-                Some(Preference::Explicit(_))
-            ));
+                Some(Preference::Explicit(selection))
+            );
+            match brand {
+                adapter::Vendor::Amd | adapter::Vendor::Intel => {
+                    assert!(matches!(selection.decoder(), VulkanDecoder::VaApi));
+                }
+                adapter::Vendor::Nvidia => {
+                    assert!(matches!(selection.decoder(), VulkanDecoder::Nvdec));
+                }
+            }
             assert_eq!(preference(Some(key), Some("bad"), || unreachable!()), None);
         }
     }
@@ -783,7 +799,7 @@ mod tests {
         ensure!(std::env::var("OPENPLAYER_TEST_BWRAP").as_deref() == Ok("1"));
         let decoder = match std::env::var("OPENPLAYER_LINUX_VIDEO")?.as_str() {
             "vulkan-video" => "vulkan",
-            "vulkan-intel" => "vaapi",
+            "vulkan-amd" | "vulkan-intel" => "vaapi",
             "vulkan-nvidia" => "nvdec",
             _ => anyhow::bail!("explicit Vulkan video decoder required"),
         };

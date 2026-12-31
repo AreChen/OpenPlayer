@@ -903,11 +903,7 @@ impl Controller {
                     if self.playback.hwdec_mode != "software"
                         && let Some(mpv) = &self.mpv
                     {
-                        let hwdec = if enabled {
-                            crate::player::video_devices::VULKAN_DECODE
-                        } else {
-                            openplayer_backend_mpv::AUTO_HWDEC
-                        };
+                        let hwdec = openplayer_backend_mpv::DecodePath::windows(enabled).hwdec();
                         mpv.set_property("hwdec", hwdec)?;
                     }
                     self.ui.vulkan_video = enabled;
