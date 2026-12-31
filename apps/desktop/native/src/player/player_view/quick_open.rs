@@ -1,6 +1,7 @@
 pub(super) mod address;
 mod cache;
 pub(in crate::player) use cache::browser_cache_bytes;
+mod folder;
 mod listing;
 mod locations;
 mod motion;
@@ -53,6 +54,8 @@ pub(super) struct QuickOpen {
     filter: Filter,
     sort: Sort,
     list_view: bool,
+    include_subfolders: bool,
+    folder_scan: Option<folder::Scan>,
     show_media_favorites: bool,
     context: Option<view::QuickEntryContext>,
     toolbar_menu: Option<view::ToolbarMenu>,
@@ -181,6 +184,8 @@ impl PlayerView {
             filter: Filter::new(mode, options),
             sort: options.sort,
             list_view: options.list_view,
+            include_subfolders: options.include_subfolders,
+            folder_scan: None,
             show_media_favorites: false,
             context: None,
             toolbar_menu: None,
@@ -432,6 +437,7 @@ impl PlayerView {
             category: picker.filter.category,
             only_media: picker.filter.only_media,
             list_view: picker.list_view,
+            include_subfolders: picker.include_subfolders,
         });
         self.schedule_samples(cx);
     }
@@ -534,6 +540,7 @@ impl PlayerView {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
+        picker.folder_scan = None;
         if !matches!(navigation, Navigation::Refresh) && picker.search.take().is_some() {
             picker.reset_listing(cx);
             self.restore_quick_focus |= picker.address.is_none();
@@ -679,18 +686,20 @@ impl PlayerView {
         let DirectoryEntries::Ready(entries) = picker.visible_entries() else {
             return;
         };
-        let paths = if picker.mode == QuickOpenMode::AppendFolder {
-            vec![picker.directory.clone()]
-        } else {
-            picker
-                .selected
-                .iter()
-                .filter_map(|&index| entries.get(index))
-                .map(|entry| entry.path.clone())
-                .collect()
-        };
+        if picker.mode == QuickOpenMode::AppendFolder {
+            self.start_folder_scan(cx);
+            return;
+        }
+        let paths: Vec<_> = picker
+            .selected
+            .iter()
+            .filter_map(|&index| entries.get(index))
+            .map(|entry| entry.path.to_string_lossy().into_owned())
+            .collect();
         if !paths.is_empty() {
-            self.accept_quick_paths(picker.mode, paths, cx);
+            let append = picker.mode != QuickOpenMode::Open;
+            self.close_quick_open(cx);
+            self.open_files(super::FileRequest::from_selection(paths), append, cx);
         }
     }
 

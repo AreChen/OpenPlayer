@@ -168,12 +168,33 @@ impl PlayerView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (label, glyph, active) = control.presentation(&self.ui, window.is_fullscreen());
+        let (label, glyph, active) = control.presentation(
+            &self.ui,
+            window.is_fullscreen(),
+            window.viewport_size().width,
+        );
         let element = icon_button(control.action(), glyph, self.palette, active)
             .when(control.position() == ControlPosition::Timeline, |button| {
                 button.w(px(26.)).h(px(22.))
             });
-        let element = tooltip(element, self.ui.label(label), self.palette);
+        let label = if control == NativePlaybackControl::Loop
+            && let Some(current) = self.ui.loops.iter().find(|m| m.mode == self.ui.loop_mode)
+        {
+            let order = self.ui.label(if self.ui.shuffle {
+                "loop.shuffle"
+            } else {
+                "loop.sequence"
+            });
+            format!(
+                "{} · {order} · {}",
+                self.ui.label("media.loopMode"),
+                current.label
+            )
+            .into()
+        } else {
+            self.ui.label(label)
+        };
+        let element = tooltip(element, label, self.palette);
         if control == NativePlaybackControl::Fullscreen {
             command(element, "contextItem", json!(control.action()), true, cx)
         } else {

@@ -42,12 +42,16 @@ pub(crate) struct UiState {
     pub(super) panel: Option<MediaPanel>,
     pub(super) playlist: bool,
     pub(super) loop_mode: String,
+    pub(super) shuffle: bool,
     pub(super) loops: Arc<[LoopMode]>,
     pub(super) tracks: Arc<[Track]>,
     pub(super) video_fill: bool,
     pub(super) subtitle_delay: f64,
     pub(super) queue: Arc<[NamedItem]>,
     pub(super) queue_index: Option<usize>,
+    pub(super) queue_ids: Arc<[u64]>,
+    pub(super) queue_revision: u64,
+    pub(super) upcoming: Arc<[usize]>,
     pub(super) history: Arc<[HistoryEntry]>,
     pub(super) context: Option<ContextMenu>,
     pub(super) toolbar_order: super::toolbar::Order,
@@ -66,6 +70,10 @@ pub(crate) struct UiState {
     pub(super) mouse: super::interaction::MouseBindings,
     pub(super) hide_delay: u64,
     pub(super) timeline_preview: bool,
+    #[cfg(windows)]
+    pub(super) playback_gpu: Option<String>,
+    #[cfg(windows)]
+    pub(super) vulkan_video: bool,
     #[cfg(target_os = "linux")]
     pub(super) high_precision_color: bool,
     pub(super) opacity_custom: [bool; 2],
@@ -81,6 +89,10 @@ pub(crate) struct UiState {
 }
 
 impl UiState {
+    pub(super) fn queue_id(&self) -> Option<u64> {
+        self.queue_ids.get(self.queue_index?).copied()
+    }
+
     pub fn label(&self, key: &str) -> SharedString {
         key.split('.')
             .try_fold(self.labels.as_ref(), |value, part| value.get(part))

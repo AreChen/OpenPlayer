@@ -10,9 +10,17 @@ const FAVORITES: &str = "mediaFavoriteFiles";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let [_, action, storage, media] = env::args().collect::<Vec<_>>().try_into().map_err(
-        |_| "expected package-profile <read|seed|seed-loop|seed-resume> STORAGE_DIRECTORY MEDIA_PATH",
+        |_| "expected package-profile <read|seed|seed-loop|seed-resume|seed-private> STORAGE_DIRECTORY MEDIA_PATH",
     )?;
     let storage = Path::new(&storage);
+    if action == "seed-private" {
+        let settings = storage.join("openplayer-settings.redb");
+        if settings.try_exists()? || storage.join("playback-history.redb").try_exists()? {
+            return Err("privacy tests require a fresh profile".into());
+        }
+        openplayer_storage::insert_if_missing(&settings, "incognitoMode", "true")?;
+        return Ok(());
+    }
     if matches!(action.as_str(), "seed-loop" | "seed-resume") {
         use openplayer_storage::playback_store::{
             PlaybackHistoryUpdate, PlaybackSettingsUpdate, PlaybackStore,

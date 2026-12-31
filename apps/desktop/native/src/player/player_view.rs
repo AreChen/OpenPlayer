@@ -32,6 +32,7 @@ pub(super) use quick_open::browser_cache_bytes;
 mod restart;
 mod search_box;
 mod settings_window;
+mod sorting;
 mod timeline;
 mod update_flow;
 mod volume;
@@ -119,7 +120,10 @@ pub(super) struct PlayerView {
     #[cfg(windows)]
     reveal_on_frame: bool,
     pending_files: Option<opening::PendingFiles>,
+    pub(super) queue_sort: super::queue_sort::Sorting,
     video_adapter: Option<u32>,
+    #[cfg(windows)]
+    pub(super) video_devices: Vec<super::video_devices::Adapter>,
     pub(super) controller: Controller,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     access_restart: restart::Restart,
@@ -146,7 +150,6 @@ pub(super) struct PlayerView {
     pending_layout: Option<Task<()>>,
     #[cfg(unix)]
     suppress_layout: Instant,
-    #[cfg(unix)]
     last_window_size: gpui::Size<Pixels>,
     #[cfg(unix)]
     expected_window_size: Option<gpui::Size<Pixels>>,
@@ -203,7 +206,7 @@ pub(super) struct PlayerView {
     guest_frames: std::collections::BTreeMap<u32, std::sync::Arc<gpui::RenderImage>>,
     video_error: Option<String>,
     fields: fields::PlayerFields,
-    pub(super) show_history: bool,
+    pub(super) playlist_ui: super::panels::PlaylistUi,
     pub(super) update_status: UpdateStatus,
     pub(super) major_upgrade: Option<crate::updater::Update>,
     update_smoke: Option<UpdateSmoke>,
@@ -319,8 +322,8 @@ impl PlayerView {
                 if window.is_window_active() && Instant::now() > view.suppress_layout {
                     view.layout_changed.set(true);
                 }
-                view.last_window_size = current;
             }
+            view.last_window_size = window.viewport_size();
             #[cfg(windows)]
             {
                 if let Some(renderer) = &mut view.renderer {
@@ -363,7 +366,10 @@ impl PlayerView {
             #[cfg(windows)]
             reveal_on_frame: false,
             pending_files: None,
+            queue_sort: Default::default(),
             video_adapter,
+            #[cfg(windows)]
+            video_devices: Vec::new(),
             plans: control::plans::Plans::new(&controller.control_profile(), cx),
             control: control::Control::load(controller.control_profile(), mcp_request),
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -390,7 +396,6 @@ impl PlayerView {
             pending_layout: None,
             #[cfg(unix)]
             suppress_layout: Instant::now() + Duration::from_millis(500),
-            #[cfg(unix)]
             last_window_size: window.viewport_size(),
             #[cfg(unix)]
             expected_window_size: None,
@@ -450,7 +455,7 @@ impl PlayerView {
             guest_surfaces: Default::default(),
             guest_frames: Default::default(),
             video_error: None,
-            show_history: false,
+            playlist_ui: Default::default(),
             update_status: UpdateStatus::default(),
             major_upgrade: None,
             update_smoke,
@@ -750,6 +755,21 @@ impl PlayerView {
             self.dismiss_filmstrip(cx);
         }
         self.cancel_stale_files(state.incognito != self.ui.incognito);
+        #[cfg(windows)]
+        if state.settings.is_some() && self.ui.settings.is_none() {
+            self.discover_video_devices(cx);
+        }
+        if !state.playlist
+            || state.incognito != self.ui.incognito
+            || state.context.is_some()
+            || self.ui.queue_revision != state.queue_revision
+        {
+            self.playlist_ui.close_popup();
+        }
+        self.queue_sort.invalidate(
+            self.controller.queue_revision(),
+            state.incognito != self.ui.incognito,
+        );
         if state.settings.as_deref() == Some("ai") && self.ui.settings != state.settings {
             self.update_clients("inspect", None, cx);
         }
@@ -1380,6 +1400,17 @@ impl PlayerView {
                 };
                 self.show_quick_open(mode, cx);
                 return;
+            }
+            "togglePlaylist"
+                if self
+                    .ui
+                    .panel
+                    .is_some_and(|panel| panel.covers_playlist(self.last_window_size.width)) =>
+            {
+                // A small player temporarily hides the list behind the media
+                // controls. Return to it in one click, even after a resize.
+                self.controller.dispatch("closePanels", Value::Null);
+                self.controller.dispatch("togglePlaylist", Value::Null);
             }
             "addSubtitle" => {
                 self.prompt_subtitle(cx);

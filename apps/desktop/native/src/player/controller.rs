@@ -157,6 +157,8 @@ pub(super) struct Controller {
     plugin_data: BTreeMap<String, String>,
     plugin_enablement: BTreeMap<String, bool>,
     plugin_playback_controls: BTreeMap<String, bool>,
+    // Visibility overrides relative to each control's default. The legacy
+    // key hides standard controls and opts in to optional ones like shuffle.
     hidden_native_playback_controls:
         std::collections::BTreeSet<super::toolbar::NativePlaybackControl>,
     capture: capture::Capture,
@@ -463,6 +465,42 @@ impl Controller {
         self.private_session() || self.private_queue
     }
 
+    /// Internal sort input. Never expose sources (including signed stream
+    /// URLs) to a control client or a plugin.
+    pub(super) fn queue_entries(&self) -> &[Media] {
+        self.queue.entries()
+    }
+
+    pub(super) fn queue_revision(&self) -> u64 {
+        self.ui.queue_revision
+    }
+
+    pub(super) fn queue_ids(&self) -> &[u64] {
+        self.queue.ids()
+    }
+
+    pub(super) fn queue_history(&self) -> Arc<Vec<PlaybackHistoryEntry>> {
+        if self.control_blocked() {
+            Arc::default()
+        } else {
+            self.history.clone()
+        }
+    }
+
+    pub(super) fn queue_history_path(&self) -> Option<PathBuf> {
+        (!self.control_blocked() && self.history.len() >= crate::playback_store::HISTORY_LIST_LIMIT)
+            .then(|| self.store_path.clone())
+    }
+
+    pub(super) fn apply_permutation(&mut self, indices: &[usize]) -> Result<()> {
+        anyhow::ensure!(
+            self.queue.apply_permutation(indices),
+            "Invalid playlist order"
+        );
+        self.refresh_queue_items();
+        Ok(())
+    }
+
     pub(super) fn media_generation(&self) -> u64 {
         self.media_generation
     }
@@ -546,13 +584,14 @@ impl Controller {
             }
             PlaybackCommand::Restart => self.restart()?,
             PlaybackCommand::Previous | PlaybackCommand::Next => {
-                let index = if command == PlaybackCommand::Next {
+                let forward = command == PlaybackCommand::Next;
+                let index = if forward {
                     self.queue.next(self.repeat())
                 } else {
                     self.queue.previous(self.repeat())
                 };
                 if let Some(index) = index {
-                    self.open_index(index, true)?;
+                    self.open_step(index, forward, true)?;
                 }
             }
             PlaybackCommand::Select(index) => {
@@ -992,6 +1031,8 @@ impl Controller {
         self.ui.speed = self.playback.playback_speed;
         self.ui.speed_label = format!("{}x", self.ui.speed);
         self.ui.loop_mode.clone_from(&self.playback.loop_mode);
+        self.ui.shuffle = self.playback.shuffle;
+        self.queue.set_shuffle(self.playback.shuffle);
         self.ui.video_fill = self.playback.video_fill;
         self.ui.time_display_frames = self.playback.time_display_mode == "frames";
         self.ui.software_decode = self.playback.hwdec_mode == "software";
@@ -1013,12 +1054,25 @@ impl Controller {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub(super) fn preferred_adapter(&self) -> Option<u32> {
+        super::video_devices::resolve(self.ui.playback_gpu.as_deref())
+    }
+
     fn hardware_decode(&self) -> &'static str {
         if self.playback.hwdec_mode == "software" {
             "no"
         } else {
-            backend::AUTO_HWDEC
+            self.preferred_decoder()
         }
+    }
+
+    fn preferred_decoder(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.ui.vulkan_video {
+            return super::video_devices::VULKAN_DECODE;
+        }
+        backend::AUTO_HWDEC
     }
 
     fn apply_video_layout(&self, mpv: &Mpv) -> Result<()> {
@@ -1164,7 +1218,7 @@ impl Controller {
                     self.finish_episode();
                     match action {
                         EndAction::Restart => self.restart()?,
-                        EndAction::Advance(index) => self.open_index(index, false)?,
+                        EndAction::Advance(index) => self.open_step(index, true, false)?,
                         EndAction::Hold => {}
                     }
                 }
@@ -1199,7 +1253,7 @@ impl Controller {
         let repeat = match self.repeat() {
             Repeat::One => true,
             Repeat::All => self.queue.entries().len() == 1,
-            Repeat::Off => false,
+            Repeat::Through | Repeat::Off => false,
         };
         let enable =
             repeat && self.needs_local_worker() && !self.ui.audio_only && !self.recording();
@@ -1409,20 +1463,43 @@ impl Controller {
         Ok(())
     }
 
+    fn open_step(&mut self, index: usize, forward: bool, resume: bool) -> Result<()> {
+        let media = self.queue.entries()[index].clone();
+        self.load(media, resume)?;
+        if forward {
+            self.queue.advance(self.repeat());
+        } else {
+            self.queue.back(self.repeat());
+        }
+        debug_assert_eq!(self.queue.selected(), Some(index));
+        self.refresh_queue();
+        Ok(())
+    }
+
     fn repeat(&self) -> Repeat {
         match self.playback.loop_mode.as_str() {
             "one" => Repeat::One,
             "all" => Repeat::All,
+            "through" => Repeat::Through,
             _ => Repeat::Off,
         }
     }
 
     fn refresh_queue_items(&mut self) {
+        self.queue.set_shuffle(self.playback.shuffle);
         self.ui.queue = self.queue.entries().iter().map(named_item).collect();
+        self.ui.queue_ids = self.queue.ids().into();
         self.refresh_queue();
     }
 
     fn refresh_queue(&mut self) {
+        // Queue edits do not increment media_generation or reset the player.
+        // Only these transitions need new snapshot data, never frame polls.
+        self.ui.queue_revision = self.ui.queue_revision.wrapping_add(1);
+        let upcoming = self.queue.upcoming(self.repeat());
+        if self.ui.upcoming.as_ref() != upcoming {
+            self.ui.upcoming = upcoming.into();
+        }
         self.ui.queue_index = self.queue.selected();
         self.ui.queued_previous = self.queue.previous(self.repeat()).is_some();
         self.ui.queued_next = self.queue.next(self.repeat()).is_some();
@@ -1640,6 +1717,7 @@ impl Controller {
         let update = std::mem::take(&mut self.pending_settings);
         if (update.volume.is_some()
             || update.loop_mode.is_some()
+            || update.shuffle.is_some()
             || update.hwdec_mode.is_some()
             || update.playback_speed.is_some()
             || update.video_fill.is_some()

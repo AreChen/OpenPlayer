@@ -726,7 +726,11 @@ impl PlayerView {
             .flex_col()
             .gap_1()
             .children(layout.native_overflow.into_iter().map(|control| {
-                let (label, glyph, active) = control.presentation(&self.ui, window.is_fullscreen());
+                let (label, glyph, active) = control.presentation(
+                    &self.ui,
+                    window.is_fullscreen(),
+                    window.viewport_size().width,
+                );
                 let enabled = control.enabled(&self.ui, self.picker_open);
                 row(
                     item_id("overflow-native", control.action()),

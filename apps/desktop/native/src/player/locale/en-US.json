@@ -1,4 +1,32 @@
 {
+  "queueSort": {
+    "smart": "Smart order",
+    "episode": "Season and episode",
+    "name": "File name",
+    "pinyin": "Pinyin",
+    "music": "Artist, album and track",
+    "added": "Order added",
+    "modified": "Date modified",
+    "size": "File size",
+    "duration": "Duration",
+    "resolution": "Resolution",
+    "fps": "Frame rate",
+    "type": "File type",
+    "recent": "Recently played",
+    "unplayed": "Unplayed first",
+    "shuffle": "Shuffle once",
+    "recursive": "Include subfolders",
+    "scanning": "Scanning · {count} found",
+    "empty": "No playable media in this folder"
+  },
+  "playbackGpu": {
+    "device": "Playback GPU",
+    "deviceDescription": "Used after restart for D3D11 output and default decoding. Falls back to automatic if unavailable. Frame generation and neural rendering keep their own GPU settings.",
+    "auto": "Automatic",
+    "missing": "Unavailable · Automatic",
+    "vulkan": "Prefer Vulkan Video decoding (experimental)",
+    "vulkanDescription": "Requires hardware decoding. mpv and the driver select the decoder device. Frames are copied back for D3D11 output, which may cost more. Unsupported formats fall back automatically."
+  },
   "iconNames": {
     "bookmark": "Bookmark",
     "camera": "Screenshot",
@@ -345,6 +373,7 @@
       "openMedia": "Open Media",
       "togglePlayback": "Play / Pause",
       "restart": "Restart",
+      "toggleShuffle": "Toggle shuffle",
       "togglePlaylist": "Playlist",
       "seekBackward": "Back 5 Seconds",
       "seekForward": "Forward 5 Seconds",
@@ -362,18 +391,35 @@
     }
   },
   "loop": {
-    "off": {
-      "label": "No Loop",
-      "description": "Stop when playback reaches the end"
-    },
-    "one": {
-      "label": "Repeat One",
-      "description": "Restart the current media at the end"
+    "order": "Playback order",
+    "sequence": "In order",
+    "shuffle": "Shuffle",
+    "end": "When playback ends",
+    "manual": "Manual skip",
+    "through": {
+      "label": "Play through",
+      "description": "Play from the current item to the end of the list"
     },
     "all": {
-      "label": "Repeat Playlist",
-      "description": "Continue through the queue after each item"
+      "label": "Repeat list",
+      "description": "Start a new round when the playlist ends"
+    },
+    "one": {
+      "label": "Repeat one",
+      "description": "Replay this item until you switch manually"
+    },
+    "off": {
+      "label": "Current item only",
+      "description": "Stop after this item. You can still skip manually."
     }
+  },
+  "playlist": {
+    "allFiles": "All files",
+    "upNext": "Up next",
+    "emptyNext": "No more items this round",
+    "playNext": "Play next",
+    "remove": "Remove from playlist",
+    "drag": "Drag to reorder"
   },
   "hardware": {
     "hardware": "HW",
@@ -418,6 +464,8 @@
     "nativeView": "Display native panels",
     "browserSelection": "Read the path of the item you choose in the media browser",
     "playbackRead": "Read playback state and position",
+    "queueRead": "Read playlist titles",
+    "queueWrite": "Edit the playlist and playback mode",
     "network": "Access network media sources and supplied URLs",
     "storage": "Save plugin preferences",
     "export": "Export local media excerpts",
@@ -1005,7 +1053,7 @@
     "linuxWorkerUnavailable": "Couldn’t start the sandbox. The file was not opened. Check that bubblewrap is installed and user namespaces are available.",
     "workerStopped": "The playback process stopped. Reopen the file to retry.",
     "speed": "Playback Speed",
-    "loopMode": "Loop Mode",
+    "loopMode": "Playback mode",
     "videoLayout": "Video Layout",
     "videoFit": "Fit",
     "videoFitDescription": "Show the full frame",
@@ -1175,7 +1223,7 @@
     "stop": "Stop playback",
     "play": "Play",
     "pause": "Pause",
-    "openLoopMode": "Choose loop mode",
+    "openLoopMode": "Choose playback mode",
     "volume": "Volume",
     "mute": "Mute",
     "unmute": "Unmute",

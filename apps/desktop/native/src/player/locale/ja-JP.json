@@ -1,4 +1,32 @@
 {
+  "queueSort": {
+    "smart": "スマート順",
+    "episode": "シーズンと話数",
+    "name": "ファイル名",
+    "pinyin": "ピンイン",
+    "music": "アーティスト・アルバム・曲順",
+    "added": "追加順",
+    "modified": "更新日時",
+    "size": "サイズ",
+    "duration": "再生時間",
+    "resolution": "解像度",
+    "fps": "フレームレート",
+    "type": "形式",
+    "recent": "最近再生した順",
+    "unplayed": "未再生を優先",
+    "shuffle": "一度だけシャッフル",
+    "recursive": "サブフォルダーを含める",
+    "scanning": "検索中 · {count} 件",
+    "empty": "再生できるメディアがありません"
+  },
+  "playbackGpu": {
+    "device": "再生用 GPU",
+    "deviceDescription": "再起動後の D3D11 出力と既定のデコードに使用。利用できない場合は自動選択。フレーム生成とニューラルレンダリングは個別設定です。",
+    "auto": "自動",
+    "missing": "使用不可 · 自動",
+    "vulkan": "Vulkan Video デコードを優先（試験的）",
+    "vulkanDescription": "ハードウェアデコード時のみ。mpv とドライバーが GPU を選択します。D3D11 表示用の読み戻しで負荷が増える場合があります。未対応時は自動で切り替えます。"
+  },
   "iconNames": {
     "bookmark": "ブックマーク",
     "camera": "スクリーンショット",
@@ -345,6 +373,7 @@
       "openMedia": "メディアを開く",
       "togglePlayback": "再生 / 一時停止",
       "restart": "最初から再生",
+      "toggleShuffle": "シャッフル再生を切り替え",
       "togglePlaylist": "プレイリスト",
       "seekBackward": "5 秒戻る",
       "seekForward": "5 秒進む",
@@ -362,18 +391,35 @@
     }
   },
   "loop": {
-    "off": {
-      "label": "リピートなし",
-      "description": "最後まで再生したら停止"
-    },
-    "one": {
-      "label": "1 件リピート",
-      "description": "最後まで再生したら同じメディアを最初から再生"
+    "order": "再生順序",
+    "sequence": "順番に再生",
+    "shuffle": "シャッフル",
+    "end": "再生終了時",
+    "manual": "手動で次へ",
+    "through": {
+      "label": "最後まで再生",
+      "description": "現在の項目からリストの最後まで再生して停止します"
     },
     "all": {
-      "label": "プレイリストをリピート",
-      "description": "再生が終わるたびにキューの次の項目へ移動"
+      "label": "リストをリピート",
+      "description": "リストの最後で新しい周回を開始します"
+    },
+    "one": {
+      "label": "1 曲リピート",
+      "description": "手動で切り替えるまで現在の項目を繰り返します"
+    },
+    "off": {
+      "label": "現在の項目のみ",
+      "description": "現在の項目で停止します。手動で次に進めます。"
     }
+  },
+  "playlist": {
+    "allFiles": "すべて",
+    "upNext": "次に再生",
+    "emptyNext": "この周回はこれで終了です",
+    "playNext": "次に再生する",
+    "remove": "リストから削除",
+    "drag": "ドラッグして並べ替え"
   },
   "hardware": {
     "hardware": "HW",
@@ -418,6 +464,8 @@
     "nativeView": "ネイティブパネルを表示",
     "browserSelection": "メディアブラウザーで選択した項目のパスを読み取る",
     "playbackRead": "再生状態と再生位置を読み取る",
+    "queueRead": "再生リストのタイトルを読み取る",
+    "queueWrite": "再生リストと再生モードを変更する",
     "network": "ネットワーク上のメディアソースと指定された URL にアクセス",
     "storage": "プラグイン設定を保存",
     "export": "ローカルメディアの一部を書き出す",
@@ -1005,7 +1053,7 @@
     "linuxWorkerUnavailable": "サンドボックスを起動できなかったため、ファイルを開きませんでした。bubblewrap がインストールされ、ユーザー名前空間が利用可能か確認してください。",
     "workerStopped": "再生プロセスが停止しました。ファイルをもう一度開いてください。",
     "speed": "再生速度",
-    "loopMode": "リピートモード",
+    "loopMode": "再生モード",
     "videoLayout": "映像レイアウト",
     "videoFit": "全体を表示",
     "videoFitDescription": "フレーム全体を表示",
@@ -1175,7 +1223,7 @@
     "stop": "再生を停止",
     "play": "再生",
     "pause": "一時停止",
-    "openLoopMode": "リピートモードを選択",
+    "openLoopMode": "再生モードを選択",
     "volume": "音量",
     "mute": "ミュート",
     "unmute": "ミュート解除",

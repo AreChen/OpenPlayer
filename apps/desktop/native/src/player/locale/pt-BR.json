@@ -1,4 +1,32 @@
 {
+  "queueSort": {
+    "smart": "Ordem inteligente",
+    "episode": "Temporada e episódio",
+    "name": "Nome do arquivo",
+    "pinyin": "Pinyin",
+    "music": "Artista, álbum e faixa",
+    "added": "Ordem de adição",
+    "modified": "Modificação",
+    "size": "Tamanho",
+    "duration": "Duração",
+    "resolution": "Resolução",
+    "fps": "Taxa de quadros",
+    "type": "Tipo de arquivo",
+    "recent": "Recentes",
+    "unplayed": "Não reproduzidos primeiro",
+    "shuffle": "Embaralhar uma vez",
+    "recursive": "Incluir subpastas",
+    "scanning": "Buscando · {count} encontrados",
+    "empty": "Não há mídia reproduzível nesta pasta"
+  },
+  "playbackGpu": {
+    "device": "GPU de reprodução",
+    "deviceDescription": "Usada após reiniciar para D3D11 e decodificação padrão. Seleção automática se indisponível. A interpolação e a renderização neural mantêm suas próprias configurações.",
+    "auto": "Automática",
+    "missing": "Indisponível · Automática",
+    "vulkan": "Preferir Vulkan Video (experimental)",
+    "vulkanDescription": "Requer decodificação por hardware. mpv e o driver escolhem o dispositivo. A cópia para D3D11 pode aumentar o custo. Alterna automaticamente se incompatível."
+  },
   "iconNames": {
     "bookmark": "Favorito",
     "camera": "Captura",
@@ -345,6 +373,7 @@
       "openMedia": "Abrir mídia",
       "togglePlayback": "Reproduzir / Pausar",
       "restart": "Reiniciar",
+      "toggleShuffle": "Alternar reprodução aleatória",
       "togglePlaylist": "Lista de reprodução",
       "seekBackward": "Voltar 5 segundos",
       "seekForward": "Avançar 5 segundos",
@@ -362,18 +391,35 @@
     }
   },
   "loop": {
-    "off": {
-      "label": "Não repetir",
-      "description": "Parar ao chegar ao fim"
-    },
-    "one": {
-      "label": "Repetir um",
-      "description": "Reiniciar a mídia atual ao terminar"
+    "order": "Ordem de reprodução",
+    "sequence": "Em ordem",
+    "shuffle": "Aleatório",
+    "end": "Ao terminar",
+    "manual": "Avanço manual",
+    "through": {
+      "label": "Até o fim",
+      "description": "Continuar do item atual até o final da lista"
     },
     "all": {
       "label": "Repetir lista",
-      "description": "Continuar pela fila após cada item"
+      "description": "Iniciar outra rodada ao terminar a lista"
+    },
+    "one": {
+      "label": "Repetir um",
+      "description": "Repetir o item atual até você avançar manualmente"
+    },
+    "off": {
+      "label": "Apenas o atual",
+      "description": "Parar após o item atual. Ainda é possível avançar manualmente."
     }
+  },
+  "playlist": {
+    "allFiles": "Todos",
+    "upNext": "A seguir",
+    "emptyNext": "Não há mais itens nesta rodada",
+    "playNext": "Reproduzir a seguir",
+    "remove": "Remover da lista",
+    "drag": "Arraste para reordenar"
   },
   "hardware": {
     "hardware": "HW",
@@ -418,6 +464,8 @@
     "nativeView": "Exibir painéis nativos",
     "browserSelection": "Ler o caminho do item escolhido no navegador de mídia",
     "playbackRead": "Ler o estado e a posição de reprodução",
+    "queueRead": "Ler os títulos da lista",
+    "queueWrite": "Editar a lista e o modo de reprodução",
     "network": "Acessar fontes de mídia em rede e URLs fornecidas",
     "storage": "Salvar preferências do plugin",
     "export": "Exportar trechos de mídias locais",
@@ -1005,7 +1053,7 @@
     "linuxWorkerUnavailable": "Não foi possível iniciar o ambiente isolado. O arquivo não foi aberto. Confira se o bubblewrap está instalado e se os espaços de nomes de usuário estão disponíveis.",
     "workerStopped": "O processo de reprodução parou. Abra o arquivo novamente.",
     "speed": "Velocidade de reprodução",
-    "loopMode": "Modo de repetição",
+    "loopMode": "Modo de reprodução",
     "videoLayout": "Ajuste do vídeo",
     "videoFit": "Ajustar",
     "videoFitDescription": "Exibir o quadro inteiro",
@@ -1175,7 +1223,7 @@
     "stop": "Parar reprodução",
     "play": "Reproduzir",
     "pause": "Pausar",
-    "openLoopMode": "Escolher modo de repetição",
+    "openLoopMode": "Escolher modo de reprodução",
     "volume": "Volume",
     "mute": "Silenciar",
     "unmute": "Ativar som",

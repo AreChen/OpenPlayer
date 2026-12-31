@@ -8,13 +8,35 @@ type Files = Result<Vec<String>, String>;
 pub(in crate::player) struct FileRequest(oneshot::Receiver<Files>);
 
 impl FileRequest {
+    pub(super) fn collected(files: Vec<String>) -> Self {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Ok(files));
+        Self(rx)
+    }
+    pub(super) fn from_selection(paths: Vec<String>) -> Self {
+        Self::enumerate(paths, true)
+    }
     pub(in crate::player) fn start(paths: Vec<String>) -> Self {
+        Self::enumerate(paths, false)
+    }
+    fn enumerate(paths: Vec<String>, ordered: bool) -> Self {
         let (tx, rx) = oneshot::channel();
         if let Err(error) = std::thread::Builder::new()
             .name("open-media".into())
             .spawn(move || {
-                let files =
+                let mut files =
                     crate::media_paths::collect_media_files_cancellable(&paths, || tx.is_closed());
+                if ordered
+                    && paths.len() > 1
+                    && let Ok(media) = &mut files
+                {
+                    let ranks: std::collections::HashMap<_, _> = paths
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| (s.as_str(), i))
+                        .collect();
+                    media.sort_by_key(|s| ranks.get(s.as_str()).copied().unwrap_or(usize::MAX));
+                }
                 let _ = tx.send(files);
             })
         {

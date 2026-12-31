@@ -27,7 +27,7 @@ impl PlayerView {
     pub(super) fn catalog_autoplay_blocked(&self) -> bool {
         self.catalog_wall_active()
             || self.ui.queue.len() > 1
-            || matches!(self.ui.loop_mode.as_str(), "one" | "all")
+            || matches!(self.ui.loop_mode.as_str(), "one" | "all" | "off")
     }
 
     pub(super) fn update_next_episode(&mut self, blocked: bool, cx: &mut Context<Self>) {

@@ -9,7 +9,6 @@ use gpui::{
 use super::super::{
     DirectoryEntries, Entry, EntryKind, PlayerView, motion::ListingFrame, previews,
 };
-use super::scrollbar;
 use crate::player::{
     browser_options::Category,
     player_view::{MediaDetails, media_details::duration_label, media_properties::file_size},
@@ -111,7 +110,15 @@ impl PlayerView {
                     .px(px(CONTENT_PADDING))
                     .pb(px(CONTENT_PADDING - if list { ROW_GAP } else { CARD_GAP })),
                 )
-                .child(scrollbar::quick_scrollbar(&picker.scroll, self.palette))
+                .child(
+                    crate::player::widgets::scrollbar(
+                        "quick-grid-scrollbar",
+                        picker.scroll.0.borrow().base_handle.clone(),
+                        self.palette,
+                    )
+                    .top(px(14.))
+                    .bottom(px(12.)),
+                )
             }
             status => {
                 let search_progress = picker

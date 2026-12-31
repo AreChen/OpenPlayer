@@ -1,7 +1,6 @@
 mod entry_menu;
 mod grid;
 mod navigation;
-mod scrollbar;
 mod toolbar;
 
 use gpui::{Context, Div, FontWeight, MouseButton, Rgba, Window, div, prelude::*, px};
@@ -243,6 +242,7 @@ impl PlayerView {
             _ => (0, false),
         };
         let folder_mode = picker.mode == QuickOpenMode::AppendFolder;
+        let folder_progress = picker.folder_scan.as_ref().map(|s| s.count());
         let loading = picker.navigation.is_some();
         let scanning = picker
             .search
@@ -255,6 +255,7 @@ impl PlayerView {
             _ => "media.quickOpen.items",
         };
         let enabled = !loading
+            && folder_progress.is_none()
             && if folder_mode {
                 folder_readable
             } else {
@@ -313,13 +314,44 @@ impl PlayerView {
                             ),
                         )
                     })
-                    .when(!loading && folder_readable && scanning.is_none(), |el| {
+                    .when(folder_mode, |el| {
+                        if let Some(found) = folder_progress {
+                            return el.child(
+                                self.ui
+                                    .label("queueSort.scanning")
+                                    .replace("{count}", &found.to_string()),
+                            );
+                        }
                         el.child(
-                            self.ui
-                                .label(count_label)
-                                .replace("{count}", &count.to_string()),
+                            text_button(
+                                "quick-subfolders",
+                                self.ui.label("queueSort.recursive"),
+                                palette,
+                                picker.include_subfolders,
+                            )
+                            .when(picker.include_subfolders, |b| {
+                                b.child(icon("check", palette.accent, 14.))
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(picker) = &mut view.quick_open {
+                                    picker.include_subfolders = !picker.include_subfolders;
+                                }
+                                view.save_quick_listing_options(cx);
+                                cx.notify();
+                            })),
                         )
                     })
+                    .when(
+                        !folder_mode && !loading && folder_readable && scanning.is_none(),
+                        |el| {
+                            el.child(
+                                self.ui
+                                    .label(count_label)
+                                    .replace("{count}", &count.to_string()),
+                            )
+                        },
+                    )
                     .when(!loading && !picker.selected.is_empty(), |el| {
                         el.child(
                             self.ui

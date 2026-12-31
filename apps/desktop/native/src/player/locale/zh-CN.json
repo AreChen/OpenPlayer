@@ -1,4 +1,32 @@
 {
+  "queueSort": {
+    "smart": "智能排序",
+    "episode": "季与集数",
+    "name": "文件名",
+    "pinyin": "拼音",
+    "music": "歌手、专辑与曲序",
+    "added": "添加顺序",
+    "modified": "修改时间",
+    "size": "文件大小",
+    "duration": "时长",
+    "resolution": "分辨率",
+    "fps": "帧率",
+    "type": "文件类型",
+    "recent": "最近播放",
+    "unplayed": "未播放优先",
+    "shuffle": "打乱一次",
+    "recursive": "包含子文件夹",
+    "scanning": "正在查找，已找到 {count} 项",
+    "empty": "此文件夹中没有可播放的媒体"
+  },
+  "playbackGpu": {
+    "device": "播放显卡",
+    "deviceDescription": "重启后用于 D3D11 显示和默认硬解。显卡不可用时自动选择。插帧与神经渲染仍使用各自的计算显卡。",
+    "auto": "自动选择",
+    "missing": "显卡不可用 · 自动选择",
+    "vulkan": "优先使用 Vulkan Video 解码（实验）",
+    "vulkanDescription": "仅在硬解开启时生效。解码设备由驱动和 mpv 选择，画面回读后由 D3D11 显示，可能增加开销。格式不支持时自动回退。"
+  },
   "iconNames": {
     "bookmark": "书签",
     "camera": "截图",
@@ -345,6 +373,7 @@
       "openMedia": "打开媒体",
       "togglePlayback": "播放 / 暂停",
       "restart": "从头播放",
+      "toggleShuffle": "切换随机播放",
       "togglePlaylist": "播放列表",
       "seekBackward": "后退 5 秒",
       "seekForward": "前进 5 秒",
@@ -362,18 +391,35 @@
     }
   },
   "loop": {
-    "off": {
-      "label": "不循环",
-      "description": "播放到结尾后保持停止状态"
-    },
-    "one": {
-      "label": "单个循环",
-      "description": "当前视频播完后从头继续"
+    "order": "播放顺序",
+    "sequence": "顺序",
+    "shuffle": "随机",
+    "end": "播放结束行为",
+    "manual": "手动切换",
+    "through": {
+      "label": "播放完整列表",
+      "description": "从当前项继续，到列表末尾停止"
     },
     "all": {
       "label": "列表循环",
-      "description": "播完后自动进入下一视频"
+      "description": "播完整个列表后开始下一轮"
+    },
+    "one": {
+      "label": "单曲循环",
+      "description": "自动重播当前项，手动切换仍遵循播放顺序"
+    },
+    "off": {
+      "label": "仅播放当前项",
+      "description": "播完当前项即停止，仍可手动切换"
     }
+  },
+  "playlist": {
+    "allFiles": "全部文件",
+    "upNext": "接下来",
+    "emptyNext": "本轮没有更多内容",
+    "playNext": "下一项播放",
+    "remove": "从播放列表移除",
+    "drag": "拖动排序"
   },
   "hardware": {
     "hardware": "硬解",
@@ -418,6 +464,8 @@
     "nativeView": "显示原生面板",
     "browserSelection": "读取你在媒体浏览器中指定的文件或文件夹路径",
     "playbackRead": "读取播放状态与进度",
+    "queueRead": "读取播放队列（仅标题）",
+    "queueWrite": "修改播放队列和播放模式",
     "network": "访问网络媒体源及指定网址",
     "storage": "保存插件偏好",
     "export": "导出本地媒体片段",
@@ -1005,7 +1053,7 @@
     "linuxWorkerUnavailable": "无法启动沙盒，文件未打开。请检查是否已安装 bubblewrap，以及系统是否允许使用用户命名空间。",
     "workerStopped": "播放进程已停止，请重新打开文件。",
     "speed": "播放速度",
-    "loopMode": "循环模式",
+    "loopMode": "播放模式",
     "videoLayout": "视频布局",
     "videoFit": "完整显示",
     "videoFitDescription": "保留完整画面",
@@ -1175,7 +1223,7 @@
     "stop": "停止播放",
     "play": "播放",
     "pause": "暂停",
-    "openLoopMode": "选择循环模式",
+    "openLoopMode": "选择播放模式",
     "volume": "音量",
     "mute": "静音",
     "unmute": "取消静音",

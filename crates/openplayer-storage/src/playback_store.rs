@@ -28,14 +28,14 @@ const NETWORK_STREAMS_BY_URL: TableDefinition<&str, &str> =
 const NETWORK_STREAMS_BY_UPDATED: TableDefinition<&str, &str> =
     TableDefinition::new("network_streams_by_updated");
 const HISTORY_LIMIT: usize = 10_000;
-const HISTORY_LIST_LIMIT: usize = 100;
+pub const HISTORY_LIST_LIMIT: usize = 100;
 const NETWORK_STREAM_HISTORY_LIMIT: usize = 500;
 const NETWORK_STREAM_HISTORY_LIST_LIMIT: usize = 50;
 const MIN_RESUME_PROGRESS_RATIO: f64 = 0.01;
 const RESUME_END_PROGRESS_RATIO: f64 = 0.95;
 const PLAYBACK_SETTINGS_KEY: &str = "global";
 const DEFAULT_VOLUME: f64 = 82.0;
-const DEFAULT_LOOP_MODE: &str = "off";
+const DEFAULT_LOOP_MODE: &str = "through";
 const DEFAULT_HWDEC_MODE: &str = "hardware";
 const DEFAULT_PLAYBACK_SPEED: f64 = 1.0;
 const DEFAULT_TIME_DISPLAY_MODE: &str = "timecode";
@@ -67,6 +67,8 @@ pub struct PlaybackHistoryUpdate {
 pub struct PlaybackSettings {
     pub volume: f64,
     pub loop_mode: String,
+    #[serde(default)]
+    pub shuffle: bool,
     pub hwdec_mode: String,
     pub playback_speed: f64,
     pub video_fill: bool,
@@ -78,6 +80,7 @@ impl Default for PlaybackSettings {
         Self {
             volume: DEFAULT_VOLUME,
             loop_mode: DEFAULT_LOOP_MODE.to_string(),
+            shuffle: false,
             hwdec_mode: DEFAULT_HWDEC_MODE.to_string(),
             playback_speed: DEFAULT_PLAYBACK_SPEED,
             video_fill: false,
@@ -91,6 +94,7 @@ impl Default for PlaybackSettings {
 pub struct PlaybackSettingsUpdate {
     pub volume: Option<f64>,
     pub loop_mode: Option<String>,
+    pub shuffle: Option<bool>,
     pub hwdec_mode: Option<String>,
     pub playback_speed: Option<f64>,
     pub video_fill: Option<bool>,

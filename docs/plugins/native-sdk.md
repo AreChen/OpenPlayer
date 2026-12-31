@@ -63,7 +63,7 @@ Views that omit `localized` continue to receive the original `chinese` flag with
 
 Start with the [capture example](../../crates/openplayer-plugin-sdk/examples/smart-capture-v3.opplugin.json) and its [bundled guide](../../crates/openplayer-plugin-sdk/examples/skills/smart-capture/SKILL.md). For a new Wasm project run `openplayer-plugin new example.stream example-stream --ai`. Omit `--ai` to create a plugin with AI support disabled.
 
-Every API 3 manifest declares `"apiVersion": 3`, a stable 3.x `minimumHostVersion` such as `"3.0.0"` and an explicit boolean in `ai.supported`. The loader compares the largest of the package and action minimums using semantic version precedence. The following declaration keeps a local capability available without exposing a plugin guide to an assistant.
+Every API 3 manifest declares `"apiVersion": 3`, a stable `minimumHostVersion` such as `"3.0.0"` and an explicit boolean in `ai.supported`. The loader compares the largest of the package and action minimums using semantic version precedence. The following declaration keeps a local capability available without exposing a plugin guide to an assistant.
 
 ~~~json
 {
@@ -85,6 +85,30 @@ Each provider declares a `capability`, interface `version` and local `tool`. A c
 ## Native pages and media
 
 The [page model](../../crates/openplayer-plugin-sdk/src/pages.rs) supports a virtual list, a grid with 1–16 requested columns or a responsive poster grid. The host reduces the number of columns in narrow sidebars. Return a single `Component::Page { page }` with `nativeView`. Supply the page ID, title, layout, zero-based offset, total count and up to 256 visible items. Each item has a unique click ID across the view, title and optional detail, image handle and child page ID. An item sends its child page ID in `ViewEvent::Click` if provided, otherwise its own ID. Use ordinary buttons for back, previous and next, and return the requested window. A `PageRequest` specifies the exact window to validate.
+
+### Playback queues in OpenPlayer 4.2
+
+Enable the `queue` Cargo feature in SDK 3.10.0. Use API 3 and set `minimumHostVersion` to `4.2.0` on the package and on each participating Wasm view. Request `nativeView` and `queueRead`, adding `queueWrite` for changes. After the user approves and enables the plugin, return a [queue command](../../crates/openplayer-plugin-sdk/src/queue.rs) only from a button click. These permissions cannot be granted to plugin tools. Private playback blocks both reads and edits.
+
+~~~json
+{"type":"queue","request":{"type":"list","offset":0,"upcoming":true}}
+~~~
+
+`Completed.text` holds a JSON `QueuePage` with up to 100 entries. Omit `upcoming` to read the visible playlist. Each entry has an ID, its zero-based **visible** index and a local filename or a generic stream label. The host keeps paths and stream addresses private. IDs belong to this player instance and survive reordering. Refresh on a changed `queueRevision` before combining pages or retrying an edit.
+
+~~~json
+{"type":"queue","request":{"type":"edit","queueRevision":42,"change":{"action":"mode","shuffle":true,"end":"all"}}}
+~~~
+
+| Change | Behavior |
+| --- | --- |
+| `mode` | Set both `shuffle` and `end`. Use `through` to finish the queue, `off` to stop after the current item, `one` to repeat it, or `all` to repeat the queue. |
+| `select`, `playNext`, `move`, `remove` | Supply an entry `id`. For `move`, include the destination index `to`. The current item cannot be removed. |
+| `sort` | Supply a `QueueSort` key in `by` and optionally `descending`. Sorting changes the visible order once. If `sortPending` is true, offer a refresh button. `recent` and `unplayed` also require `playbackRead`. |
+| `append` | Supply 1–256 local library `ids` with `mediaList`, `browserSelection` and `storage`. The host resolves these IDs. |
+| `save`, `restore` | With `storage`, keep a single snapshot of 1–256 local files for this view session. Restore rechecks the files and starts playback. Closing the view discards the snapshot. |
+
+The host uses the same queue on Windows, macOS and Linux. [SDK tests](../../crates/openplayer-plugin-sdk/tests/queue.rs) cover grants, version gates and request formats. The Windows `test-control.py --queue` smoke test exercises the shared host operations via MCP. Validate a real Wasm view separately on each target.
 
 ### Native forms and actions in SDK 3.5
 

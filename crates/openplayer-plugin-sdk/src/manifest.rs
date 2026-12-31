@@ -143,6 +143,12 @@ pub enum Permission {
     NativeView,
     PlaybackRead,
     PlaybackSeek,
+    /// Read queue titles, order and opaque entry IDs in an authorized native view.
+    #[cfg(feature = "queue")]
+    QueueRead,
+    /// Edit the host queue after an explicit user click.
+    #[cfg(feature = "queue")]
+    QueueWrite,
     VideoSessions,
     BrowserSelection,
     Network,
@@ -639,6 +645,8 @@ impl PluginManifest {
             return Ok(());
         }
         crate::settings::validate(self)?;
+        #[cfg(feature = "queue")]
+        crate::queue::validate_manifest(self)?;
         let service = self.runtime == Some(Runtime::Service);
         if service != self.permissions.contains(&Permission::Service)
             || self

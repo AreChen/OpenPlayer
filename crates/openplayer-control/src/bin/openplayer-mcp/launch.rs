@@ -42,6 +42,14 @@ pub async fn tools(profile: &Path) -> Value {
     // the same core schemas before launch, without starting a desktop.
     let mut tools = catalog::core_tools(true, true);
     if !active.is_empty() {
+        // A bridge can outlive several desktop upgrades. Prefer the live
+        // player's schemas only for these reserved, first-party queue tools.
+        tools.retain(|t| {
+            !matches!(
+                t["name"].as_str(),
+                Some("queue_open" | "queue_list" | "queue_upcoming" | "queue_edit")
+            )
+        });
         let mut visible = false;
         for session in active {
             if let Ok(Ok(Value::Array(list))) = session.exchange(Request::List).await

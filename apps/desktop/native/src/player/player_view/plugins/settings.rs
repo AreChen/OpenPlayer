@@ -663,6 +663,8 @@ pub(super) fn permission_label(permission: Permission) -> &'static str {
         Permission::VideoSessions => "plugins.videoSessions",
         Permission::PlaybackSeek => "plugins.playbackSeek",
         Permission::PlaybackRead => "plugins.playbackRead",
+        Permission::QueueRead => "plugins.queueRead",
+        Permission::QueueWrite => "plugins.queueWrite",
         Permission::Network => "plugins.network",
         Permission::Storage => "plugins.storage",
         Permission::ClipboardWrite => "plugins.clipboardWrite",

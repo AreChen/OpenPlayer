@@ -10,6 +10,9 @@ pub(in crate::playback_store) fn merge_settings_update(
     if let Some(loop_mode) = update.loop_mode {
         settings.loop_mode = normalize_loop_mode(&loop_mode);
     }
+    if let Some(shuffle) = update.shuffle {
+        settings.shuffle = shuffle;
+    }
     if let Some(hwdec_mode) = update.hwdec_mode {
         settings.hwdec_mode = normalize_hwdec_mode(&hwdec_mode);
     }
@@ -56,6 +59,9 @@ pub(in crate::playback_store) fn normalize_volume(value: f64) -> f64 {
 
 pub(in crate::playback_store) fn normalize_loop_mode(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
+        // "off" has always meant stopping after this item, including on
+        // profiles upgraded from a version without the through mode.
+        "off" => "off".to_string(),
         "one" => "one".to_string(),
         "all" => "all".to_string(),
         _ => DEFAULT_LOOP_MODE.to_string(),

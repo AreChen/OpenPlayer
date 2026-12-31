@@ -30,6 +30,7 @@ mod panel;
 mod probe;
 #[cfg(all(test, windows))]
 mod probe_gallery;
+mod queue;
 mod wall;
 mod window;
 #[cfg(all(test, windows))]
@@ -57,6 +58,7 @@ pub(in crate::player::player_view) struct Session {
     inputs: BTreeMap<String, Entity<AddressInput>>,
     drafts: fields::Drafts,
     pending: VecDeque<PlaybackEvent>,
+    queue_snapshot: Option<Vec<String>>,
     refresh_language: bool,
     working: bool,
     job: Option<Arc<Work>>,
@@ -266,6 +268,7 @@ impl PlayerView {
             inputs: BTreeMap::new(),
             drafts: Default::default(),
             pending: VecDeque::new(),
+            queue_snapshot: None,
             refresh_language: false,
             working: false,
             job: None,
@@ -323,7 +326,7 @@ impl PlayerView {
         }
         if state.loaded {
             if !old.loaded
-                || state.queue_index != old.queue_index
+                || state.queue_id() != old.queue_id()
                 || state.media.as_ref().map(|m| &m.name) != old.media.as_ref().map(|m| &m.name)
             {
                 add(Loaded);
@@ -529,14 +532,21 @@ impl PlayerView {
     ) -> Result<()> {
         if matches!(
             response.command,
-            Some(ViewCommand::CallCapability { .. } | ViewCommand::WriteClipboard { .. })
+            Some(
+                ViewCommand::CallCapability { .. }
+                    | ViewCommand::WriteClipboard { .. }
+                    | ViewCommand::Queue { .. }
+            )
         ) && !click.as_ref().is_some_and(|scope| scope.valid(self))
         {
             self.guest_event(ViewEvent::Cancelled, cx);
             return Ok(());
         }
         let view = self.plugins.view.as_mut().context("View closed")?;
-        if view.library.is_some() || view.catalog.is_some() {
+        if view.library.is_some()
+            || view.catalog.is_some()
+            || matches!(response.command, Some(ViewCommand::Queue { .. }))
+        {
             ensure!(
                 !self.plugins.busy
                     && self
@@ -546,7 +556,7 @@ impl PlayerView {
                         .and_then(|r| r.approval_key(&view.plugin))
                         == Some(view.approval.as_str())
                     && self.controller.plugin_enabled(&view.approval, false),
-                "Library permission changed"
+                "View permission changed"
             );
         }
         if let Some(ViewCommand::Catalog { request }) = response.command {
@@ -607,6 +617,7 @@ impl PlayerView {
         );
         let mut listing_folder = None;
         let task = match command {
+            ViewCommand::Queue { request } => return self.guest_queue(request, cx),
             ViewCommand::Cache { request } => {
                 use openplayer_plugin_sdk::CacheRequest;
                 ensure!(

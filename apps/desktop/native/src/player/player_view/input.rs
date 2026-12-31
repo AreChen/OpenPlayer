@@ -431,7 +431,10 @@ impl PlayerView {
                 self.send("closeNetworkStream", Value::Null, cx);
             } else if self.has_playback_control_popup() {
                 self.close_playback_control_popup();
-            } else if !self.close_track_plugin(cx) && window.is_fullscreen() {
+            } else if !self.playlist_ui.close_popup()
+                && !self.close_track_plugin(cx)
+                && window.is_fullscreen()
+            {
                 self.toggle_fullscreen(window, cx);
             }
             self.activity(cx);
@@ -476,6 +479,22 @@ impl PlayerView {
             "togglePlayback" => self.send("togglePlayback", Value::Null, cx),
             "restart" => self.playback(PlaybackCommand::Restart, cx),
             "togglePlaylist" => self.send("togglePlaylist", Value::Null, cx),
+            "toggleShuffle" => {
+                self.send("toggleShuffle", Value::Null, cx);
+                self.show_indicator(
+                    if self.ui.shuffle {
+                        "shuffle"
+                    } else {
+                        "listPlay"
+                    },
+                    self.ui.label(if self.ui.shuffle {
+                        "loop.shuffle"
+                    } else {
+                        "loop.sequence"
+                    }),
+                    cx,
+                );
+            }
             "seekBackward" => self.playback(PlaybackCommand::SeekBy(-5.), cx),
             "seekForward" => self.playback(PlaybackCommand::SeekBy(5.), cx),
             "frameBackward" => self.playback(PlaybackCommand::FrameBackward, cx),

@@ -33,7 +33,10 @@ pub enum PlaybackCommand {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Repeat {
+    /// Stop at the end of the current item (the historical "off" setting).
     Off,
+    /// Continue to the last item in the current round without wrapping.
+    Through,
     One,
     All,
 }
@@ -88,6 +91,7 @@ impl PlaybackSession {
         first.then(|| match mode {
             Repeat::One => EndAction::Restart,
             Repeat::All => next.map_or(EndAction::Restart, EndAction::Advance),
+            Repeat::Through => next.map_or(EndAction::Hold, EndAction::Advance),
             Repeat::Off => EndAction::Hold,
         })
     }
@@ -189,6 +193,16 @@ mod tests {
         session.observe_end(false, Repeat::Off, None);
         assert_eq!(
             session.observe_end(true, Repeat::Off, Some(1)),
+            Some(EndAction::Hold)
+        );
+        session.observe_end(false, Repeat::Through, None);
+        assert_eq!(
+            session.observe_end(true, Repeat::Through, Some(1)),
+            Some(EndAction::Advance(1))
+        );
+        session.observe_end(false, Repeat::Through, None);
+        assert_eq!(
+            session.observe_end(true, Repeat::Through, None),
             Some(EndAction::Hold)
         );
     }

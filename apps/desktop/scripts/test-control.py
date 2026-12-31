@@ -76,8 +76,8 @@ def wait_for(description, probe, timeout=20):
 
 
 @contextmanager
-def desktop(binary, env):
-    child = subprocess.Popen([binary], env=env, stdin=subprocess.DEVNULL)
+def desktop(binary, env, *media):
+    child = subprocess.Popen([binary, *media], env=env, stdin=subprocess.DEVNULL)
 
     def ready():
         check(child.poll() is None, f"Desktop exited with code {child.returncode}")
@@ -579,6 +579,100 @@ def exercise_plugins(mcp, root):
     print("PASS plugin registry, Wasm scan, capability call, isolated storage and play", flush=True)
 
 
+def exercise_queue(binaries, base, bridge=None):
+    """Exercise the shipped stdio bridge in two fresh profiles, without touching user settings."""
+    app = binaries / "openplayer-desktop.exe"
+    server = bridge.resolve() if bridge else binaries / "openplayer-mcp.exe"
+    helper = binaries / "examples/package-profile.exe"
+    check(app.is_file() and server.is_file() and helper.is_file(),
+          "Build openplayer-desktop, openplayer-mcp and --example package-profile first")
+    media = base / "fixtures"
+    fixture(media)
+    clips = [media / f"节目 E{i}.mp4" for i in (10, 2, 1, 3)]
+    for path in clips:
+        shutil.copyfile(media / "second.mp4", path)
+    env = dict(os.environ, APPDATA=str(base), LOCALAPPDATA=str(base), USERPROFILE=str(base),
+               HOME=str(base), OPENPLAYER_WINDOWS_SMOKE_PROFILE="queue")
+    env["PATH"] = str(ROOT / "vendor/native/mpv/windows-x64") + os.pathsep + env["PATH"]
+    profile = base / "dev.openplayer.gpui-smoke-queue" / "storage"
+    profile.mkdir(parents=True)
+    (profile / "control.json").write_text('{"enabled":true}', encoding="utf-8")
+    with desktop(app, env), client(server, env, profile) as mcp:
+        wait_for("No MCP player", lambda: mcp.call("player_instances")["instances"])
+        check({"queue_edit", "queue_list", "queue_upcoming", "queue_open"} <= mcp.tools(), "Missing queue tools")
+        mcp.call("queue_open", paths=[str(p) for p in clips[:3]])
+        generation = mcp.state(lambda s: s["loaded"], "Queue failed to start")["mediaGeneration"]
+        mcp.call("playback", action="pause", mediaGeneration=generation)
+        mcp.state(lambda s: not s["playing"], "Could not pause playlist")
+        page = mcp.call("queue_list")
+        first, second, third = [e["id"] for e in page["entries"]]
+        check(page["items"] == [p.name for p in clips[:3]] and page["currentId"] == first
+              and "fixtures" not in json.dumps(page), "Queue labels or selected ID invalid")
+        rev = page["queueRevision"]
+        mcp.call("queue_edit", action="move", id=second, to=0, queueRevision=rev)
+        mcp.call("queue_edit", action="remove", id=third, queueRevision=rev, denied=True)
+        mcp.call("queue_upcoming", queueRevision=rev, denied=True)
+        mcp.call("queue_open", paths=[str(clips[3])], queueRevision=rev, denied=True)
+        mcp.call("queue_open", paths=[str(clips[3])], append="false", denied=True)
+        mcp.call("playback", action="select", mediaGeneration=generation,
+                 index=0, queueRevision=rev, denied=True)
+        moved = mcp.call("queue_list")
+        check(moved["currentId"] == first and moved["index"] == 1 and moved["total"] == 3,
+              "Reorder changed the current item or stale mutation succeeded")
+
+        def edit(action, **args):
+            return mcp.call("queue_edit", action=action,
+                            queueRevision=mcp.call("queue_list")["queueRevision"], **args)
+
+        edit("remove", id=first, denied=True)
+        edit("move", id=third, to=3, denied=True)
+        edit("sort", by="name")
+        wait_for("Sort did not finish", lambda: not mcp.call("queue_list")["sortPending"])
+        ordered = mcp.call("queue_list")
+        check([e["id"] for e in ordered["entries"]] == [third, second, first]
+              and ordered["mediaGeneration"] == generation, "Natural sort restarted playback or lost IDs")
+        edit("mode", shuffle=True, end="one")
+        mode = mcp.call("player_state")
+        check(mode["shuffle"] and mode["loop"] == "one", "Combined mode not applied")
+        edit("mode", shuffle=True, end="through")
+        edit("playNext", id=third)
+        upcoming = mcp.call("queue_upcoming")
+        check(upcoming["entries"][0]["id"] == third
+              and upcoming == mcp.call("queue_upcoming"), "Priority or shuffle changed on read")
+        edit("save", name="Queue check")
+        edit("remove", id=second)
+        mcp.call("queue_open", append=True, paths=[str(clips[3])],
+                 queueRevision=mcp.call("queue_list")["queueRevision"])
+        check(mcp.call("queue_list", offset=2)["items"] == [clips[3].name], "Append failed")
+        mcp.call("playback", action="next", mediaGeneration=generation)
+        mcp.state(lambda s: s["loaded"] and s["currentId"] == third, "Skipped priority item")
+        edit("select", id=first)
+        mcp.state(lambda s: s["loaded"] and s["currentId"] == first, "Wrong entry selected")
+        edit("restore", name="Queue check")
+        check(mcp.call("queue_list")["items"] == ordered["items"], "Saved order changed")
+        edit("select", id=first, denied=True)
+        print("PASS queue IDs, revisions, natural sort, mode, priority, append and snapshots", flush=True)
+
+    env["OPENPLAYER_WINDOWS_SMOKE_PROFILE"] = "queue-private"
+    private = base / "dev.openplayer.gpui-smoke-queue-private" / "storage"
+    private.mkdir(parents=True)
+    subprocess.run([helper, "seed-private", private, clips[0]], env=env, timeout=20, check=True)
+    (private / "control.json").write_text('{"enabled":true}', encoding="utf-8")
+    with desktop(app, env, *clips[:2]), client(server, env, private) as mcp:
+        wait_for("Private desktop never registered",
+                 lambda: list((private / "ai-sessions").glob("*.json")))
+        check(not mcp.tools(), "Private queue exposed tool discovery")
+        for tool, args in [
+            ("queue_list", {}),
+            ("queue_upcoming", {}),
+            ("queue_edit", {"queueRevision": 1, "action": "save", "name": "Blocked"}),
+        ]:
+            error = mcp.call(tool, denied=True, **args)
+            check("private" in error.lower(), "Unexpected reason for private rejection")
+        check(not (private / "automation.json").exists(), "Private queue snapshot was written")
+        print("PASS private queue hidden from discovery, reads and writes blocked", flush=True)
+
+
 def run(binaries, base, plugins, packages, helper):
     from nt import _getfinalpathname
 
@@ -717,6 +811,9 @@ def run(binaries, base, plugins, packages, helper):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--queue", action="store_true",
+                        help="Only test queue actions and private playback. Requires --example package-profile.")
+    parser.add_argument("--bridge", type=Path, help="Use a previous openplayer-mcp.exe for --queue")
     parser.add_argument("--host-exit", action="store_true",
                         help="Only test Windows client exit and reconnect. Requires a desktop with Explorer.")
     parser.add_argument("--plugins", action="store_true",
@@ -731,5 +828,8 @@ if __name__ == "__main__":
         raise SystemExit
     with TemporaryDirectory(prefix="openplayer-control-", dir=ROOT / "target") as directory:
         binaries = options.bin_dir.resolve()
+        if options.queue:
+            exercise_queue(binaries, Path(directory).resolve(), options.bridge)
+            raise SystemExit
         helper = options.helper or binaries / "examples/prepare_plugin_fixture.exe"
         run(binaries, Path(directory).resolve(), options.plugins, options.packages.resolve(), helper.resolve())

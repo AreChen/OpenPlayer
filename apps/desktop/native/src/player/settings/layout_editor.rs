@@ -243,7 +243,7 @@ impl PlayerView {
                     label: ui.label(c.label()),
                     glyph: c.glyph().into(),
                     shown: self.native_playback_control_visible(c),
-                    default: true,
+                    default: c.default_visible(),
                     enabled: true,
                     anchor: self.search_anchor(c.label()),
                 })
@@ -282,13 +282,12 @@ impl PlayerView {
             if menu {
                 return false;
             }
-            return NativePlaybackControl::ALL
-                .into_iter()
-                .any(|control| !self.native_playback_control_visible(control))
-                || self
-                    .plugin_toolbar_choices()
-                    .iter()
-                    .any(|button| button.visible != button.default_visible);
+            return NativePlaybackControl::ALL.into_iter().any(|control| {
+                self.native_playback_control_visible(control) != control.default_visible()
+            }) || self
+                .plugin_toolbar_choices()
+                .iter()
+                .any(|button| button.visible != button.default_visible);
         }
         Group::groups(menu)
             .iter()

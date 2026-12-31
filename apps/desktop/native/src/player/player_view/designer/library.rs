@@ -20,7 +20,21 @@ pub(super) fn label(key: &str, language: &str) -> String {
         "list" => "media.playlist".into(),
         "tracks" | "mediaTracks" => "contextMenu.tracksSubtitles".into(),
         "subtitles" | "speed" => format!("media.{key}"),
-        "repeat" => "media.loopMode".into(),
+        "repeat" => "loop.all.label".into(),
+        "repeatOne" => "loop.one.label".into(),
+        "stopAfter" => "loop.off.label".into(),
+        "listPlay" => "loop.through.label".into(),
+        "shuffle" => "loop.shuffle".into(),
+        "shuffleLoop" | "shuffleOne" | "shuffleStop" => {
+            let mode = match key {
+                "shuffleLoop" => "repeat",
+                "shuffleOne" => "repeatOne",
+                _ => "stopAfter",
+            };
+            return format!("{} · {}", label("shuffle", language), label(mode, language));
+        }
+        "queueNext" => "playlist.playNext".into(),
+        "queueRemove" => "playlist.remove".into(),
         "stream" => "search.stream".into(),
         "folderAdd" => "media.addFolder".into(),
         "sort" | "folder" | "category" | "file" | "gridView" | "listView" => {

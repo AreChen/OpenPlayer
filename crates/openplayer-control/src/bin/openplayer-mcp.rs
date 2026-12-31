@@ -247,6 +247,9 @@ mod tests {
             "player_state",
             "playback",
             "queue_open",
+            "queue_list",
+            "queue_upcoming",
+            "queue_edit",
             "plugin_list",
             "plugin_call",
         ] {
@@ -265,6 +268,35 @@ mod tests {
         .await;
         assert_eq!(r["result"]["isError"], true);
         assert!(!profile.join("ai-launch.lock").exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_queue_schemas_replace_offline_defaults_only_for_queue_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path();
+        std::fs::write(profile.join("control.json"), r#"{"enabled":true}"#).unwrap();
+        let (_server, mut calls) = openplayer_control::Server::start(profile).unwrap();
+        let handler = tokio::spawn(async move {
+            let call = calls.recv().await.unwrap();
+            assert!(matches!(call.request, Request::List));
+            call.response
+                .send(Ok(json!([
+                    {"name":"queue_list", "inputSchema":{"properties":{"live":{}}}},
+                    {"name":"player_state", "inputSchema":{"properties":{"live":{}}}}
+                ])))
+                .unwrap();
+        });
+        let tools = launch::tools(profile).await;
+        let tools = tools.as_array().unwrap();
+        assert!(!tools.iter().any(|v| v["name"] == "queue_edit"));
+        for (name, live) in [("queue_list", true), ("player_state", false)] {
+            let mut found = tools.iter().filter(|v| v["name"] == name);
+            let props = &found.next().unwrap()["inputSchema"]["properties"];
+            assert_eq!(props["live"].is_object(), live);
+            assert_eq!(props["instanceId"]["type"], "string");
+            assert!(found.next().is_none());
+        }
+        handler.await.unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

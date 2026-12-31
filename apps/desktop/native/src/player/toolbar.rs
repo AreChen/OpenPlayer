@@ -97,6 +97,7 @@ pub(super) enum NativePlaybackControl {
     Next,
     Stop,
     Loop,
+    Shuffle,
     Volume,
     Speed,
     Decode,
@@ -114,12 +115,13 @@ pub(super) enum ControlPosition {
 }
 
 impl NativePlaybackControl {
-    pub(super) const ALL: [Self; 11] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Open,
         Self::Previous,
         Self::Next,
         Self::Stop,
         Self::Loop,
+        Self::Shuffle,
         Self::Volume,
         Self::Speed,
         Self::Decode,
@@ -141,6 +143,7 @@ impl NativePlaybackControl {
             Self::Next => "next",
             Self::Stop => "stopPlayback",
             Self::Loop => "toggleLoop",
+            Self::Shuffle => "toggleShuffle",
             Self::Volume => "toggleMute",
             Self::Speed => "toggleSpeed",
             Self::Decode => "toggleDecode",
@@ -154,9 +157,12 @@ impl NativePlaybackControl {
         match self {
             Self::Previous | Self::Next => ControlPosition::Timeline,
             Self::Open | Self::Stop => ControlPosition::BeforePlay,
-            Self::Loop | Self::Volume | Self::Speed | Self::Decode | Self::Tracks => {
-                ControlPosition::AfterPlay
-            }
+            Self::Loop
+            | Self::Shuffle
+            | Self::Volume
+            | Self::Speed
+            | Self::Decode
+            | Self::Tracks => ControlPosition::AfterPlay,
             Self::Playlist | Self::Fullscreen => ControlPosition::Tail,
         }
     }
@@ -168,6 +174,7 @@ impl NativePlaybackControl {
             Self::Next => "controls.nextVideo",
             Self::Stop => "controls.stop",
             Self::Loop => "controls.openLoopMode",
+            Self::Shuffle => "shortcuts.actions.toggleShuffle",
             Self::Volume => "controls.volume",
             Self::Speed => "controls.openPlaybackSpeed",
             Self::Decode => "settings.toolbar.decode",
@@ -184,6 +191,7 @@ impl NativePlaybackControl {
             Self::Next => "next",
             Self::Stop => "stop",
             Self::Loop => "repeat",
+            Self::Shuffle => "shuffle",
             Self::Volume => "volumeHigh",
             Self::Speed => "speed",
             Self::Decode => "decodeHardware",
@@ -197,13 +205,15 @@ impl NativePlaybackControl {
         self,
         ui: &UiState,
         fullscreen: bool,
+        width: gpui::Pixels,
     ) -> (&'static str, &'static str, bool) {
         match self {
             Self::Loop => (
                 self.label(),
-                self.glyph(),
+                mode_glyph(ui.shuffle, &ui.loop_mode),
                 ui.panel == Some(MediaPanel::Loop),
             ),
+            Self::Shuffle => (self.label(), self.glyph(), ui.shuffle),
             Self::Volume if ui.muted => ("controls.unmute", "volumeMuted", false),
             Self::Volume => ("controls.mute", self.glyph(), false),
             Self::Speed => (
@@ -220,15 +230,19 @@ impl NativePlaybackControl {
                 self.glyph(),
                 ui.panel == Some(MediaPanel::Tracks),
             ),
-            Self::Playlist => (
-                if ui.playlist {
-                    "controls.hidePlaylist"
-                } else {
-                    "controls.showPlaylist"
-                },
-                self.glyph(),
-                ui.playlist,
-            ),
+            Self::Playlist => {
+                let visible =
+                    ui.playlist && !ui.panel.is_some_and(|panel| panel.covers_playlist(width));
+                (
+                    if visible {
+                        "controls.hidePlaylist"
+                    } else {
+                        "controls.showPlaylist"
+                    },
+                    self.glyph(),
+                    visible,
+                )
+            }
             Self::Fullscreen if fullscreen => ("controls.exitFullscreen", "exitFullscreen", true),
             _ => (self.label(), self.glyph(), false),
         }
@@ -247,6 +261,23 @@ impl NativePlaybackControl {
     fn inline_on_compact(self) -> bool {
         matches!(self, Self::Open | Self::Volume | Self::Fullscreen)
     }
+
+    pub(super) fn default_visible(self) -> bool {
+        self != Self::Shuffle
+    }
+}
+
+pub(super) fn mode_glyph(shuffle: bool, end: &str) -> &'static str {
+    match (shuffle, end) {
+        (false, "one") => "repeatOne",
+        (false, "all") => "repeat",
+        (false, "off") => "stopAfter",
+        (false, _) => "listPlay",
+        (true, "one") => "shuffleOne",
+        (true, "all") => "shuffleLoop",
+        (true, "off") => "shuffleStop",
+        (true, _) => "shuffle",
+    }
 }
 
 pub(super) struct PlaybackToolbarLayout {
@@ -262,7 +293,7 @@ pub(super) struct PlaybackToolbarLayout {
 impl PlaybackToolbarLayout {
     pub(super) fn new(
         width: Pixels,
-        hidden: &BTreeSet<NativePlaybackControl>,
+        visibility_overrides: &BTreeSet<NativePlaybackControl>,
         plugin_count: usize,
         order: &Order,
     ) -> Self {
@@ -280,7 +311,7 @@ impl PlaybackToolbarLayout {
             controls.sort_by_key(|c| (c.position(), order.rank(c.action())));
         }
         for control in controls {
-            if hidden.contains(&control) {
+            if control.default_visible() == visibility_overrides.contains(&control) {
                 continue;
             }
             if compact && !control.inline_on_compact() {
@@ -383,11 +414,57 @@ mod tests {
 
     #[test]
     fn all_optional_controls_can_be_hidden_without_leaving_an_empty_overflow() {
-        let hidden = NativePlaybackControl::ALL.into();
+        let hidden = NativePlaybackControl::ALL
+            .into_iter()
+            .filter(|c| c.default_visible())
+            .collect();
         let layout = PlaybackToolbarLayout::new(px(340.), &hidden, 0, &Order::default());
         assert!(!layout.has_overflow);
         assert!(layout.strip.is_empty());
         assert!(layout.timeline.is_empty());
+    }
+
+    #[test]
+    fn shuffle_shortcut_is_opt_in_and_reachable_in_overflow() {
+        let shortcut = NativePlaybackControl::Shuffle;
+        let layout = |width, overrides| {
+            PlaybackToolbarLayout::new(px(width), &overrides, 4, &Order::default())
+        };
+        let default = layout(960., BTreeSet::new());
+        assert!(!default.strip.contains(&shortcut));
+        assert!(!default.native_overflow.contains(&shortcut));
+        assert!(layout(960., [shortcut].into()).strip.contains(&shortcut));
+        assert!(
+            layout(360., [shortcut].into())
+                .native_overflow
+                .contains(&shortcut)
+        );
+        assert_eq!(
+            NativePlaybackControl::from_action(shortcut.action()),
+            Some(shortcut)
+        );
+    }
+
+    #[test]
+    fn mode_badges_cover_both_axes_in_every_language() {
+        let mut icons = BTreeSet::new();
+        let assets = super::super::theme::keys();
+        for mode in ["through", "all", "one", "off"] {
+            for shuffle in [false, true] {
+                let glyph = mode_glyph(shuffle, mode);
+                assert!(assets.iter().any(|name| name == glyph));
+                assert!(icons.insert(glyph));
+            }
+            for lang in super::super::locale::LANGUAGES {
+                for suffix in ["label", "description"] {
+                    let key = format!("loop.{mode}.{suffix}");
+                    assert!(
+                        !super::super::locale::label(lang, &key).is_empty(),
+                        "{lang} {key}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

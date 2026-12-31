@@ -35,12 +35,16 @@ pub struct Control {
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn vulkan_changes_only_automatic_hardware_selection() {
+    use VulkanDecoder::{Native, Nvdec, VaApi};
     for (name, before, video, expected) in [
-        ("hwdec", crate::AUTO_HWDEC, true, "vulkan,vaapi,auto-copy"),
-        ("hwdec", crate::AUTO_HWDEC, false, "vaapi,vulkan,auto-copy"),
-        ("hwdec", "no", true, "no"),
-        ("hwdec", "vaapi-copy", false, "vaapi-copy"),
-        ("other", crate::AUTO_HWDEC, false, crate::AUTO_HWDEC),
+        ("hwdec", crate::AUTO_HWDEC, Native, "vulkan,vaapi,auto-copy"),
+        ("hwdec", crate::AUTO_HWDEC, VaApi, "vaapi,vulkan,auto-copy"),
+        ("hwdec", crate::AUTO_HWDEC, Nvdec, "nvdec,vulkan,auto-copy"),
+        ("hwdec", "no", Native, "no"),
+        ("hwdec", "no", Nvdec, "no"),
+        ("hwdec", "vaapi-copy", VaApi, "vaapi-copy"),
+        ("hwdec", "nvdec-copy", Nvdec, "nvdec-copy"),
+        ("other", crate::AUTO_HWDEC, VaApi, crate::AUTO_HWDEC),
     ] {
         let control = Control {
             client: 0,
@@ -69,19 +73,27 @@ impl Control {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub enum VulkanDecoder {
+    VaApi,
+    Nvdec,
+    Native,
+}
+
+#[cfg(target_os = "linux")]
 impl Control {
     /// Only a successfully negotiated Vulkan render context can consume
     /// decoder images directly. Preserve explicit software mode and the
     /// existing copy decoders for unsupported codecs.
-    pub fn with_vulkan_decode(mut self, native_video: bool) -> Self {
+    pub fn with_vulkan_decode(mut self, decoder: VulkanDecoder) -> Self {
         if let Operation::Set(name, Value::Text(value)) = &mut self.op
             && name == "hwdec"
             && value == crate::AUTO_HWDEC
         {
-            *value = if native_video {
-                "vulkan,vaapi,auto-copy"
-            } else {
-                "vaapi,vulkan,auto-copy"
+            *value = match decoder {
+                VulkanDecoder::VaApi => "vaapi,vulkan,auto-copy",
+                VulkanDecoder::Nvdec => "nvdec,vulkan,auto-copy",
+                VulkanDecoder::Native => "vulkan,vaapi,auto-copy",
             }
             .to_owned();
         }

@@ -231,7 +231,7 @@ pub(in crate::player) fn subtitle_hint(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum DropdownEdge {
+pub(in crate::player) enum DropdownEdge {
     Left,
     Right,
 }
@@ -240,11 +240,11 @@ const DROPDOWN_GAP: Pixels = px(5.);
 const DROPDOWN_MARGIN: Pixels = px(8.);
 
 // Leave room on at least one side of the trigger, including during the entrance.
-pub(super) fn dropdown_max_height(viewport: Pixels, trigger: Pixels) -> Pixels {
+pub(in crate::player) fn dropdown_max_height(viewport: Pixels, trigger: Pixels) -> Pixels {
     ((viewport - trigger) * 0.5 - DROPDOWN_GAP - DROPDOWN_MARGIN - px(3.)).max(px(72.))
 }
 
-pub(super) fn dropdown(
+pub(in crate::player) fn dropdown(
     trigger: Stateful<Div>,
     height: Pixels,
     edge: DropdownEdge,

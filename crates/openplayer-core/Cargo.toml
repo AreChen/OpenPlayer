@@ -6,4 +6,5 @@ license.workspace = true
 publish = false
 
 [dependencies]
+fastrand = "2"
 openplayer-media = { path = "../openplayer-media" }

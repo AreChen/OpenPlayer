@@ -25,6 +25,10 @@ pub(super) const MOUSE: &str = "stageMouseBindings";
 pub(super) const HIDE_DELAY: &str = "playbackControlsIdleSeconds";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
 pub(super) const TIMELINE_PREVIEW: &str = "timelinePreview";
+#[cfg(windows)]
+pub(super) const PLAYBACK_GPU: &str = "windowsPlaybackGpu";
+#[cfg(windows)]
+pub(super) const VULKAN_VIDEO: &str = "windowsVulkanVideo";
 #[cfg(target_os = "linux")]
 pub(super) const HIGH_PRECISION_COLOR: &str = "highPrecisionColor";
 pub(super) const TITLEBAR_OPACITY: &str = "titlebarOpacity";
@@ -56,7 +60,7 @@ const FIT_WINDOW: (&str, &str) = ("fitWindowToVideo", "Ctrl+H");
 
 const MONITOR: (&str, &str) = ("performanceMonitor", "Ctrl+Shift+P");
 pub(super) const DEFAULT_CHORDS: [(&str, &str);
-    15 + 2 * cfg!(all(windows, target_arch = "x86_64")) as usize] = [
+    16 + 2 * cfg!(all(windows, target_arch = "x86_64")) as usize] = [
     MONITOR,
     #[cfg(all(windows, target_arch = "x86_64"))]
     ("toggleFrameGeneration", ""),
@@ -66,6 +70,7 @@ pub(super) const DEFAULT_CHORDS: [(&str, &str);
     ("togglePlayback", "Space"),
     ("restart", "R"),
     ("togglePlaylist", "P"),
+    ("toggleShuffle", ""),
     ("seekBackward", "ArrowLeft"),
     ("seekForward", "ArrowRight"),
     ("frameBackward", "D"),
@@ -191,6 +196,10 @@ impl Preferences {
                 MOUSE,
                 HIDE_DELAY,
                 TIMELINE_PREVIEW,
+                #[cfg(windows)]
+                PLAYBACK_GPU,
+                #[cfg(windows)]
+                VULKAN_VIDEO,
                 #[cfg(target_os = "linux")]
                 HIGH_PRECISION_COLOR,
                 TITLEBAR_OPACITY,

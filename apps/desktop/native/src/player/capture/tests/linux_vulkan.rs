@@ -62,8 +62,9 @@ fn sandboxed_vulkan_subtitles_and_capture() -> Result<()> {
     let hwdec = mpv.get_property::<String>("hwdec-current")?;
     let expected = match std::env::var("OPENPLAYER_LINUX_VIDEO").as_deref() {
         Ok("vulkan-video") => "vulkan",
-        Ok("vulkan") => "vaapi",
-        _ => anyhow::bail!("select vulkan or vulkan-video to run this test"),
+        Ok("vulkan" | "vulkan-intel") => "vaapi",
+        Ok("vulkan-nvidia") => "nvdec",
+        _ => anyhow::bail!("select an explicit Vulkan mode to run this test"),
     };
     assert_eq!(hwdec, expected);
 

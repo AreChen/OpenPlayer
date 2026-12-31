@@ -44,6 +44,9 @@ impl Choice {
     fn label(self) -> &'static str {
         match self {
             Self::SortBy(SortBy::Name) => "media.quickOpen.sortName",
+            Self::SortBy(SortBy::Smart) => "queueSort.smart",
+            Self::SortBy(SortBy::Pinyin) => "queueSort.pinyin",
+            Self::SortBy(SortBy::Episode) => "queueSort.episode",
             Self::SortBy(SortBy::Type) => "media.quickOpen.sortType",
             Self::SortBy(SortBy::Modified) => "media.quickOpen.sortModified",
             Self::SortBy(SortBy::Size) => "media.quickOpen.sortSize",
@@ -276,7 +279,10 @@ impl PlayerView {
         let picker = self.quick_open.as_ref().expect("browser is open");
         let palette = self.palette;
         let sort = [
+            Choice::SortBy(SortBy::Smart),
             Choice::SortBy(SortBy::Name),
+            Choice::SortBy(SortBy::Episode),
+            Choice::SortBy(SortBy::Pinyin),
             Choice::SortBy(SortBy::Type),
             Choice::SortBy(SortBy::Modified),
             Choice::SortBy(SortBy::Size),

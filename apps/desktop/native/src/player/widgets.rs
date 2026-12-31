@@ -1,7 +1,9 @@
 use std::{cell::Cell, rc::Rc};
 
 mod confirmation;
+mod scrollbar;
 pub(super) use confirmation::confirm_action;
+pub(super) use scrollbar::scrollbar;
 
 use gpui::{
     Bounds, Context, Div, ElementId, IntoElement, MouseButton, MouseDownEvent, Pixels, Render,

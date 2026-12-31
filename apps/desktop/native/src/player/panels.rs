@@ -2,13 +2,32 @@ use gpui::{Context, Div, Pixels, Window, div, prelude::*, px, rgba};
 use gpui_ce_motion::Frame;
 use serde_json::{Value, json};
 
+mod playlist;
+pub(super) use playlist::PlaylistUi;
+
 use super::{
-    player_view::{EditTarget, MediaDetails, PlayerView},
+    player_view::{EditTarget, PlayerView},
     theme::icon,
     ui_state::{ContextMenu, MediaPanel, MenuPosition, StreamDialog},
     widgets::{command, heading, icon_button, item_id, row, text_button, tooltip},
     window_layout::COMPACT_WIDTH,
 };
+
+const PLAYLIST_WIDTH: f32 = 396.;
+
+impl MediaPanel {
+    fn width(self) -> f32 {
+        match self {
+            Self::Speed => 328.,
+            Self::Loop => 356.,
+            Self::Tracks => 416.,
+        }
+    }
+
+    pub(super) fn covers_playlist(self, width: Pixels) -> bool {
+        width < px(self.width() + PLAYLIST_WIDTH + 2. * 24. + 8.)
+    }
+}
 
 pub(super) fn panel_bottom(width: Pixels, regular: f32) -> Pixels {
     px(if width < COMPACT_WIDTH { 98. } else { regular })
@@ -53,7 +72,12 @@ impl PlayerView {
         cx: &Context<Self>,
     ) -> Div {
         let mut surface = div().absolute().inset_0().opacity(opacity);
-        if self.ui.playlist {
+        if self.ui.playlist
+            && !self
+                .ui
+                .panel
+                .is_some_and(|panel| panel.covers_playlist(window.viewport_size().width))
+        {
             surface = surface.child(self.playlist(window, slide, cx));
         }
         if let Some(panel) = self.ui.panel {
@@ -161,191 +185,115 @@ impl PlayerView {
             )
     }
 
-    fn playlist(&self, window: &Window, slide: f32, cx: &Context<Self>) -> Div {
+    fn play_mode_options(&self, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
-        let palette = self.palette;
-        let width = window.viewport_size().width;
-        let tip = |element, label| tooltip(element, ui.label(label), palette);
-        let tab = |id, label, historical| {
-            text_button(id, label, palette, historical == self.show_history)
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show_history = historical;
-                    cx.notify();
-                }))
+        let p = self.palette;
+        let caption = |key| {
+            div()
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .child(ui.label(key))
         };
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_wrap()
-            .child(tab("queue-tab", ui.label("media.playlist"), false))
-            .child(tab("recent-tab", ui.label("media.recent"), true))
-            .child(div().flex_1())
-            .child(command(
-                tip(
-                    icon_button("appendFiles", "folderAdd", palette, false).h(px(28.)),
-                    "contextMenu.appendFiles",
-                ),
-                "appendFiles",
-                Value::Null,
-                !self.picker_open,
-                cx,
-            ))
-            .child(command(
-                tip(
-                    icon_button("appendFolder", "folder", palette, false).h(px(28.)),
-                    "contextMenu.appendFolder",
-                ),
-                "appendFolder",
-                Value::Null,
-                !self.picker_open,
-                cx,
-            ))
-            .child(command(
-                tip(
-                    icon_button("hide-playlist", "close", palette, false).h(px(28.)),
-                    "controls.hidePlaylist",
-                ),
-                "togglePlaylist",
-                Value::Null,
-                true,
-                cx,
-            ));
-        let history = self.show_history;
-        let count = if history {
-            ui.history.len()
-        } else {
-            ui.queue.len()
-        };
-        let list = div().flex_1().min_h_0().w_full();
-        let list = if count > 0 {
-            list.child(
-                gpui::uniform_list(
-                    if history {
-                        "native-history-items"
-                    } else {
-                        "native-playlist-items"
-                    },
-                    count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        let ui = &this.ui;
-                        range
-                            .filter_map(|index| {
-                                let (item, action, name, duration) = if history {
-                                    let entry = ui.history.get(index)?;
-                                    (
-                                        row(("history", index), palette, false),
-                                        "historyItem",
-                                        &entry.name,
-                                        Some(entry.duration),
-                                    )
-                                } else {
-                                    let entry = ui.queue.get(index)?;
-                                    let active = ui.queue_index == Some(index);
-                                    (
-                                        row(("playlist-item", index), palette, active).child(
-                                            div()
-                                                .text_color(palette.muted)
-                                                .flex_none()
-                                                .min_w(px(20.))
-                                                .child((index + 1).to_string()),
-                                        ),
-                                        "queueItem",
-                                        &entry.name,
-                                        (active && ui.loaded).then_some(ui.duration),
-                                    )
-                                };
-                                let name = gpui::SharedString::from(name.clone());
-                                // A virtual row must fit the list before its label can ellipsize.
-                                let mut item = item.w_full().h(px(34.)).child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_ellipsis_middle()
-                                        .child(name.clone()),
-                                );
-                                if history {
-                                    let entry = &ui.history[index];
-                                    item = item.child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(px(11.))
-                                            .text_color(palette.muted)
-                                            .child(format!(
-                                                "{} / {}",
-                                                time(entry.position),
-                                                time(entry.duration)
-                                            )),
-                                    );
-                                }
-                                Some(
-                                    this.with_media_details(
-                                        command(item, action, json!(index), true, cx),
-                                        MediaDetails {
-                                            name,
-                                            path: this
-                                                .controller
-                                                .playlist_path(history, index)
-                                                .map(ToOwned::to_owned),
-                                            duration_ms: duration
-                                                .map(|s| (s * 1000.).round() as u64),
-                                            size: None,
-                                        },
-                                        cx,
-                                    ),
-                                )
-                            })
-                            .collect()
-                    }),
-                )
-                .size_full(),
-            )
-        } else if history {
-            list.child(
+        let option = |id, glyph, label, selected| {
+            super::widgets::text_button_content(
+                id,
                 div()
-                    .p_3()
-                    .text_color(palette.muted)
-                    .child(ui.label("media.emptyPlaylist")),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon(glyph, if selected { p.accent } else { p.muted }, 16.))
+                    .child(div().min_w_0().child(label)),
+                p,
+                selected,
             )
-        } else {
-            list.child(command(
-                row("add-to-empty-playlist", palette, false).child(ui.label("media.addFiles")),
-                "appendFiles",
-                Value::Null,
-                !self.picker_open,
-                cx,
-            ))
+            .flex_1()
+            .min_w_0()
+            .px_2()
+            .min_h(px(35.))
         };
-        self.playback_panel_shell(palette.playback_panel, window)
-            .right(if width < COMPACT_WIDTH {
-                px(10.)
-            } else {
-                px(24.)
-            })
-            .top(px(52. + slide))
-            .bottom(panel_bottom(width, 122.) - px(slide))
-            .w(px(396.).min(width - px(20.)))
+        let segment = || div().flex().gap_1().w_full();
+        let order = segment().children(
+            [
+                (false, "loop.sequence", "listPlay"),
+                (true, "loop.shuffle", "shuffle"),
+            ]
+            .map(|(shuffle, key, glyph)| {
+                command(
+                    option(
+                        item_id("order", key),
+                        glyph,
+                        ui.label(key),
+                        ui.shuffle == shuffle,
+                    ),
+                    "shuffle",
+                    json!(shuffle),
+                    true,
+                    cx,
+                )
+            }),
+        );
+        let mode = ui.loops.iter().find(|mode| mode.mode == ui.loop_mode);
+        let next = ui.upcoming.first().and_then(|&index| ui.queue.get(index));
+        div()
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
-            .child(controls)
-            .child(list)
-            .when(self.show_history && !ui.history.is_empty(), |el| {
-                el.child(command(
-                    text_button(
-                        "clear-recent",
-                        ui.label("settings.playback.clearHistory"),
-                        palette,
-                        false,
-                    ),
-                    "clearHistory",
-                    Value::Null,
-                    true,
-                    cx,
-                ))
+            .child(caption("loop.order"))
+            .child(order)
+            .child(caption("loop.end"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(ui.loops.chunks(2).map(|pair| {
+                        segment().children(pair.iter().map(|entry| {
+                            command(
+                                option(
+                                    item_id("loop-option", &entry.mode),
+                                    super::toolbar::mode_glyph(false, &entry.mode),
+                                    entry.label.clone().into(),
+                                    ui.loop_mode == entry.mode,
+                                ),
+                                "loop",
+                                json!(entry.mode),
+                                true,
+                                cx,
+                            )
+                        }))
+                    })),
+            )
+            .when_some(mode, |el, mode| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(p.muted)
+                        .child(mode.description.clone()),
+                )
+            })
+            .when_some(next, |el, item| {
+                let key = if matches!(ui.loop_mode.as_str(), "one" | "off") {
+                    "loop.manual"
+                } else {
+                    "playlist.upNext"
+                };
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .child(icon("next", p.accent, 14.))
+                        .child(caption(key).flex_none())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .child(item.name.clone()),
+                        ),
+                )
             })
     }
 
@@ -360,7 +308,7 @@ impl PlayerView {
         let palette = self.palette;
         let viewport = window.viewport_size();
         let bottom = panel_bottom(viewport.width, 117.) - px(motion.target().y_px());
-        let (title, kind, width, body) =
+        let (title, kind, body) =
             match panel {
                 MediaPanel::Speed => {
                     let body = div().flex().flex_wrap().gap_2().children(
@@ -379,43 +327,12 @@ impl PlayerView {
                             )
                         }),
                     );
-                    ("media.speed", "toggleSpeed", 328., body)
+                    ("media.speed", "toggleSpeed", body)
                 }
-                MediaPanel::Loop => {
-                    let body = div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(ui.loops.iter().map(|entry| {
-                            command(
-                                row(
-                                    item_id("loop-option", &entry.mode),
-                                    palette,
-                                    ui.loop_mode == entry.mode,
-                                )
-                                .items_start()
-                                .flex_col()
-                                .gap_0()
-                                .py_2()
-                                .child(entry.label.clone())
-                                .child(
-                                    div()
-                                        .text_color(palette.faint)
-                                        .text_size(px(12.))
-                                        .child(entry.description.clone()),
-                                ),
-                                "loop",
-                                json!(entry.mode),
-                                true,
-                                cx,
-                            )
-                        }));
-                    ("media.loopMode", "toggleLoop", 304., body)
-                }
+                MediaPanel::Loop => ("media.loopMode", "toggleLoop", self.play_mode_options(cx)),
                 MediaPanel::Tracks => (
                     "contextMenu.tracksSubtitles",
                     "toggleTracks",
-                    416.,
                     self.track_options(cx),
                 ),
             };
@@ -432,7 +349,7 @@ impl PlayerView {
             })
             .bottom(bottom)
             .opacity(motion.target().alpha())
-            .w(px(width).min(viewport.width - px(20.)))
+            .w(px(panel.width()).min(viewport.width - px(20.)))
             .p_3()
             .child(
                 div()

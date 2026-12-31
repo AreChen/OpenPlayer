@@ -1,4 +1,32 @@
 {
+  "queueSort": {
+    "smart": "스마트 정렬",
+    "episode": "시즌과 에피소드",
+    "name": "파일 이름",
+    "pinyin": "병음",
+    "music": "아티스트, 앨범, 트랙",
+    "added": "추가 순서",
+    "modified": "수정 날짜",
+    "size": "파일 크기",
+    "duration": "재생 시간",
+    "resolution": "해상도",
+    "fps": "프레임 속도",
+    "type": "파일 형식",
+    "recent": "최근 재생",
+    "unplayed": "미재생 먼저",
+    "shuffle": "한 번 섞기",
+    "recursive": "하위 폴더 포함",
+    "scanning": "검색 중 · {count}개 찾음",
+    "empty": "이 폴더에 재생 가능한 미디어가 없습니다"
+  },
+  "playbackGpu": {
+    "device": "재생 GPU",
+    "deviceDescription": "다시 시작한 후 D3D11 출력과 기본 디코딩에 사용합니다. 사용할 수 없으면 자동으로 선택합니다. 보간과 신경망 렌더링은 별도 설정입니다.",
+    "auto": "자동",
+    "missing": "사용 불가 · 자동",
+    "vulkan": "Vulkan Video 디코딩 우선 (실험)",
+    "vulkanDescription": "하드웨어 디코딩이 필요합니다. mpv와 드라이버가 장치를 선택하며 D3D11 출력을 위한 복사로 부하가 늘 수 있습니다. 미지원 형식은 자동 전환됩니다."
+  },
   "iconNames": {
     "bookmark": "북마크",
     "camera": "스크린샷",
@@ -345,6 +373,7 @@
       "openMedia": "미디어 열기",
       "togglePlayback": "재생 / 일시 정지",
       "restart": "처음부터 재생",
+      "toggleShuffle": "무작위 재생 전환",
       "togglePlaylist": "재생 목록",
       "seekBackward": "5초 뒤로",
       "seekForward": "5초 앞으로",
@@ -362,18 +391,35 @@
     }
   },
   "loop": {
-    "off": {
-      "label": "반복 안 함",
-      "description": "재생이 끝나면 정지"
-    },
-    "one": {
-      "label": "한 항목 반복",
-      "description": "재생이 끝나면 현재 미디어를 처음부터 다시 재생"
+    "order": "재생 순서",
+    "sequence": "순서대로",
+    "shuffle": "무작위",
+    "end": "재생이 끝나면",
+    "manual": "직접 전환",
+    "through": {
+      "label": "끝까지 재생",
+      "description": "현재 항목부터 목록의 끝까지 재생합니다"
     },
     "all": {
-      "label": "재생 목록 반복",
-      "description": "각 항목이 끝나면 대기열의 다음 항목 재생"
+      "label": "목록 반복",
+      "description": "목록이 끝나면 다음 회차를 시작합니다"
+    },
+    "one": {
+      "label": "한 곡 반복",
+      "description": "직접 전환할 때까지 현재 항목을 반복합니다"
+    },
+    "off": {
+      "label": "현재 항목만",
+      "description": "현재 항목이 끝나면 멈춥니다. 직접 다음으로 이동할 수 있습니다."
     }
+  },
+  "playlist": {
+    "allFiles": "전체 파일",
+    "upNext": "다음 목록",
+    "emptyNext": "이번 회차에 더 이상 항목이 없습니다",
+    "playNext": "다음으로 재생",
+    "remove": "목록에서 제거",
+    "drag": "끌어서 순서 변경"
   },
   "hardware": {
     "hardware": "HW",
@@ -418,6 +464,8 @@
     "nativeView": "네이티브 패널 표시",
     "browserSelection": "미디어 탐색기에서 선택한 항목의 경로 읽기",
     "playbackRead": "재생 상태 및 위치 읽기",
+    "queueRead": "재생 목록 제목 읽기",
+    "queueWrite": "재생 목록 및 재생 모드 수정",
     "network": "네트워크 미디어 소스 및 지정한 URL에 접근",
     "storage": "플러그인 설정 저장",
     "export": "로컬 미디어 일부 내보내기",
@@ -1005,7 +1053,7 @@
     "linuxWorkerUnavailable": "샌드박스를 시작할 수 없어 파일을 열지 않았습니다. bubblewrap이 설치되어 있고 사용자 네임스페이스를 사용할 수 있는지 확인하세요.",
     "workerStopped": "재생 프로세스가 중지되었습니다. 파일을 다시 열어 주세요.",
     "speed": "재생 속도",
-    "loopMode": "반복 모드",
+    "loopMode": "재생 모드",
     "videoLayout": "영상 배치",
     "videoFit": "맞춤",
     "videoFitDescription": "전체 프레임 표시",
@@ -1175,7 +1223,7 @@
     "stop": "재생 중지",
     "play": "재생",
     "pause": "일시 정지",
-    "openLoopMode": "반복 모드 선택",
+    "openLoopMode": "재생 모드 선택",
     "volume": "음량",
     "mute": "음소거",
     "unmute": "음소거 해제",

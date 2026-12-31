@@ -7,6 +7,7 @@ pub(super) struct BrowserOptions {
     pub(super) category: Category,
     pub(super) only_media: bool,
     pub(super) list_view: bool,
+    pub(super) include_subfolders: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -30,6 +31,9 @@ pub(super) struct Sort {
 #[serde(rename_all = "camelCase")]
 pub(super) enum SortBy {
     #[default]
+    Smart,
+    Episode,
+    Pinyin,
     Name,
     Type,
     Modified,
@@ -58,6 +62,7 @@ mod tests {
             category: Category::Video,
             only_media: true,
             list_view: true,
+            include_subfolders: true,
         };
         let encoded = serde_json::to_string(&choices).unwrap();
         assert_eq!(

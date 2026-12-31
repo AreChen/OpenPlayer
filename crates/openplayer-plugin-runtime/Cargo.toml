@@ -10,7 +10,7 @@ ring = "0.17"
 roxmltree = "0.21"
 resvg = {version="0.49",default-features=false}
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
-openplayer-plugin-sdk = { path = "../openplayer-plugin-sdk", features = ["confirm-button"] }
+openplayer-plugin-sdk = { path = "../openplayer-plugin-sdk", features = ["confirm-button", "queue"] }
 openplayer-updater = { path = "../openplayer-updater" }
 wasmi = { version = "2.0.3", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 anyhow = "1"

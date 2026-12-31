@@ -2,23 +2,26 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, Stateful,
-    UniformListScrollHandle, canvas, div, fill, point, prelude::*, px, size,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 
 use crate::player::theme::Palette;
 
-pub(super) fn quick_scrollbar(handle: &UniformListScrollHandle, palette: Palette) -> Stateful<Div> {
-    let scroll = handle.0.borrow().base_handle.clone();
+pub(in crate::player) fn scrollbar(
+    id: &'static str,
+    scroll: ScrollHandle,
+    palette: Palette,
+) -> Stateful<Div> {
     let bounds = Rc::new(Cell::new(Bounds::default()));
     let measure = bounds.clone();
     let drag_bounds = bounds.clone();
     let drag_scroll = scroll.clone();
     let paint_scroll = scroll.clone();
     div()
-        .id("quick-grid-scrollbar")
+        .id(id)
         .absolute()
-        .top(px(14.))
-        .bottom(px(12.))
+        .top_0()
+        .bottom_0()
         .right(px(2.))
         .w(px(12.))
         .child(

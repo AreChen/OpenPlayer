@@ -304,6 +304,11 @@ pub enum CacheRequest {
     deny_unknown_fields
 )]
 pub enum ViewCommand {
+    /// API 3, host 4.2+. A click returns a serialized QueuePage in Completed.text.
+    #[cfg(feature = "queue")]
+    Queue {
+        request: crate::QueueRequest,
+    },
     /// Host 3.8+. UTF-8 cache scoped to this plugin, never durable preferences.
     Cache {
         request: CacheRequest,
@@ -728,6 +733,10 @@ impl ViewResponse {
             }
         }
         match &self.command {
+            #[cfg(feature = "queue")]
+            Some(ViewCommand::Queue { request: op }) => {
+                op.validate(&request.event, permissions)?;
+            }
             Some(ViewCommand::CallCapability { request: call }) => {
                 require(Permission::NativeView)?;
                 if !matches!(request.event, ViewEvent::Click { .. })

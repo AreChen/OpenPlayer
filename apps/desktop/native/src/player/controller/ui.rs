@@ -17,6 +17,8 @@ use windows_sys::Win32::{UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_S
 
 #[cfg(target_os = "linux")]
 use super::preferences::HIGH_PRECISION_COLOR;
+#[cfg(windows)]
+use super::preferences::{PLAYBACK_GPU, VULKAN_VIDEO};
 use super::{
     Controller,
     preferences::{
@@ -180,6 +182,11 @@ impl Controller {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         self.media_access.restore(&stored);
         self.ui.mouse = MouseBindings::load(stored.get(MOUSE));
+        #[cfg(windows)]
+        {
+            self.ui.playback_gpu = stored.get(PLAYBACK_GPU).cloned();
+            self.ui.vulkan_video = stored.get(VULKAN_VIDEO).is_some_and(|v| v == "true");
+        }
         self.ui.hide_delay =
             hide_delay(stored.get(HIDE_DELAY).and_then(|s| s.parse().ok())).unwrap_or(3);
         self.ui.quiet_keyboard = stored
@@ -290,7 +297,7 @@ impl Controller {
     pub(super) fn load_local_labels(&mut self) {
         let language = self.ui.language.as_str();
         self.ui.labels = locale::labels(language);
-        self.ui.loops = ["off", "one", "all"]
+        self.ui.loops = ["through", "all", "one", "off"]
             .map(|mode| LoopMode {
                 mode: mode.into(),
                 label: locale::label(language, &format!("loop.{mode}.label")).into(),
@@ -532,7 +539,7 @@ impl Controller {
         &self,
         control: NativePlaybackControl,
     ) -> bool {
-        !self.hidden_native_playback_controls.contains(&control)
+        control.default_visible() != self.hidden_native_playback_controls.contains(&control)
     }
 
     pub(in crate::player) fn playback_toolbar_layout(
@@ -579,6 +586,27 @@ impl Controller {
             "queueItem" => {
                 if let Some(index) = value.as_u64().and_then(|index| index.try_into().ok()) {
                     self.execute(PlaybackCommand::Select(index))?;
+                }
+            }
+            "queuePlayNext" => {
+                let index = serde_json::from_value(value)?;
+                anyhow::ensure!(self.queue.play_next(index), "Invalid next item");
+                self.refresh_queue();
+            }
+            "queueRemove" => {
+                let index = serde_json::from_value(value)?;
+                anyhow::ensure!(self.queue.remove(index), "Cannot remove this item");
+                self.refresh_queue_items();
+            }
+            "queueMove" => {
+                let [from, to]: [usize; 2] = serde_json::from_value(value)?;
+                let len = self.queue.entries().len();
+                anyhow::ensure!(from < len && to < len, "Invalid queue position");
+                if from != to {
+                    let mut order: Vec<_> = (0..len).collect();
+                    order.remove(from);
+                    order.insert(to, from);
+                    self.apply_permutation(&order)?;
                 }
             }
             "historyItem" => {
@@ -641,7 +669,7 @@ impl Controller {
                     mpv.set_property(
                         "hwdec",
                         if software {
-                            openplayer_backend_mpv::AUTO_HWDEC
+                            self.preferred_decoder()
                         } else {
                             "no"
                         },
@@ -666,14 +694,36 @@ impl Controller {
                     self.schedule_settings();
                 }
             }
-            "loop" => {
-                if let Some(mode @ ("off" | "one" | "all")) = value.as_str() {
-                    self.playback.loop_mode = mode.into();
-                    self.ui.loop_mode = mode.into();
-                    self.pending_settings.loop_mode = Some(self.playback.loop_mode.clone());
-                    self.refresh_queue();
-                    self.schedule_settings();
+            "shuffle" | "toggleShuffle" | "loop" | "queueMode" => {
+                let (enabled, mode): (bool, String) = match kind {
+                    "queueMode" => serde_json::from_value(value)?,
+                    "loop" => (self.playback.shuffle, serde_json::from_value(value)?),
+                    "toggleShuffle" => (!self.playback.shuffle, self.playback.loop_mode.clone()),
+                    _ => (
+                        serde_json::from_value(value)?,
+                        self.playback.loop_mode.clone(),
+                    ),
+                };
+                anyhow::ensure!(
+                    matches!(mode.as_str(), "off" | "through" | "one" | "all"),
+                    "Invalid playback mode"
+                );
+                if enabled == self.playback.shuffle && mode == self.playback.loop_mode {
+                    return Ok(());
                 }
+                if enabled != self.playback.shuffle {
+                    self.playback.shuffle = enabled;
+                    self.ui.shuffle = enabled;
+                    self.queue.set_shuffle(enabled);
+                    self.pending_settings.shuffle = Some(enabled);
+                }
+                if mode != self.playback.loop_mode {
+                    self.playback.loop_mode.clone_from(&mode);
+                    self.ui.loop_mode.clone_from(&mode);
+                    self.pending_settings.loop_mode = Some(mode);
+                }
+                self.refresh_queue();
+                self.schedule_settings();
             }
             "videoFill" => {
                 if let Some(fill) = value.as_bool() {
@@ -842,6 +892,36 @@ impl Controller {
                     self.ui.high_precision_color = enabled;
                     self.preferences
                         .set(HIGH_PRECISION_COLOR, enabled.then(|| "true".into()));
+                    self.schedule_settings();
+                }
+            }
+            #[cfg(windows)]
+            VULKAN_VIDEO => {
+                if let Some(enabled) = value.as_bool()
+                    && self.ui.vulkan_video != enabled
+                {
+                    if self.playback.hwdec_mode != "software"
+                        && let Some(mpv) = &self.mpv
+                    {
+                        let hwdec = if enabled {
+                            crate::player::video_devices::VULKAN_DECODE
+                        } else {
+                            openplayer_backend_mpv::AUTO_HWDEC
+                        };
+                        mpv.set_property("hwdec", hwdec)?;
+                    }
+                    self.ui.vulkan_video = enabled;
+                    self.preferences
+                        .set(VULKAN_VIDEO, enabled.then(|| "true".into()));
+                    self.schedule_settings();
+                }
+            }
+            #[cfg(windows)]
+            PLAYBACK_GPU => {
+                if let Some(key) = value.as_str().filter(|key| key.len() <= 64) {
+                    self.ui.playback_gpu = (!key.is_empty()).then(|| key.to_owned());
+                    self.preferences
+                        .set(PLAYBACK_GPU, self.ui.playback_gpu.clone());
                     self.schedule_settings();
                 }
             }

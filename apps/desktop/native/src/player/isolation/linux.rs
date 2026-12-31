@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use openplayer_backend_mpv::{
     Mpv,
-    isolated::{Message, Server},
+    isolated::{Message, Server, VulkanDecoder},
 };
 use openplayer_isolation::{Pipe, Role, Signal, Subscription, Worker};
 use openplayer_renderer::SoftwareRenderer as Direct;
@@ -24,6 +24,8 @@ use std::{
 };
 use tokio::sync::mpsc::{self, Receiver};
 
+#[path = "linux/adapter.rs"]
+mod adapter;
 #[path = "linux/vulkan.rs"]
 mod vulkan;
 
@@ -41,12 +43,23 @@ enum Preference {
     Automatic,
     VaApi,
     VulkanVideo,
+    Explicit(adapter::Selection),
 }
 
-fn preference(value: Option<&str>, detect: impl FnOnce() -> bool) -> Option<Preference> {
+fn preference(
+    value: Option<&str>,
+    uuid: Option<&str>,
+    detect: impl FnOnce() -> bool,
+) -> Option<Preference> {
     match value {
         Some("vulkan") => Some(Preference::VaApi),
         Some("vulkan-video") => Some(Preference::VulkanVideo),
+        Some("vulkan-intel") => {
+            adapter::Selection::new(adapter::Vendor::Intel, uuid).map(Preference::Explicit)
+        }
+        Some("vulkan-nvidia") => {
+            adapter::Selection::new(adapter::Vendor::Nvidia, uuid).map(Preference::Explicit)
+        }
         None if detect() => Some(Preference::Automatic),
         _ => None,
     }
@@ -108,6 +121,9 @@ impl SoftwareRenderer {
         if let Some(worker) = mpv.worker() {
             let init = |signal, channel| match preference(
                 std::env::var("OPENPLAYER_LINUX_VIDEO").ok().as_deref(),
+                std::env::var_os("OPENPLAYER_LINUX_VULKAN_UUID")
+                    .as_deref()
+                    .map(|s| s.to_str().unwrap_or_default()),
                 bundled_amd_renderer,
             ) {
                 Some(mode) => Start::Vulkan(signal, channel, mode),
@@ -372,13 +388,15 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
         let _ = mpv.set_property("hwdec-threads", 2_i64);
     }
     io.send(&vulkan)?;
+    let decoder = match preference {
+        Some(Preference::VulkanVideo) => VulkanDecoder::Native,
+        Some(Preference::Explicit(selection)) => selection.decoder(),
+        _ => VulkanDecoder::VaApi,
+    };
     let mut scaler = super::scaler::PlaybackScaler::default();
     while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
         if vulkan.is_some() {
-            server.dispatch(
-                request.with_vulkan_decode(preference == Some(Preference::VulkanVideo)),
-                io,
-            )?;
+            server.dispatch(request.with_vulkan_decode(decoder), io)?;
         } else if main {
             let packed = size.load(Ordering::Relaxed);
             scaler.resize(&mpv, ((packed >> 32) as u32, packed as u32));
@@ -399,10 +417,15 @@ fn serve_render(
     size: Arc<AtomicU64>,
     preference: Option<Preference>,
 ) -> Result<()> {
-    if let Some(mode) = preference
-        && let Ok((gpu, updates)) = Vulkan::new(mpv.clone(), mode == Preference::Automatic)
-    {
-        return vulkan::serve(socket, gpu, updates, signal, ready);
+    if let Some(mode) = preference {
+        let setup = match mode {
+            Preference::Explicit(selection) => selection.open(mpv.clone()),
+            _ => Vulkan::new(mpv.clone(), mode == Preference::Automatic),
+        };
+        match setup {
+            Ok((gpu, updates)) => return vulkan::serve(socket, gpu, updates, signal, ready),
+            Err(err) => eprintln!("OpenPlayer: could not initialize Vulkan renderer: {err:#}"),
+        }
     }
     let (mut render, mut updates) = Direct::new(mpv)?;
     std::thread::Builder::new()
@@ -596,15 +619,22 @@ mod tests {
 
     #[test]
     fn automatic_vulkan_is_package_and_device_specific() {
-        assert_eq!(preference(None, || false), None);
-        assert_eq!(preference(None, || true), Some(Preference::Automatic));
+        assert_eq!(preference(None, None, || false), None);
+        assert_eq!(preference(None, None, || true), Some(Preference::Automatic));
         for (key, expected) in [
             ("software", None),
             ("invalid", None),
             ("vulkan", Some(Preference::VaApi)),
             ("vulkan-video", Some(Preference::VulkanVideo)),
         ] {
-            assert_eq!(preference(Some(key), || unreachable!()), expected);
+            assert_eq!(preference(Some(key), None, || unreachable!()), expected);
+        }
+        for key in ["vulkan-intel", "vulkan-nvidia"] {
+            assert!(matches!(
+                preference(Some(key), None, || unreachable!()),
+                Some(Preference::Explicit(_))
+            ));
+            assert_eq!(preference(Some(key), Some("bad"), || unreachable!()), None);
         }
     }
 
@@ -748,10 +778,15 @@ mod tests {
     // An SPS change must be able to grow the session again. A correctly
     // sized player window alone cannot prove the new pictures were decoded.
     #[test]
-    #[ignore = "requires Vulkan Video H.264 and HEVC, bubblewrap, libx264 and 10-bit libx265"]
+    #[ignore = "requires the requested hardware decoder for H.264 and HEVC, bubblewrap, libx264 and 10-bit libx265"]
     fn vulkan_video_renegotiates_coded_size() -> Result<()> {
         ensure!(std::env::var("OPENPLAYER_TEST_BWRAP").as_deref() == Ok("1"));
-        ensure!(std::env::var("OPENPLAYER_LINUX_VIDEO").as_deref() == Ok("vulkan-video"));
+        let decoder = match std::env::var("OPENPLAYER_LINUX_VIDEO")?.as_str() {
+            "vulkan-video" => "vulkan",
+            "vulkan-intel" => "vaapi",
+            "vulkan-nvidia" => "nvdec",
+            _ => anyhow::bail!("explicit Vulkan video decoder required"),
+        };
         assert_eq!(access_mode(), AccessMode::Sandbox);
         let dir = tempfile::tempdir()?;
         let segments = [
@@ -796,7 +831,7 @@ mod tests {
                 wait_for_frame(&mut renderer, &mut updates, blue)?;
                 assert_eq!(
                     mpv.get_property::<String>("hwdec-current")?,
-                    "vulkan",
+                    decoder,
                     "{encoder} {size}"
                 );
             }

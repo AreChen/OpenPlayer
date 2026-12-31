@@ -302,6 +302,59 @@ fn snapshots_share_lists_and_keep_previous_selection_and_bindings() -> Result<()
 }
 
 #[test]
+fn edits_preserve_playing_identity_navigation_and_private_preferences() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    assert_eq!(c.ui.loop_mode, "through");
+    let paths = ["first.mp4", "second.mp4", "third.mp4"].map(|name| profile.path().join(name));
+    for path in &paths {
+        fs::write(path, [])?;
+    }
+    c.execute(PlaybackCommand::Open(
+        paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+    ))?;
+    let original = c.snapshot();
+    let generation = c.media_generation();
+    assert_eq!(original.upcoming.as_ref(), [1, 2]);
+    assert!(c.action("queueMode", json!([true, "bad"])).is_err());
+    assert_eq!(c.queue_revision(), original.queue_revision);
+    assert!(!c.ui.shuffle);
+    c.control_setting("queueMode", json!([true, "one"]))?;
+    assert_eq!(c.queue_revision(), original.queue_revision + 1);
+    let shuffled = c.snapshot();
+    c.action("loop", json!("through"))?;
+    assert!(Arc::ptr_eq(&shuffled.upcoming, &c.ui.upcoming));
+    c.action("queuePlayNext", json!(2))?;
+    c.action("queueMove", json!([0, 2]))?;
+    assert_eq!(c.ui.queue_id(), original.queue_id());
+    assert_eq!(c.playlist_path(false, 2), Some(paths[0].as_path()));
+    assert_eq!(c.ui.upcoming[0], 1);
+    let revision = c.queue_revision();
+    assert!(c.action("queueRemove", json!(2)).is_err());
+    assert!(c.apply_permutation(&[0, 0, 1]).is_err());
+    assert_eq!(c.queue_revision(), revision);
+    c.action("queueRemove", json!(0))?;
+    assert_eq!(c.ui.queue_id(), original.queue_id());
+    assert_eq!(c.ui.upcoming.as_ref(), [0]);
+    assert_eq!(c.media_generation(), generation);
+    c.execute(PlaybackCommand::Next)?;
+    assert_eq!(c.ui.queue_id(), Some(original.queue_ids[2]));
+    c.execute(PlaybackCommand::Previous)?;
+    assert_eq!(c.ui.queue_id(), original.queue_id());
+    c.action("incognito", json!(true))?;
+    c.action("loop", json!("all"))?;
+    assert!(c.queue_history().is_empty() && c.queue_history_path().is_none());
+    drop(c);
+    let c = test_controller(profile.path())?;
+    assert!(c.ui.shuffle);
+    assert_eq!(c.ui.loop_mode, "all");
+    Ok(())
+}
+
+#[test]
 fn failed_startup_can_retry_the_queued_file() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let path = profile.path().join("retry.mp4");
@@ -423,6 +476,30 @@ fn switching_local_and_network_requires_a_new_core_in_both_directions() -> Resul
     assert!(c.should_release_playback_core());
     assert!(worker.get_property::<String>("path").is_err());
     assert!(c.attach_playback_core(worker).is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn playback_gpu_and_decoder_preferences_survive_private_sessions() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    {
+        let mut c = test_controller(profile.path())?;
+        assert_eq!(c.hardware_decode(), openplayer_backend_mpv::AUTO_HWDEC);
+        c.action("incognito", json!(true))?;
+        c.action("windowsPlaybackGpu", json!("10de:2208@01:00.0"))?;
+        c.action("windowsVulkanVideo", json!(true))?;
+        assert!(c.hardware_decode().starts_with("vulkan-copy,"));
+        c.action("toggleDecode", Value::Null)?;
+        assert_eq!(c.hardware_decode(), "no");
+    }
+    let mut c = test_controller(profile.path())?;
+    assert_eq!(c.ui.playback_gpu.as_deref(), Some("10de:2208@01:00.0"));
+    assert!(c.ui.vulkan_video && c.ui.incognito);
+    c.action("toggleDecode", Value::Null)?;
+    assert!(c.hardware_decode().starts_with("vulkan-copy,"));
+    c.action("windowsVulkanVideo", json!(false))?;
+    assert_eq!(c.hardware_decode(), openplayer_backend_mpv::AUTO_HWDEC);
     Ok(())
 }
 

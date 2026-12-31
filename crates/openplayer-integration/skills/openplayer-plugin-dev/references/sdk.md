@@ -1,5 +1,9 @@
 # OpenPlayer Rust SDK 3 offline guide
 
+## Queue controls in OpenPlayer 4.2
+
+Opt into the SDK 3.10.0 `queue` feature. Declare API 3, `minimumHostVersion: "4.2.0"` on package and view, `nativeView`, `queueRead` and, for edits, `queueWrite`. Return `ViewCommand::Queue` from a user click only. Never request queue grants for a tool. Parse `QueuePage` from `Completed.text`, use `QueueRequest::List` for visible or upcoming entries, and pass a fresh revision and stable entry IDs to `QueueRequest::Edit`. Refresh stale pages and pending sorts. Test private playback rejection. Keep local paths and stream addresses in the host.
+
 ## Native UI in 3.5
 
 Set the plugin and view minimum host versions to `3.5.0` with API 3 and `nativeView` when using these additions. Use `Search` with dedicated submit and optional clear click IDs, `TextArea` for paragraphs, `FormScope` for a stable record ID and `FieldError` for recoverable validation. Use `IconTabs` for two to five sections. Pin at most four actions in `ActionBar`, with one primary and a reason for each unavailable action. `TimeRange` references two input IDs and a submit action. Supply duration and minimum in milliseconds and recheck before export. None of these components grants new access.

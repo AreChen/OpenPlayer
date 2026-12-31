@@ -401,7 +401,13 @@ impl PreparedVideo {
                 if let Some(Err(error)) = failed {
                     eprintln!("Video preparation failed: {error:#}");
                 }
-                Self::create(adapter, false, isolated)?
+                Self::create(adapter, false, isolated).or_else(|err| {
+                    if adapter.is_none() {
+                        return Err(err);
+                    }
+                    eprintln!("Selected adapter unavailable. Retrying the default device: {err:#}");
+                    Self::create(None, true, isolated)
+                })?
             }
         };
         Ok((
@@ -628,6 +634,67 @@ fn device_bounds(window: &Window) -> Bounds<DevicePixels> {
 #[test]
 #[ignore = "requires D3D11 and ffmpeg"]
 fn isolated_render_resize_seek_and_exit() -> Result<()> {
+    verify_isolated_render(None, "auto-safe", None)
+}
+
+#[test]
+#[ignore = "requires a working Vulkan Video H.264 decoder and D3D11"]
+fn isolated_vulkan_video_decode() -> Result<()> {
+    verify_isolated_render(
+        None,
+        super::video_devices::VULKAN_DECODE,
+        Some("vulkan-copy"),
+    )
+}
+
+#[test]
+#[ignore = "requires D3D11VA H.264 support on each physical device"]
+fn isolated_dxgi_adapters() -> Result<()> {
+    let devices = super::video_devices::devices();
+    anyhow::ensure!(!devices.is_empty(), "No physical adapters");
+    for adapter in devices {
+        eprintln!("Testing {}", adapter.label);
+        verify_isolated_render(Some(adapter.index), "auto-safe", Some("d3d11va"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn verify_isolated_render(adapter: Option<u32>, hwdec: &str, expected: Option<&str>) -> Result<()> {
+    verify_isolated_fixture(adapter, hwdec, expected, &["-c:v", "libx264"])
+}
+
+#[test]
+#[ignore = "requires D3D11VA HEVC Main10 on every physical adapter and FFmpeg with libx265"]
+fn isolated_dxgi_hevc_main10() -> Result<()> {
+    let devices = super::video_devices::devices();
+    anyhow::ensure!(!devices.is_empty(), "No physical adapters");
+    for adapter in devices {
+        eprintln!("Testing HEVC Main10 on {}", adapter.label);
+        verify_isolated_fixture(
+            Some(adapter.index),
+            openplayer_backend_mpv::AUTO_HWDEC,
+            Some("d3d11va"),
+            &[
+                "-c:v",
+                "libx265",
+                "-pix_fmt",
+                "yuv420p10le",
+                "-x265-params",
+                "pools=4:log-level=error",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn verify_isolated_fixture(
+    adapter: Option<u32>,
+    hwdec: &str,
+    expected: Option<&str>,
+    encoder: &[&str],
+) -> Result<()> {
     use std::{
         process::Command,
         time::{Duration, Instant},
@@ -652,12 +719,9 @@ fn isolated_render_resize_seek_and_exit() -> Result<()> {
             "aac",
             "-t",
             "6",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            path,
         ])
+        .args(encoder)
+        .args(["-preset", "ultrafast", path])
         .status()?;
     assert!(status.success());
     let PreparedVideo {
@@ -667,10 +731,10 @@ fn isolated_render_resize_seek_and_exit() -> Result<()> {
         immediate,
         mut updates,
         ..
-    } = PreparedVideo::create(None, true, true)?;
+    } = PreparedVideo::create(adapter, true, true)?;
     assert!(mpv.isolated());
     mpv.set_property("pause", true)?;
-    mpv.set_property("hwdec", "auto-safe")?;
+    mpv.set_property("hwdec", hwdec)?;
     mpv.command("loadfile", &[path, "replace"])?;
     let client = mpv.create_client(None)?;
     client.observe_property("osd-width", libmpv2::Format::Int64, 1)?;
@@ -714,6 +778,13 @@ fn isolated_render_resize_seek_and_exit() -> Result<()> {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(mpv.get_property::<String>("path")?, path);
+        if let Some(expected) = expected {
+            anyhow::ensure!(
+                mpv.get_property::<String>("hwdec-current")? == expected,
+                "requested {expected}, got {:?}",
+                mpv.get_property::<String>("hwdec-current")
+            );
+        }
         eprintln!(
             "isolated {width} frame, hwdec={:?}",
             mpv.get_property::<String>("hwdec-current")

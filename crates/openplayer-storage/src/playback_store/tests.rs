@@ -23,6 +23,7 @@ fn measure_history_submission() -> Result<(), String> {
     let mut db = PlaybackStore::open(path.clone())?;
     db.remember_entries((0..HISTORY_LIST_LIMIT).map(|i| normalize_update(update(i)).unwrap()))?;
     let mut recent = db.list()?;
+    assert_eq!(db.list_all_history()?.len(), HISTORY_LIST_LIMIT + 1);
     drop(db);
 
     let mut writer = HistoryWriter::new(path.clone());
@@ -249,6 +250,16 @@ fn redb_store_matches_windows_history_paths_case_insensitively() {
 }
 
 #[test]
+fn legacy_stop_is_preserved_and_only_new_profiles_play_through() {
+    let settings = super::helpers::decode_settings(
+        r#"{"volume":50,"loopMode":"off","hwdecMode":"hardware","playbackSpeed":1.0,"videoFill":false,"timeDisplayMode":"frames"}"#,
+    ).unwrap();
+    assert_eq!(settings.loop_mode, "off");
+    assert!(!settings.shuffle);
+    assert_eq!(PlaybackSettings::default().loop_mode, "through");
+}
+
+#[test]
 fn redb_store_persists_global_and_media_playback_settings() {
     let directory = std::env::temp_dir().join(format!(
         "openplayer-playback-settings-{}-{}",
@@ -263,6 +274,7 @@ fn redb_store_persists_global_and_media_playback_settings() {
         .update_settings(PlaybackSettingsUpdate {
             volume: Some(64.0),
             loop_mode: Some("all".to_string()),
+            shuffle: Some(true),
             hwdec_mode: Some("software".to_string()),
             playback_speed: Some(1.25),
             video_fill: Some(true),
@@ -289,6 +301,7 @@ fn redb_store_persists_global_and_media_playback_settings() {
 
     assert_eq!(settings.volume, 64.0);
     assert_eq!(settings.loop_mode, "all");
+    assert!(settings.shuffle);
     assert_eq!(settings.hwdec_mode, "software");
     assert_eq!(settings.playback_speed, 1.25);
     assert!(settings.video_fill);

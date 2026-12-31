@@ -1,4 +1,32 @@
 {
+  "queueSort": {
+    "smart": "智慧排序",
+    "episode": "季與集數",
+    "name": "檔名",
+    "pinyin": "拼音",
+    "music": "歌手、專輯與曲序",
+    "added": "加入順序",
+    "modified": "修改時間",
+    "size": "檔案大小",
+    "duration": "時長",
+    "resolution": "解析度",
+    "fps": "影格率",
+    "type": "檔案類型",
+    "recent": "最近播放",
+    "unplayed": "未播放優先",
+    "shuffle": "隨機排列一次",
+    "recursive": "包含子資料夾",
+    "scanning": "正在尋找，已找到 {count} 項",
+    "empty": "此資料夾中沒有可播放的媒體"
+  },
+  "playbackGpu": {
+    "device": "播放顯示卡",
+    "deviceDescription": "重啟後用於 D3D11 顯示和預設硬解。若不可用則自動選擇。補幀與神經渲染仍使用各自的運算顯示卡。",
+    "auto": "自動選擇",
+    "missing": "顯示卡不可用 · 自動選擇",
+    "vulkan": "優先使用 Vulkan Video 解碼（實驗）",
+    "vulkanDescription": "僅在開啟硬解時生效。解碼裝置由驅動程式和 mpv 選擇，畫面讀回後以 D3D11 顯示，可能增加負擔。不支援時自動回退。"
+  },
   "iconNames": {
     "bookmark": "書籤",
     "camera": "截圖",
@@ -345,6 +373,7 @@
       "openMedia": "開啟媒體",
       "togglePlayback": "播放 / 暫停",
       "restart": "從頭播放",
+      "toggleShuffle": "切換隨機播放",
       "togglePlaylist": "播放列表",
       "seekBackward": "後退 5 秒",
       "seekForward": "前進 5 秒",
@@ -362,18 +391,35 @@
     }
   },
   "loop": {
-    "off": {
-      "label": "不迴圈",
-      "description": "播放到結尾後保持停止狀態"
-    },
-    "one": {
-      "label": "單個迴圈",
-      "description": "目前影片播完後從頭繼續"
+    "order": "播放順序",
+    "sequence": "依序",
+    "shuffle": "隨機",
+    "end": "播放結束行為",
+    "manual": "手動切換",
+    "through": {
+      "label": "播放完整清單",
+      "description": "從目前項目繼續，在清單結尾停止"
     },
     "all": {
-      "label": "列表迴圈",
-      "description": "播完後自動進入下一影片"
+      "label": "清單循環",
+      "description": "播完整個清單後開始下一輪"
+    },
+    "one": {
+      "label": "單曲循環",
+      "description": "自動重播目前項目，手動切換仍遵循播放順序"
+    },
+    "off": {
+      "label": "僅播放目前項目",
+      "description": "目前項目播完即停止，仍可手動切換"
     }
+  },
+  "playlist": {
+    "allFiles": "全部檔案",
+    "upNext": "接下來",
+    "emptyNext": "本輪沒有更多內容",
+    "playNext": "下一項播放",
+    "remove": "從播放清單移除",
+    "drag": "拖曳排序"
   },
   "hardware": {
     "hardware": "硬解",
@@ -418,6 +464,8 @@
     "nativeView": "顯示原生面板",
     "browserSelection": "讀取你在媒體瀏覽器中指定的檔案或資料夾路徑",
     "playbackRead": "讀取播放狀態與進度",
+    "queueRead": "讀取播放佇列（僅標題）",
+    "queueWrite": "修改播放佇列和播放模式",
     "network": "訪問網路媒體源及指定網址",
     "storage": "儲存外掛偏好",
     "export": "匯出本機媒體片段",
@@ -1005,7 +1053,7 @@
     "linuxWorkerUnavailable": "無法啟動沙盒，檔案未開啟。請檢查是否已安裝 bubblewrap，以及系統是否支援使用者命名空間。",
     "workerStopped": "播放程序已停止，請重新開啟檔案。",
     "speed": "播放速度",
-    "loopMode": "迴圈模式",
+    "loopMode": "播放模式",
     "videoLayout": "影片佈局",
     "videoFit": "完整顯示",
     "videoFitDescription": "保留完整畫面",
@@ -1175,7 +1223,7 @@
     "stop": "停止播放",
     "play": "播放",
     "pause": "暫停",
-    "openLoopMode": "選擇迴圈模式",
+    "openLoopMode": "選擇播放模式",
     "volume": "音量",
     "mute": "靜音",
     "unmute": "取消靜音",

@@ -17,6 +17,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct MediaInfo {
+    #[serde(default)]
+    pub(super) music: MusicTags,
     pub(super) format: Option<String>,
     pub(super) size_bytes: Option<u64>,
     pub(super) duration_seconds: Option<f64>,
@@ -24,6 +26,14 @@ pub(super) struct MediaInfo {
     pub(super) video: Option<VideoInfo>,
     pub(super) audio: Option<AudioInfo>,
     pub(super) tracks: Vec<MediaTrackInfo>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct MusicTags {
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub disc: Option<u32>,
+    pub track: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -71,6 +81,7 @@ pub(super) fn snapshot(mpv: &Mpv) -> MediaInfo {
     });
 
     MediaInfo {
+        music: MusicTags::default(),
         format: string(mpv, "file-format"),
         size_bytes,
         duration_seconds,
@@ -307,7 +318,18 @@ fn inspect_headers(mpv: &Mpv, path: &CStr) -> Result<MediaInfo> {
         match event.event_id {
             sys::mpv_event_id_MPV_EVENT_HOOK => {
                 let hook = unsafe { &*event.data.cast::<sys::mpv_event_hook>() };
-                let info = snapshot(mpv);
+                let mut info = snapshot(mpv);
+                // Read tags only on explicit header probes, never on the playback clock.
+                let tag =
+                    |key: &str| string(mpv, key).map(|v| v.chars().take(256).collect::<String>());
+                let number = |key| tag(key)?.split('/').next()?.trim().parse::<u32>().ok();
+                info.music = MusicTags {
+                    artist: tag("metadata/by-key/album_artist")
+                        .or_else(|| tag("metadata/by-key/artist")),
+                    album: tag("metadata/by-key/album"),
+                    disc: number("metadata/by-key/disc"),
+                    track: number("metadata/by-key/track"),
+                };
                 check_mpv(unsafe { sys::mpv_hook_continue(handle, hook.id) })?;
                 return Ok(info);
             }

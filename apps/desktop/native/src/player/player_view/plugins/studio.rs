@@ -629,7 +629,7 @@ impl PlayerView {
     ) {
         let studio = &mut self.plugins.studio;
         if (!state.loaded && self.ui.loaded
-            || state.queue_index != self.ui.queue_index
+            || state.queue_id() != self.ui.queue_id()
             || state.media.as_ref().map(|m| &m.name) != self.ui.media.as_ref().map(|m| &m.name))
             && self
                 .plugins
@@ -644,7 +644,7 @@ impl PlayerView {
         }
         if !state.loaded && self.ui.loaded
             || state.incognito != self.ui.incognito
-            || state.queue_index != self.ui.queue_index
+            || state.queue_id() != self.ui.queue_id()
             || state.media.as_ref().map(|m| &m.name) != self.ui.media.as_ref().map(|m| &m.name)
         {
             studio.stop(true);
@@ -1264,7 +1264,10 @@ impl PlayerView {
             return Ok(());
         }
         let eof = self.controller.playback_ended();
-        if eof && self.ui.loop_mode == "off" {
+        if eof
+            && (self.ui.loop_mode == "off"
+                || (self.ui.loop_mode == "through" && !self.ui.queued_next))
+        {
             self.plugins.studio.stop(false);
             cx.notify();
             return Ok(());

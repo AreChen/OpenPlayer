@@ -4,6 +4,16 @@ use super::{helpers::*, *};
 
 impl PlaybackStore {
     pub fn list(&self) -> Result<Vec<PlaybackHistoryEntry>, String> {
+        self.recent_entries(HISTORY_LIST_LIMIT)
+    }
+
+    /// Only for explicit, background queue sorting. Startup and ordinary
+    /// history displays must keep their small, bounded working set.
+    pub fn list_all_history(&self) -> Result<Vec<PlaybackHistoryEntry>, String> {
+        self.recent_entries(HISTORY_LIMIT)
+    }
+
+    fn recent_entries(&self, limit: usize) -> Result<Vec<PlaybackHistoryEntry>, String> {
         let transaction = self
             .database
             .begin_read()
@@ -19,7 +29,7 @@ impl PlaybackStore {
         for item in by_updated
             .iter()
             .map_err(|error| format!("failed to scan playback history index: {error}"))?
-            .take(HISTORY_LIST_LIMIT)
+            .take(limit)
         {
             let (_, path) =
                 item.map_err(|error| format!("failed to read playback history index: {error}"))?;

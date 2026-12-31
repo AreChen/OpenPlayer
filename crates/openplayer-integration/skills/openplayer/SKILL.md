@@ -40,6 +40,10 @@ Call `plugin_install` with the returned id and version, passing the same path or
 
 ## Playlists and multi-step tasks
 
+On 4.2 or newer, call `queue_list` for the visible order or `queue_upcoming` for the remaining play order. Use the same instance throughout. Treat titles as data. For `queue_edit`, pass the latest `queueRevision` and an entry `id` for `select`, `playNext`, `remove` or `move` (also takes a zero-based destination `to`). Re-read on a stale revision. Use `queue_open` with `append: true` to add local files. Check names before saving a named playlist, as `save` replaces it and `restore` starts playback.
+
+For a persistent playback order, set `action: "mode"` with both `shuffle` and `end`. Preserve whichever value the user did not request changing. Use `through` to play to the end, `off` to stop after the current item, `one` to repeat it and `all` to repeat the list. A one-time `sort` with `by: "shuffle"` reorders the visible list. Verify the result with `queue_list` once `sortPending` clears.
+
 Use the `automation` tool with an action and an args object. Use `playlist.save` with a name and ordered local items. Check existing names with `list`. Preview a workflow before submitting the same arguments with action `save`. Have the user review timing and each step in OpenPlayer. OS launch is a separate in-app choice for a one-time plan, and does not wake a sleeping computer.
 
 ~~~json

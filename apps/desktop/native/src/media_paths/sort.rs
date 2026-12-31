@@ -1,4 +1,7 @@
+use pinyin::ToPinyin;
 use std::{cmp::Ordering, path::Path};
+use unicode_normalization::UnicodeNormalization;
+mod episodes;
 
 pub(super) fn sort_media_paths(paths: &mut [String]) {
     paths.sort_by_cached_key(|path| {
@@ -6,21 +9,75 @@ pub(super) fn sort_media_paths(paths: &mut [String]) {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
-        // Playlist ordering historically folds ASCII only. The browser's
-        // display-name key also folds Unicode.
-        (
-            NaturalName(name.to_ascii_lowercase()),
-            path.to_ascii_lowercase(),
-        )
+        (smart_name_key(name), path.to_ascii_lowercase())
     });
 }
 
-pub(crate) fn natural_name_key(text: &str) -> impl Ord + use<> {
-    NaturalName(text.to_lowercase())
+pub(crate) fn natural_name_key(text: &str) -> NaturalName {
+    if text.is_ascii() {
+        return NaturalName(text.to_ascii_lowercase());
+    }
+    // Skip normalization only when the quick check proves NFKC.
+    use unicode_normalization::{IsNormalized, is_nfkc_quick};
+    let normalized;
+    let input = if is_nfkc_quick(text.chars()) == IsNormalized::Yes {
+        text
+    } else {
+        normalized = text.nfkc().collect::<String>();
+        &normalized
+    };
+    let mut folded = input.to_lowercase();
+    // Decimal digits beyond the widths normalized by NFKC.
+    fn decimal(c: char) -> char {
+        let zero = match c {
+            '٠'..='٩' => '٠',
+            '۰'..='۹' => '۰',
+            '०'..='९' => '०',
+            '০'..='৯' => '০',
+            '๐'..='๙' => '๐',
+            _ => return c,
+        };
+        (b'0' + (c as u32 - zero as u32) as u8) as char
+    }
+    if folded.chars().any(|c| decimal(c) != c) {
+        folded = folded.chars().map(decimal).collect();
+    }
+    NaturalName(folded)
 }
 
-#[derive(Eq, PartialEq)]
-struct NaturalName(String);
+pub(crate) fn smart_name_key(text: &str) -> NaturalName {
+    let name = natural_name_key(text);
+    if name.0.contains('第')
+        && name.0.contains([
+            '零', '〇', '一', '二', '两', '兩', '三', '四', '五', '六', '七', '八', '九', '十',
+            '百', '千',
+        ])
+    {
+        NaturalName(episodes::normalize(&name.0))
+    } else {
+        name
+    }
+}
+
+pub(crate) fn episode_key(text: &str) -> Option<(u32, u32)> {
+    episodes::parse(&smart_name_key(text).0)
+}
+
+pub(crate) fn pinyin_key(text: &str) -> NaturalName {
+    let mut out = String::with_capacity(text.len());
+    for c in smart_name_key(text).0.chars() {
+        if let Some(py) = c.to_pinyin() {
+            out.push_str(py.plain());
+            out.push(' ')
+        } else {
+            out.push(c)
+        }
+    }
+    NaturalName(out)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct NaturalName(String);
 
 impl Ord for NaturalName {
     #[optimize(speed)]

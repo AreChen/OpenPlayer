@@ -16,13 +16,11 @@ impl PlayerView {
     fn state(&self) -> Value {
         let ui = &self.ui;
         let tracks=ui.tracks.iter().map(|t|json!({"id":t.id,"kind":if t.kind=="sub"{"subtitle"}else{&t.kind},"selected":t.selected,"language":t.language,"codec":t.codec})).collect::<Vec<_>>();
-        let title = ui
-            .queue_index
-            .and_then(|i| ui.queue.get(i))
-            .map(|item| &item.name);
+        let title = ui.queue_index.map(|i| self.queue_title(i));
         json!({"title":title,"recording":self.controller.recording(),"finalizing":self.controller.recording_finalizing(),"wall":self.wall_state(),"mediaGeneration":self.controller.media_generation(),"loaded":ui.loaded,"loading":ui.loading,"playing":ui.playing,
             "position":ui.position,"duration":ui.duration,"volume":ui.volume,"muted":ui.muted,"speed":ui.speed,"loop":ui.loop_mode,
             "tracks":tracks,"queueIndex":ui.queue_index,"queueSize":ui.queue.len(),"subtitleDelay":ui.subtitle_delay,
+            "queueRevision":ui.queue_revision,"currentId":ui.queue_id(),"shuffle":ui.shuffle,"sortPending":self.queue_sort_pending(),
             "videoFill":ui.video_fill,"softwareDecode":ui.software_decode,"language":ui.language,"quietKeyboard":ui.quiet_keyboard,
             "titlebarOpacity":self.palette.titlebar.a,"transportOpacity":self.palette.transport.a,
             "panelOpacity":self.palette.playback_panel.a,"rememberLayout":ui.layout.enabled,"theme":ui.theme_id,
@@ -36,6 +34,13 @@ impl PlayerView {
     ) -> Reply {
         let policy = &self.control.policy;
         let ui = &self.ui;
+        if matches!(
+            name,
+            "queue_open" | "queue_list" | "queue_upcoming" | "playback"
+        ) && let Some(revision) = args.get("queueRevision")
+        {
+            self.check_queue_revision(revision.as_u64().ok_or("Invalid queueRevision")?)?;
+        }
         if matches!(name, "playback" | "track_select")
             && args["mediaGeneration"].as_u64() != Some(self.controller.media_generation())
         {
@@ -125,14 +130,14 @@ impl PlayerView {
                     json!({"items":ui.history.iter().take(100).map(|v|json!({"name":v.name,"position":v.position,"duration":v.duration})).collect::<Vec<_>>()}),
                 );
             }
-            "queue_list" => {
-                let offset = args["offset"].as_u64().unwrap_or_default() as usize;
-                return Ok(
-                    json!({"total":ui.queue.len(),"offset":offset,"index":ui.queue_index,"mediaGeneration":self.controller.media_generation(),
-                    "items":ui.queue.iter().skip(offset).take(100).map(|item|&item.name).collect::<Vec<_>>()}),
-                );
+            "queue_list" | "queue_upcoming" | "queue_edit" => {
+                return self.control_queue(name, args, cx);
             }
             "queue_open" => {
+                let append = match args.get("append") {
+                    Some(value) => value.as_bool().ok_or("Expected append boolean")?,
+                    None => false,
+                };
                 let paths = args["paths"]
                     .as_array()
                     .filter(|a| (1..=256).contains(&a.len()))
@@ -146,7 +151,7 @@ impl PlayerView {
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 self.controller
-                    .open_ordered(files, args["append"].as_bool().unwrap_or(false))
+                    .open_ordered(files, append)
                     .map_err(|_| "Failed to load queue")?;
                 accepted = true;
             }
@@ -228,7 +233,10 @@ impl PlayerView {
                     "language" if value.as_str().is_some_and(crate::player::locale::supported) => {
                         key
                     }
-                    "loop" if matches!(value.as_str(), Some("off" | "one" | "all")) => key,
+                    "loop" if matches!(value.as_str(), Some("off" | "one" | "all" | "through")) => {
+                        key
+                    }
+                    "shuffle" if value.is_boolean() => key,
                     _ => return Err("Unsupported setting or value".into()),
                 };
                 self.controller

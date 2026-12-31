@@ -4,7 +4,7 @@ mod extensions;
 #[cfg(windows)]
 pub(crate) use extensions::SUPPORTED_MEDIA_EXTENSIONS;
 pub(crate) use extensions::is_supported_media_path;
-mod sort;
+pub(crate) mod sort;
 pub(crate) use sort::natural_name_key;
 #[cfg(test)]
 mod startup;

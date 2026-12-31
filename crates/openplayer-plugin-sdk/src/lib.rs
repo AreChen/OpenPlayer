@@ -40,6 +40,10 @@ pub use sessions::*;
 mod view;
 #[cfg(feature = "manifest")]
 pub use view::*;
+#[cfg(feature = "queue")]
+mod queue;
+#[cfg(feature = "queue")]
+pub use queue::*;
 
 #[cfg(feature = "manifest")]
 mod catalog;

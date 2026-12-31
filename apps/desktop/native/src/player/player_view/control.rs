@@ -2,6 +2,7 @@
 mod extensions;
 mod media;
 pub(super) mod plans;
+mod queue;
 mod themes;
 mod tools;
 use super::PlayerView;

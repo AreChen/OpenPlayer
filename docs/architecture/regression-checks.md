@@ -1,6 +1,7 @@
 # Native player checks
 
-- **Linux NVDEC and VC-1.** On NVIDIA, play [the public VC-1 sample](https://samples.ffmpeg.org/V-codecs/WVC1/FlightSimX_720p60_51_15Mbps.wmv) with hardware decoding on. Check moving frames against software decoding. The AppImage should use `nvdec-copy` without green lines. With an older distribution FFmpeg (6 or 7), VC-1 should use software decoding. Open an H.264 video next and confirm that hardware decoding is still enabled.
+- **Linux NVDEC and VC-1.** With the default renderer on NVIDIA, play [the public VC-1 sample](https://samples.ffmpeg.org/V-codecs/WVC1/FlightSimX_720p60_51_15Mbps.wmv) after following the [untrusted media checks](#untrusted-media). Check moving frames against software decoding. The AppImage should use `nvdec-copy` without green lines. With an older distribution FFmpeg (6 or 7), VC-1 should use software decoding. Open an H.264 video next and confirm that hardware decoding is still enabled.
+- **Linux Vulkan.** For the experimental Intel VA-API and NVIDIA NVDEC options, follow the [native GPU checks](linux-vulkan.md). Verify the selected decoder separately from the renderer and the DMA-BUF path.
 
 Run the Rust tests and Clippy on each target. Use a disposable OS account or profile when validating installation and file associations. The [package workflow](../../.github/workflows/package-validation.yml) exercises installed copies and records evidence for the candidate binaries.
 

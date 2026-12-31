@@ -459,6 +459,36 @@ impl PlayerView {
             json!(3),
             Options(delays),
         );
+        #[cfg(windows)]
+        {
+            let mut devices = vec![OptionItem::new(json!(""), ui.label("playbackGpu.auto"))];
+            devices.extend(
+                self.video_devices
+                    .iter()
+                    .map(|ad| OptionItem::new(json!(ad.key), ad.label.clone())),
+            );
+            if let Some(key) = &ui.playback_gpu
+                && !self.video_devices.iter().any(|d| &d.key == key)
+            {
+                devices.push(OptionItem::new(json!(key), ui.label("playbackGpu.missing")));
+            }
+            native(
+                Playback,
+                "playbackGpu.device",
+                "windowsPlaybackGpu",
+                json!(ui.playback_gpu.as_deref().unwrap_or_default()),
+                json!(""),
+                Options(devices),
+            );
+            native(
+                Playback,
+                "playbackGpu.vulkan",
+                "windowsVulkanVideo",
+                json!(ui.vulkan_video),
+                json!(false),
+                Switch,
+            );
+        }
         for (id, flag, initial) in [
             ("timelinePreview", ui.timeline_preview, true),
             #[cfg(target_os = "linux")]

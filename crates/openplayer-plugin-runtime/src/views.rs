@@ -8,7 +8,14 @@ use wasmi::{ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 
-fn validate_confirmation_host(response: &ViewResponse, api: u32, minimum: &str) -> Result<()> {
+fn validate_view_host(response: &ViewResponse, api: u32, minimum: &str) -> Result<()> {
+    if matches!(response.command, Some(ViewCommand::Queue { .. })) {
+        ensure!(
+            api == API_VERSION_3
+                && semver::Version::parse(minimum)? >= semver::Version::new(4, 2, 0),
+            "queue commands require API 3 and a 4.2 view"
+        );
+    }
     if response.components.iter().any(|component| {
         matches!(
             component,
@@ -375,7 +382,7 @@ impl PluginRegistry {
         response
             .validate(&request, permissions)
             .map_err(anyhow::Error::msg)?;
-        validate_confirmation_host(&response, manifest.api_version, &view.minimum_host_version)?;
+        validate_view_host(&response, manifest.api_version, &view.minimum_host_version)?;
         if let Some(ViewCommand::CallCapability { request: call }) = &response.command {
             ensure!(
                 local_caller(manifest, &call.capability)
@@ -449,11 +456,27 @@ mod tests {
     fn only_new_buttons_require_a_4_0_view() {
         let mut response = ViewResponse::default();
         response.button("open", "Open", false);
-        assert!(validate_confirmation_host(&response, 2, "2.4.0").is_ok());
+        assert!(validate_view_host(&response, 2, "2.4.0").is_ok());
         response.confirm_button("remove", "Remove", "Remove this item?");
-        assert!(validate_confirmation_host(&response, 2, "4.0.0").is_err());
-        assert!(validate_confirmation_host(&response, 3, "3.10.5").is_err());
-        assert!(validate_confirmation_host(&response, 3, "4.0.0").is_ok());
+        assert!(validate_view_host(&response, 2, "4.0.0").is_err());
+        assert!(validate_view_host(&response, 3, "3.10.5").is_err());
+        assert!(validate_view_host(&response, 3, "4.0.0").is_ok());
+    }
+
+    #[test]
+    fn queue_rejects_downgraded_view_even_if_other_views_support_it() {
+        let response = ViewResponse {
+            command: Some(ViewCommand::Queue {
+                request: openplayer_plugin_sdk::QueueRequest::List {
+                    offset: 0,
+                    upcoming: false,
+                },
+            }),
+            ..Default::default()
+        };
+        assert!(validate_view_host(&response, 2, "4.2.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.1.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.2.0").is_ok());
     }
 
     #[test]

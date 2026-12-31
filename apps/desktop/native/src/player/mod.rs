@@ -23,6 +23,7 @@ mod panels;
 mod picture;
 mod player_view;
 mod plugin_open;
+mod queue_sort;
 #[cfg(windows)]
 mod remote_gpu;
 mod search;
@@ -40,6 +41,8 @@ mod video;
 #[cfg(unix)]
 #[path = "video_unix.rs"]
 mod video;
+#[cfg(windows)]
+mod video_devices;
 mod widgets;
 #[cfg(windows)]
 mod window_corners;
@@ -267,13 +270,17 @@ fn run_player() -> Result<()> {
     let preference = remote_gpu::Preference::for_remote_session();
     let stream = startup_stream(&options.media);
     #[cfg(windows)]
+    let video_adapter = options.adapter.or_else(|| controller.preferred_adapter());
+    #[cfg(not(windows))]
+    let video_adapter = options.adapter;
+    #[cfg(windows)]
     let preparation = (resuming || !options.media.is_empty()).then(|| {
         let file = if resuming || stream.is_some() {
             None
         } else {
             controller.startup_file(&options.media)
         };
-        video::PreparedVideo::start_with_file(options.adapter, stream.is_none(), file)
+        video::PreparedVideo::start_with_file(video_adapter, stream.is_none(), file)
     });
     #[cfg(unix)]
     let preparation = (resuming || !options.media.is_empty())
@@ -356,7 +363,7 @@ fn run_player() -> Result<()> {
                 .detach();
                 cx.new(|cx| {
                     let mut player = PlayerView::new(
-                        options.adapter,
+                        video_adapter,
                         controller,
                         platform,
                         options.update_smoke,

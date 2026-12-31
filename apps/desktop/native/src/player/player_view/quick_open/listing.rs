@@ -4,7 +4,10 @@ use gpui::SharedString;
 
 use super::{QuickOpenMode, is_dot_named, is_supported_media_path, previews::is_video_file};
 use crate::{
-    media_paths::natural_name_key,
+    media_paths::{
+        natural_name_key,
+        sort::{episode_key, pinyin_key, smart_name_key},
+    },
     player::browser_options::{BrowserOptions, Category, Sort, SortBy},
 };
 
@@ -227,15 +230,17 @@ impl Listing {
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum SortValue {
     Name,
+    Episode(Option<(u32, u32)>),
     Type(EntryKind, String),
     Modified(Option<SystemTime>),
     Size(Option<u64>),
 }
 
-fn sort_entries(entries: &mut [Entry], sort: Sort) {
+pub(super) fn sort_entries(entries: &mut [Entry], sort: Sort) {
     let key = |entry: &Entry| {
         let value = match sort.by {
-            SortBy::Name => SortValue::Name,
+            SortBy::Name | SortBy::Smart | SortBy::Pinyin => SortValue::Name,
+            SortBy::Episode => SortValue::Episode(episode_key(&entry.name)),
             SortBy::Type => SortValue::Type(
                 entry.kind,
                 entry
@@ -250,8 +255,18 @@ fn sort_entries(entries: &mut [Entry], sort: Sort) {
         };
         (
             entry.kind != EntryKind::Folder,
-            matches!(value, SortValue::Modified(None) | SortValue::Size(None)),
-            (value, natural_name_key(&entry.name)),
+            matches!(
+                value,
+                SortValue::Modified(None) | SortValue::Size(None) | SortValue::Episode(None)
+            ),
+            (
+                value,
+                match sort.by {
+                    SortBy::Smart | SortBy::Episode => smart_name_key(&entry.name),
+                    SortBy::Pinyin => pinyin_key(&entry.name),
+                    _ => natural_name_key(&entry.name),
+                },
+            ),
         )
     };
     if sort.descending {
