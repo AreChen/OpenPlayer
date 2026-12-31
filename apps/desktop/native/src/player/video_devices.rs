@@ -1,42 +1,19 @@
 //! DXGI indices are short-lived. Save the PCI address and device identity,
 //! resolve again on launch, and keep the CLI override authoritative.
 use super::player_view::PlayerView;
+// The worker outputs D3D11 textures regardless of the selected decoder.
+pub(super) const VULKAN_DECODE: &str = "vulkan-copy,d3d11va,auto-safe";
 use gpui::Context;
-use std::sync::LazyLock;
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory2,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory2,
 };
-use windows::core::Interface;
 use windows_sys::{Wdk::Graphics::Direct3D::*, Win32::Foundation::LUID};
-
-const VULKAN_DECODE: &str = "vulkan-copy,d3d11va,auto-safe";
-const VULKAN_WITHOUT_HEVC: &str = "h264-vulkan-copy,av1-vulkan-copy,d3d11va,auto-safe";
-
-// UHD 770 driver 32.0.101.7088 can hang between concatenated HEVC segments.
-// A decoder crash cannot trigger mpv's ordinary initialization fallback.
-fn avoid_vulkan_hevc(vendor: u32, device: u32, version: impl FnOnce() -> Option<i64>) -> bool {
-    (vendor, device) == (0x8086, 0xa780) && version() == Some((32_i64 << 48) | (101 << 16) | 7088)
-}
-
-pub(super) fn vulkan_decode() -> &'static str {
-    // libmpv chooses its Vulkan device independently of the DXGI output.
-    // Probe once on opt-in, including when the display is on another GPU.
-    static POLICY: LazyLock<&str> = LazyLock::new(|| {
-        if devices().iter().any(|d| d.avoid_vulkan_hevc) {
-            VULKAN_WITHOUT_HEVC
-        } else {
-            VULKAN_DECODE
-        }
-    });
-    *POLICY
-}
 
 #[derive(Clone, Debug)]
 pub(super) struct Adapter {
     pub key: String,
     pub label: String,
     pub index: u32,
-    avoid_vulkan_hevc: bool,
 }
 
 fn address(luid: LUID) -> Option<String> {
@@ -109,15 +86,7 @@ pub(super) fn devices() -> Vec<Adapter> {
         }
         let name = String::from_utf16_lossy(&desc.Description);
         let label = format!("{} · {bus}", name.trim_end_matches('\0'));
-        out.push(Adapter {
-            key,
-            label,
-            index,
-            avoid_vulkan_hevc: avoid_vulkan_hevc(desc.VendorId, desc.DeviceId, || {
-                // SAFETY: the adapter is live and the interface ID is static.
-                unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }.ok()
-            }),
-        });
+        out.push(Adapter { key, label, index });
     }
     out
 }
@@ -147,17 +116,6 @@ impl PlayerView {
 
 #[cfg(test)]
 #[test]
-fn hevc_workaround_is_limited_to_the_reproduced_driver() {
-    let driver = 0x0020_0000_0065_1bb0;
-    assert!(avoid_vulkan_hevc(0x8086, 0xa780, || Some(driver)));
-    assert!(!avoid_vulkan_hevc(0x8086, 0xa780, || Some(driver + 1)));
-    assert!(!avoid_vulkan_hevc(0x8086, 0x56a0, || unreachable!()));
-    assert!(!avoid_vulkan_hevc(0x10de, 0xa780, || unreachable!()));
-    assert!(!avoid_vulkan_hevc(0x8086, 0xa780, || None));
-}
-
-#[cfg(test)]
-#[test]
 fn reject_sentinel_address_on_a_mirrored_display() {
     let pci = |bus, device, function| {
         pci_address(D3DKMT_ADAPTERADDRESS {
@@ -180,7 +138,6 @@ fn reject_sentinel_address_on_a_mirrored_display() {
 fn physical_video_adapter_roundtrip() {
     let devices = devices();
     assert!(!devices.is_empty());
-    eprintln!("Vulkan Video policy: {}", vulkan_decode());
     for d in devices {
         eprintln!("DXGI {} {} {}", d.index, d.key, d.label);
         assert_eq!(resolve(Some(&d.key)), Some(d.index));

@@ -642,7 +642,7 @@ fn isolated_render_resize_seek_and_exit() -> Result<()> {
 fn isolated_vulkan_video_decode() -> Result<()> {
     verify_isolated_render(
         None,
-        super::video_devices::vulkan_decode(),
+        super::video_devices::VULKAN_DECODE,
         Some("vulkan-copy"),
     )
 }

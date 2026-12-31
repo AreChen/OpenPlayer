@@ -904,7 +904,7 @@ impl Controller {
                         && let Some(mpv) = &self.mpv
                     {
                         let hwdec = if enabled {
-                            crate::player::video_devices::vulkan_decode()
+                            crate::player::video_devices::VULKAN_DECODE
                         } else {
                             openplayer_backend_mpv::AUTO_HWDEC
                         };
