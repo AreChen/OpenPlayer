@@ -1,5 +1,9 @@
 # Playback measurements
 
+[4.3.0 compared with 4.2.0](4.3.0.md) covers playback on all three platforms, Windows effects, the setup wizard and desktop thumbnail checks.
+
+[Vulkan rendering on Windows and Linux](vulkan-renderer.md) compares adapter selection, memory use and frame processing, including neural rendering and frame generation.
+
 [Windows 4.1.0](windows-4.1.0.md) · [Linux 4.1.0](linux-4.1.0.md) · [Linux Vulkan and DMA-BUF](linux-vulkan-4.1.0.md) · [Apple Silicon 4.1.0](macos-4.1.0.md) · [Apple Silicon 4.0.0 investigation](macos-4.0.0.md)
 
 ## Comparing two Windows packages

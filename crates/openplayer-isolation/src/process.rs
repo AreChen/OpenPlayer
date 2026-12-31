@@ -199,15 +199,33 @@ fn environment(descriptor: &str, runtime: &Path) -> Result<(Vec<u16>, Vec<u16>)>
 pub(super) fn launch(
     role: Role,
     harness: bool,
+    shell_root: Option<&Path>,
     input: BorrowedHandle<'_>,
     output: BorrowedHandle<'_>,
 ) -> Result<Process> {
-    let exe = std::env::current_exe()?;
-    let dll = runtime()?;
+    let (exe, dll) = if let Some(root) = shell_root {
+        ensure!(
+            root.is_absolute()
+                && role == Role::Preview
+                && !harness
+                && access_mode() == AccessMode::Sandbox,
+            "shell previews require the isolated preview role"
+        );
+        (
+            root.join("openplayer-desktop.exe"),
+            root.join("libmpv-2.dll"),
+        )
+    } else {
+        (std::env::current_exe()?, runtime()?)
+    };
     // Serialize ACL merges across concurrent preview decoders. Installed files
     // under Program Files may already be executable without WRITE_DAC.
     static READY: Mutex<Vec<Role>> = Mutex::new(Vec::new());
-    let sid = if access_mode() == AccessMode::Sandbox {
+    let sid = if shell_root.is_some() {
+        // Explorer only consumes the profile prepared by setup or the player.
+        // A COM call may never grant permissions or change application files.
+        Some(Sid::new(Role::Preview)?)
+    } else if access_mode() == AccessMode::Sandbox {
         let mut done = READY.lock().unwrap();
         Some(if done.contains(&role) {
             Sid::new(role)?

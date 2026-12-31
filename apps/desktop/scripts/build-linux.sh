@@ -47,6 +47,10 @@ install -Dm755 "$target/release/openplayer-desktop" "$tree/usr/bin/openplayer-de
 install -Dm644 "$icon" "$tree/usr/share/icons/hicolor/128x128/apps/openplayer.png"
 install -Dm644 LICENSE "$tree/usr/share/doc/open-player/copyright"
 install -Dm644 NOTICE "$tree/usr/share/doc/open-player/NOTICE"
+# A per-user opt-in. A system-wide handler can shadow desktop-specific
+# thumbnailers or be launched inside an incompatible second sandbox.
+thumbnailer=dev.openplayer.app.thumbnailer
+install -Dm644 "apps/desktop/native/$thumbnailer" "$tree/usr/share/doc/open-player/examples/$thumbnailer"
 install -Dm644 "apps/desktop/native/$desktop" "$tree/usr/share/applications/$desktop"
 install -Dm644 "apps/desktop/native/$mime" "$tree/usr/share/mime/packages/$mime"
 desktop-file-validate "$tree/usr/share/applications/$desktop"
@@ -75,6 +79,7 @@ install -Dm644 "$tree/usr/share/mime/packages/$mime" "$appdir/usr/share/mime/pac
 install -Dm755 "$target/release/openplayer-mcp" "$appdir/usr/bin/openplayer-mcp"
 install -Dm644 "$tree/usr/share/doc/open-player/copyright" "$appdir/usr/share/doc/open-player/copyright"
 install -Dm644 "$tree/usr/share/doc/open-player/NOTICE" "$appdir/usr/share/doc/open-player/NOTICE"
+install -Dm644 "$tree/usr/share/doc/open-player/examples/$thumbnailer" "$appdir/usr/share/doc/open-player/examples/$thumbnailer"
 runtime="${OPENPLAYER_APPIMAGE_RUNTIME:-$work/runtime}"
 if [[ -z "${OPENPLAYER_APPIMAGE_RUNTIME:-}" ]]; then
   bash apps/desktop/scripts/build-media-runtime.sh "$runtime"

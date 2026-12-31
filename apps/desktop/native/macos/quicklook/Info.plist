@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>dev.openplayer.desktop.thumbnail</string>
+    <key>CFBundleName</key><string>OpenPlayer MKV Thumbnails</string>
+    <key>CFBundleExecutable</key><string>Thumbnail</string>
+    <key>CFBundlePackageType</key><string>XPC!</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>NSExtension</key><dict>
+        <key>NSExtensionPointIdentifier</key><string>com.apple.quicklook.thumbnail</string>
+        <key>NSExtensionPrincipalClass</key><string>OPThumbnail</string>
+        <key>NSExtensionAttributes</key><dict>
+            <key>QLSupportedContentTypes</key><array><string>org.matroska.mkv</string></array>
+        </dict>
+    </dict>
+</dict></plist>

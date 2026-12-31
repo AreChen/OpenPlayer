@@ -173,7 +173,7 @@ fn scan(shared: Arc<Mutex<ScanState>>) {
         let saved = request
             .store
             .filter(|path| !cancelled() && path.is_file())
-            .and_then(|path| PlaybackStore::open(path).ok())
+            .and_then(|path| PlaybackStore::open_read(&path).ok())
             .and_then(|db| db.media_settings(&request.path).ok())
             .filter(|saved| saved.has_subtitle_track_selection)
             .map(|saved| saved.subtitle_track_id);

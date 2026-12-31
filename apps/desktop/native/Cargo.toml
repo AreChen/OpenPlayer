@@ -74,6 +74,7 @@ gpui-platform = { package = "gpui-fast-platform", version = "=0.1.24", default-f
 libc = "0.2"
 security-framework = "3"
 objc2 = "0.6"
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVBuffer", "CVPixelBuffer"] }
 objc2-core-foundation = {version = "0.3", default-features=false, features=["CFCGTypes","objc2"]}
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSProcessInfo"] }
 gpui-apple = { package = "gpui-fast-apple", version = "=0.1.24", default-features = false }

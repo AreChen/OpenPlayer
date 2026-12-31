@@ -18,7 +18,7 @@ use windows_sys::Win32::{UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_S
 #[cfg(target_os = "linux")]
 use super::preferences::HIGH_PRECISION_COLOR;
 #[cfg(windows)]
-use super::preferences::{PLAYBACK_GPU, VULKAN_VIDEO};
+use super::preferences::{PLAYBACK_GPU, VULKAN_RENDERER, VULKAN_VIDEO};
 use super::{
     Controller,
     preferences::{
@@ -186,6 +186,7 @@ impl Controller {
         {
             self.ui.playback_gpu = stored.get(PLAYBACK_GPU).cloned();
             self.ui.vulkan_video = stored.get(VULKAN_VIDEO).is_some_and(|v| v == "true");
+            self.ui.vulkan_renderer = stored.get(VULKAN_RENDERER).is_some_and(|v| v == "true");
         }
         self.ui.hide_delay =
             hide_delay(stored.get(HIDE_DELAY).and_then(|s| s.parse().ok())).unwrap_or(3);
@@ -892,6 +893,17 @@ impl Controller {
                     self.ui.high_precision_color = enabled;
                     self.preferences
                         .set(HIGH_PRECISION_COLOR, enabled.then(|| "true".into()));
+                    self.schedule_settings();
+                }
+            }
+            #[cfg(windows)]
+            VULKAN_RENDERER => {
+                if let Some(enabled) = value.as_bool()
+                    && self.ui.vulkan_renderer != enabled
+                {
+                    self.ui.vulkan_renderer = enabled;
+                    self.preferences
+                        .set(VULKAN_RENDERER, enabled.then(|| "true".into()));
                     self.schedule_settings();
                 }
             }

@@ -25,6 +25,11 @@ enum Request {
     #[cfg(test)]
     Stall,
     Probe(Input),
+    #[cfg(windows)]
+    ShellThumbnail {
+        bytes: u64,
+        edge: usize,
+    },
     Create(usize, usize),
     Filter(String),
     Begin(Input, String),
@@ -217,6 +222,21 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
                 let source = input.receive()?;
                 let info = inspect_input(&source.0, "protocol_whitelist=file").ok();
                 io.send(&info)?;
+            }
+            #[cfg(windows)]
+            Request::ShellThumbnail { bytes, edge } => {
+                use openplayer_isolation::{AccessMode, access_mode, thumbnail};
+                ensure!(
+                    access_mode() == AccessMode::Sandbox && decoder.is_none() && lease.is_none(),
+                    "Shell thumbnails require a fresh isolated worker"
+                );
+                thumbnail::validate(bytes, edge)?;
+                let stream = thumbnail::Stream::new(io, bytes)?;
+                let source = Lease::for_thumbnail(stream)?;
+                // Shut down all demuxer callbacks before the final reply.
+                let frame = crate::player::shell_thumbnail::sample(&source.0, edge)?;
+                drop(source);
+                return thumbnail::finish(io, edge, &frame);
             }
             Request::Create(w, h) => {
                 decoder = SoftwareDecoder::new(w, h);

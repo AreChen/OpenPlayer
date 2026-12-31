@@ -911,6 +911,16 @@ async fn exercise(
                 .await;
         }
         let first = sample(window, cx)?;
+        if cycles > 0 && !first.ready {
+            // A minimized or cloaked window can suspend presentation while
+            // audio advances. Don't report that as six seconds of GPU stalls.
+            let (visible, loaded, advancing) = window.update(cx, |v, w, _| {
+                (w.visibility().is_visible(), v.ui.loaded, v.ui.advancing)
+            })?;
+            anyhow::bail!(
+                "{name} not ready after {cycles} full-screen cycles: visible={visible}, loaded={loaded}, advancing={advancing}, {first:?}"
+            );
+        }
         let trace_sources =
             std::env::var_os("OPENPLAYER_TEST_SOURCE_GAPS").is_some_and(|v| v == "1");
         if trace_sources {

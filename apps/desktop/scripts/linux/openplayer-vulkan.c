@@ -7,21 +7,11 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <mpv/render_gl.h>
-#include "options/m_config.h"
-#include "osdep/timer.h"
-#include "video/out/gpu/libmpv_gpu.h"
-#include "video/out/placebo/ra_pl.h"
-#include "video/out/placebo/utils.h"
-#include "video/out/vulkan/context.h"
-#include "video/out/vulkan/utils.h"
-
-extern const struct m_sub_options vulkan_conf;
-
+#include "openplayer-offscreen.h"
 // Must match crates/openplayer-renderer/src/vulkan.rs. The descriptor belongs
 // to the worker. libplacebo duplicates it on import. No pointers cross IPC.
-#define TARGET_PARAM 0x4f50
-#define DEVICE_PARAM 0x4f51
-#define AUTO_PARAM 0x4f52
+#define CAPABILITIES_PARAM 0x4f53
+#define IMPORT_DMA_BUF (1u << 0)
 struct frame {
     uint32_t width, height, slot;
     int32_t fd, status;
@@ -67,35 +57,17 @@ static int init(struct libmpv_gpu_context *ctx, mpv_render_param *params)
     struct offscreen *p = ctx->priv = talloc_zero(NULL, struct offscreen);
     p->drm.fd = p->drm.render_fd = -1;
     struct mpvk_ctx *vk = &p->vk;
-    struct ra_ctx *ra = ctx->ra_ctx = talloc_zero(p, struct ra_ctx);
-    ra->global = ctx->global;
-    ra->log = ctx->log;
-    vk->pllog = mppl_log_create(p, ctx->log);
-    if (!vk->pllog)
+    if (!open_instance(ctx, vk) ||
+        !open_device(ctx, vk, mp_get_config_group(p, ctx->global, &vulkan_conf)))
         return MPV_ERROR_UNSUPPORTED;
-    vk->vkinst = pl_vk_inst_create(vk->pllog, pl_vk_inst_params());
-    if (!vk->vkinst)
-        return MPV_ERROR_UNSUPPORTED;
-    // Keep mpv's existing Vulkan Video features and queue selection, without
-    // creating a surface or granting the worker access to a display socket.
-    vk->vulkan = mppl_create_vulkan(mp_get_config_group(p, ctx->global, &vulkan_conf),
-                                   vk->vkinst, vk->pllog, VK_NULL_HANDLE, false);
-    if (!vk->vulkan)
-        return MPV_ERROR_UNSUPPORTED;
-    vk->gpu = vk->vulkan->gpu;
     p->format = pl_find_named_fmt(vk->gpu, "bgra8");
     const uint32_t need = PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_BLITTABLE |
                           PL_FMT_CAP_HOST_READABLE;
-    if (!(vk->gpu->import_caps.buf & PL_HANDLE_DMA_BUF) || !p->format ||
-        (p->format->caps & need) != need)
+    if (!p->format || (p->format->caps & need) != need)
         return MPV_ERROR_UNSUPPORTED;
     unsigned char *device = get_mpv_render_param(params, DEVICE_PARAM, NULL);
-    VkPhysicalDeviceDriverProperties driver = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
-    };
     VkPhysicalDeviceDrmPropertiesEXT drm = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT,
-        .pNext = &driver,
     };
     VkPhysicalDeviceIDProperties ids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
@@ -106,18 +78,16 @@ static int init(struct libmpv_gpu_context *ctx, mpv_render_param *params)
         .pNext = &ids,
     };
     vkGetPhysicalDeviceProperties2(vk->vulkan->phys_device, &props);
-    const int *automatic = get_mpv_render_param(params, AUTO_PARAM, NULL);
-    if (automatic && *automatic && driver.driverID != VK_DRIVER_ID_MESA_RADV)
-        return MPV_ERROR_UNSUPPORTED;
+    // GPU rendering and external buffer import are independent. The host
+    // can always request a bounded BGRA transfer to its sealed memory.
+    uint32_t *caps = get_mpv_render_param(params, CAPABILITIES_PARAM, NULL);
+    if (caps)
+        *caps = (vk->gpu->import_caps.buf & PL_HANDLE_DMA_BUF) ? IMPORT_DMA_BUF : 0;
     if (device) {
         memcpy(device, ids.deviceUUID, VK_UUID_SIZE);
         memcpy(device + VK_UUID_SIZE, ids.driverUUID, VK_UUID_SIZE);
     }
-    ra->ra = ra_create_pl(vk->gpu, ctx->log);
-    if (!ra->ra)
-        return MPV_ERROR_UNSUPPORTED;
-    ra_add_native_resource(ra->ra, "openplayer-vulkan", vk);
-    attach_render_node(p, ra->ra, &drm);
+    attach_render_node(p, ctx->ra_ctx->ra, &drm);
     return 0;
 }
 
@@ -126,9 +96,7 @@ static int wrap(struct libmpv_gpu_context *ctx, mpv_render_param *params,
 {
     struct offscreen *p = ctx->priv;
     struct frame *f = get_mpv_render_param(params, TARGET_PARAM, NULL);
-    if (!f || !f->width || !f->height || f->width > 16384 || f->height > 16384 ||
-        (uint64_t) f->width * f->height > 128 * 1024 * 1024 ||
-        f->slot >= MP_ARRAY_SIZE(p->buffers))
+    if (!f || !valid_size(f->width, f->height) || f->slot >= MP_ARRAY_SIZE(p->buffers))
         return MPV_ERROR_INVALID_PARAMETER;
     // mpv queries the target size and wraps the same target again to draw.
     if (!f->status) {
@@ -147,6 +115,8 @@ static int wrap(struct libmpv_gpu_context *ctx, mpv_render_param *params,
             for (int i = 0; i < MP_ARRAY_SIZE(p->buffers); ++i)
                 pl_buf_destroy(gpu, &p->buffers[i]);
         } else if (f->fd >= 0) {
+            if (!(gpu->import_caps.buf & PL_HANDLE_DMA_BUF))
+                return MPV_ERROR_UNSUPPORTED;
             off_t capacity = lseek(f->fd, 0, SEEK_END);
             if (capacity < (off_t)size || capacity > 512 * 1024 * 1024)
                 return MPV_ERROR_INVALID_PARAMETER;
@@ -208,11 +178,8 @@ static void destroy(struct libmpv_gpu_context *ctx)
         for (int i = 0; i < MP_ARRAY_SIZE(p->buffers); ++i)
             pl_buf_destroy(vk->gpu, &p->buffers[i]);
         pl_tex_destroy(vk->gpu, &p->color);
-        if (ctx->ra_ctx->ra)
-            ctx->ra_ctx->ra->fns->destroy(ctx->ra_ctx->ra);
     }
-    pl_vulkan_destroy(&vk->vulkan);
-    mpvk_uninit(vk);
+    close_device(ctx, vk);
     if (p->drm.render_fd >= 0)
         close(p->drm.render_fd);
     // libmpv_gpu owns and frees ctx->priv after this callback.

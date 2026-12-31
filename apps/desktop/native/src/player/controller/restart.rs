@@ -97,6 +97,7 @@ impl Controller {
     pub(in crate::player) fn flush_for_restart(&mut self) {
         self.persist_history();
         self.history_writer.flush();
+        self.preferences.finish_directory();
         self.flush_settings();
     }
 

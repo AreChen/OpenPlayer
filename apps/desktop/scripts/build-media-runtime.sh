@@ -2,7 +2,7 @@
 # Shared libraries for the AppImage. The deb uses system libmpv.
 set -euo pipefail
 prefix=$1
-sources=$(cd "$(dirname "$0")" && pwd)/linux
+sources=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$prefix/lib/pkgconfig" "$prefix/include"
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
@@ -27,10 +27,7 @@ meson_install() {
   ninja -C "$project-build" -j "$jobs" install
 }
 
-source_tree https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz \
-  1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 ffmpeg
-source_tree https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.42.0 \
-  bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd mpv
+source "$sources/vulkan/sources.sh"
 source_tree https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.387.0 \
   f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5 placebo
 source_tree https://codeload.github.com/fastfloat/fast_float/tar.gz/refs/tags/v8.1.0 \
@@ -44,13 +41,7 @@ case "$(uname -s)-$(uname -m)" in
     make -C headers PREFIX="$prefix" install
     # VC-1 skipped pictures can be a single byte. They cannot already contain
     # a four-byte start code. Recheck this patch on the next FFmpeg update.
-    patch --batch --fuzz=0 -d ffmpeg -p1 <<'PATCH'
---- a/libavcodec/nvdec_vc1.c
-+++ b/libavcodec/nvdec_vc1.c
-@@ -130 +130 @@
--    marker_size = (size >= sizeof(marker) && AV_RB32(buffer) != marker) ? sizeof(marker) : 0;
-+    marker_size = (size < sizeof(marker) || AV_RB32(buffer) != marker) ? sizeof(marker) : 0;
-PATCH
+    patch --batch --fuzz=0 -d ffmpeg -p1 < "$sources/vulkan/nvdec-vc1.patch"
     ff_opts=(--disable-programs --enable-gnutls --enable-ffnvcodec --enable-nvdec --enable-nvenc --enable-cuvid
       --enable-vaapi --enable-libdrm --enable-libopus --enable-libvpx --enable-libvorbis
       --enable-libmp3lame --enable-libass --enable-libsoxr --enable-libxml2)
@@ -82,10 +73,11 @@ if [[ ${OPENPLAYER_BUILD_VULKAN:-1} == 1 ]]; then
   export PKG_CONFIG_PATH="$sdk/lib/pkgconfig:$PKG_CONFIG_PATH"
   pkg-config --print-errors --exists 'vulkan >= 1.4.309' glslang
   # FFmpeg 9.1 requests device-maximum video sessions even for small
-  # pictures. Restrict the change to RADV and SPS-sized frame pools.
-  patch --batch --fuzz=0 -d ffmpeg -p1 < "$sources/ffmpeg-vulkan-extent.patch"
-  patch --batch --fuzz=0 -d mpv -p1 < "$sources/mpv-vulkan.patch"
-  cp "$sources/openplayer-vulkan.c" mpv/video/out/vulkan/openplayer.c
+  # pictures. Bound SPS-sized pools within the selected profile limits.
+  patch --batch --fuzz=0 -d ffmpeg -p1 < "$sources/vulkan/ffmpeg-vulkan-extent.patch"
+  patch --batch --fuzz=0 -d mpv -p1 < "$sources/vulkan/mpv-vulkan.patch"
+  cp "$sources/vulkan/offscreen.h" mpv/video/out/vulkan/openplayer-offscreen.h
+  cp "$sources/linux/openplayer-vulkan.c" mpv/video/out/vulkan/openplayer.c
   # A workstation with libmpv-dev may pull in optional backends absent from
   # the release image. Match its native FFmpeg HTTPS and audio backends.
   # GPUI owns Wayland. libmpv uses the render node, never its own display.

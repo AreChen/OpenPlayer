@@ -26,7 +26,13 @@ pub struct Input {
     suffix: String,
 }
 
-static ACTIVE: LazyLock<Mutex<HashMap<CString, Arc<File>>>> = LazyLock::new(Default::default);
+enum Source {
+    Local(File),
+    #[cfg(windows)]
+    Shell(openplayer_isolation::thumbnail::Stream),
+}
+
+static ACTIVE: LazyLock<Mutex<HashMap<CString, Arc<Source>>>> = LazyLock::new(Default::default);
 
 pub struct Lease(pub CString);
 
@@ -62,15 +68,26 @@ impl Input {
     /// Child only. The input was duplicated into this process by the broker
     /// and is consumed exactly once. No requests originate from the media.
     pub fn receive(self) -> Result<Lease> {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
         #[cfg(windows)]
         let file = unsafe { File::from_raw_handle(self.handle as _) };
         #[cfg(unix)]
         let file = openplayer_isolation::receive_file(self.handle)?;
         ensure!(file.metadata()?.is_file(), "invalid media handle");
-        let shared = Arc::new(file);
+        Lease::register(Source::Local(file), &self.suffix)
+    }
+}
+
+impl Lease {
+    #[cfg(windows)]
+    pub fn for_thumbnail(stream: openplayer_isolation::thumbnail::Stream) -> Result<Self> {
+        Self::register(Source::Shell(stream), "bin")
+    }
+
+    fn register(source: Source, suffix: &str) -> Result<Self> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        let shared = Arc::new(source);
         let key = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let url = CString::new(format!("oplocal://media/{key}.{}", self.suffix))?;
+        let url = CString::new(format!("oplocal://media/{key}.{suffix}"))?;
         ACTIVE
             .lock()
             .ok()
@@ -81,7 +98,7 @@ impl Input {
 }
 
 struct Cursor {
-    shared: Arc<File>,
+    shared: Arc<Source>,
     position: u64,
 }
 
@@ -137,8 +154,9 @@ unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
     let Ok(offset) = libc::off_t::try_from(cursor.position) else {
         return -1;
     };
+    let Source::Local(file) = &*cursor.shared;
     loop {
-        let n = unsafe { libc::pread(cursor.shared.as_raw_fd(), data.cast(), len, offset) };
+        let n = unsafe { libc::pread(file.as_raw_fd(), data.cast(), len, offset) };
         if n >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             return n as i64;
         }
@@ -151,6 +169,18 @@ unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
         Foundation::ERROR_HANDLE_EOF,
         Storage::FileSystem::ReadFile,
         System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0},
+    };
+    let file = match &*cursor.shared {
+        Source::Local(file) => file,
+        Source::Shell(stream) => {
+            let Ok(block) = stream.read(cursor.position, len) else {
+                return -1;
+            };
+            // SAFETY: the read result is bounded by len. The decoder owns
+            // that many writable bytes, disjoint from this temporary block.
+            unsafe { std::ptr::copy_nonoverlapping(block.as_ptr(), data.cast(), block.len()) };
+            return block.len() as i64;
+        }
     };
     let mut at = OVERLAPPED {
         Anonymous: OVERLAPPED_0 {
@@ -167,7 +197,7 @@ unsafe fn read_at(cursor: &Cursor, data: *mut c_char, len: usize) -> i64 {
     // cursor relies on the shared file pointer, even across concurrent opens.
     if unsafe {
         ReadFile(
-            cursor.shared.as_raw_handle(),
+            file.as_raw_handle(),
             data.cast(),
             len as u32,
             &mut n,
@@ -193,7 +223,11 @@ unsafe extern "C" fn seek(cookie: *mut c_void, at: i64) -> i64 {
 
 unsafe extern "C" fn size(cookie: *mut c_void) -> i64 {
     let cursor = unsafe { &*cookie.cast::<Cursor>() };
-    cursor.shared.metadata().map_or(-1, |m| m.len() as i64)
+    match &*cursor.shared {
+        Source::Local(file) => file.metadata().map_or(-1, |m| m.len() as i64),
+        #[cfg(windows)]
+        Source::Shell(stream) => stream.bytes as i64,
+    }
 }
 
 unsafe extern "C" fn close(cookie: *mut c_void) {
@@ -223,7 +257,7 @@ fn reopened_inputs_read_independently() {
     #[cfg(target_os = "linux")]
     let mut broker = file.try_clone().unwrap();
     file.seek(SeekFrom::Start(3)).unwrap();
-    let shared = Arc::new(file);
+    let shared = Arc::new(Source::Local(file));
     let mut first = Cursor {
         shared: shared.clone(),
         position: 0,

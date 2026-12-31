@@ -10,7 +10,7 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-Wno-deprecated-declarations")
             .compile("openplayer_surface");
-        for framework in ["Foundation", "Metal", "IOSurface", "OpenGL"] {
+        for framework in ["Foundation", "Metal", "IOSurface", "CoreVideo", "OpenGL"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         println!("cargo:rustc-link-lib=bsm");

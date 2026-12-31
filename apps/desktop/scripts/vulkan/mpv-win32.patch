@@ -1,0 +1,58 @@
+--- a/video/out/vulkan/context.c
++++ b/video/out/vulkan/context.c
+@@ -28,10 +28,2 @@
+-struct vulkan_opts {
+-    char *device; // force a specific GPU
+-    int swap_mode;
+-    int queue_count;
+-    bool async_transfer;
+-    bool async_compute;
+-};
+-
+ static inline OPT_STRING_VALIDATE_FUNC(vk_validate_dev)
+ {
+@@ -200,2 +192,3 @@
+     const char *opt_extensions[] = {
++        "VK_KHR_win32_keyed_mutex",
+ #if LIBAVUTIL_VERSION_INT < AV_VERSION_INT(60, 26, 0)
+--- a/video/out/vulkan/context.h
++++ b/video/out/vulkan/context.h
+@@ -6,2 +6,10 @@
++struct vulkan_opts {
++    char *device; // force a specific GPU
++    int swap_mode;
++    int queue_count;
++    bool async_transfer;
++    bool async_compute;
++};
++
+ // Helpers for ra_ctx based on ra_vk. These initialize ctx->ra and ctx->swchain.
+ void ra_vk_ctx_uninit(struct ra_ctx *ctx);
+# Reuse libmpv's per-instance hwdec options. Bind standalone FFmpeg copy
+# backends to the same DXGI adapter or Vulkan physical device as the renderer.
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -151,2 +151,4 @@
+     int hwdec_threads;
++    char *copy_dxgi;
++    char *copy_uuid;
+ };
+@@ -168,2 +170,4 @@
+         {"hwdec-threads", OPT_INT(hwdec_threads), M_RANGE(0, DBL_MAX)},
++        {"openplayer-copy-dxgi", OPT_STRING(copy_dxgi)},
++        {"openplayer-copy-uuid", OPT_STRING(copy_uuid)},
+         {"vd-lavc-software-fallback", OPT_REPLACED("hwdec-software-fallback")},
+@@ -470,3 +474,13 @@
+     if (hwdec->copying) {
++        const char *selected = NULL;
++        if (hwdec->lavc_device == AV_HWDEVICE_TYPE_D3D11VA)
++            selected = ctx->hwdec_opts->copy_dxgi;
++        if (hwdec->lavc_device == AV_HWDEVICE_TYPE_VULKAN)
++            selected = ctx->hwdec_opts->copy_uuid;
++        if (selected && *selected) {
++            AVBufferRef *ref = NULL;
++            av_hwdevice_ctx_create(&ref, hwdec->lavc_device, selected, NULL, 0);
++            return ref;
++        }
+         const struct hwcontext_fns *fns =
+             hwdec_get_hwcontext_fns(hwdec->lavc_device);

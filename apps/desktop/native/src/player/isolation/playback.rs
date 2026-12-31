@@ -7,7 +7,11 @@ use openplayer_backend_mpv::{
     isolated::{Message, Server},
 };
 use openplayer_isolation::{Pipe, Role, Signal, Subscription, Worker};
-use openplayer_renderer::{FrameInfo, RenderContext, create_device, shared::SharedTexture};
+use openplayer_renderer::{
+    FrameInfo, RenderContext, create_device,
+    shared::SharedTexture,
+    win32::{AdapterLuid, Backend, TextureGrant, WorkerRenderer},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
@@ -25,8 +29,14 @@ mod reclamation;
 use reclamation::Reclamation;
 
 #[derive(Serialize, Deserialize)]
+enum Device {
+    D3d11(Option<u32>),
+    Vulkan(AdapterLuid),
+}
+
+#[derive(Serialize, Deserialize)]
 struct Start {
-    adapter: Option<u32>,
+    device: Device,
     direct: bool,
     viewport: bool,
     software: bool,
@@ -37,7 +47,7 @@ struct Start {
 enum Render {
     Update,
     Info,
-    Draw(Option<usize>),
+    Draw(Option<TextureGrant>),
     Skip,
     Present,
     Idle,
@@ -50,57 +60,76 @@ enum Reply {
     Idle,
 }
 
-struct Decoder {
-    render: RenderContext,
-    server: Server,
-    shared: Option<SharedTexture>,
-    device: ID3D11Device,
-    reclaim: Reclamation,
+mod vulkan;
+use vulkan::VulkanThread;
+
+enum Output {
+    Direct(Box<Surface>),
+    Vulkan(VulkanThread),
 }
 
-impl Decoder {
-    fn new(start: Start) -> Result<Self> {
+impl Output {
+    fn new(start: Start) -> Result<(Self, Server)> {
         // SAFETY: a newly duplicated notification handle is consumed once.
         let signal = unsafe { Signal::receive(start.notify) };
         let mpv = Arc::new(if start.viewport {
             openplayer_backend_mpv::create_viewport(false)?
         } else {
-            openplayer_backend_mpv::create_local_worker(start.direct)?
+            openplayer_backend_mpv::create_local_worker(
+                start.direct && matches!(start.device, Device::D3d11(_)),
+            )?
         });
         let server = Server::new(mpv.clone())?;
-        let (device, _) = create_device(start.adapter)?;
-        let render = RenderContext::new_worker(mpv, &device, signal)?;
-        Ok(Self {
+        let output = match start.device {
+            Device::D3d11(adapter) => {
+                let (device, _) = create_device(adapter)?;
+                let render = WorkerRenderer::d3d11(mpv, device, signal)?;
+                Self::Direct(Box::new(Surface::new(render)))
+            }
+            Device::Vulkan(adapter) => Self::Vulkan(VulkanThread::start(mpv, adapter, signal)?),
+        };
+        Ok((output, server))
+    }
+
+    fn execute(&mut self, request: Render) -> Result<Reply> {
+        match self {
+            Self::Direct(surface) => surface.execute(request),
+            Self::Vulkan(thread) => thread.execute(request),
+        }
+    }
+}
+
+struct Surface {
+    render: WorkerRenderer,
+    reclaim: Reclamation,
+}
+
+impl Surface {
+    fn new(render: WorkerRenderer) -> Self {
+        Self {
             render,
-            server,
-            shared: None,
-            device,
             reclaim: Reclamation::default(),
-        })
+        }
     }
 
     fn execute(&mut self, request: Render) -> Result<Reply> {
         match request {
-            Render::Update if !self.render.updated() => return Ok(Reply::Idle),
+            Render::Update if !self.render.context.updated() => return Ok(Reply::Idle),
             Render::Update | Render::Info => {
-                let info = self.render.next_frame()?;
-                let elapsed = self.render.frame_lateness(info.target_time);
+                let info = self.render.context.next_frame()?;
+                let elapsed = self.render.context.frame_lateness(info.target_time);
                 return Ok(Reply::Frame(info, elapsed.as_nanos() as u64));
             }
-            Render::Draw(handle) => {
-                if let Some(handle) = handle {
-                    // SAFETY: only the broker sends graphics handles. Each new
-                    // handle is consumed by the first draw after resize.
-                    self.shared = Some(unsafe { SharedTexture::receive(&self.device, handle) }?);
+            Render::Draw(grant) => {
+                if grant.is_some() {
                     self.reclaim.changed();
                 }
-                self.shared
-                    .as_ref()
-                    .context("missing playback target")?
-                    .produce(|texture| self.render.draw(texture))?;
+                // SAFETY: only the broker sends texture grants. Each new handle
+                // is consumed by this call, including on failure.
+                unsafe { self.render.draw(grant) }?;
             }
-            Render::Skip => self.render.skip_frame()?,
-            Render::Present => self.render.report_swap(),
+            Render::Skip => self.render.context.skip_frame()?,
+            Render::Present => self.render.context.report_swap(),
             Render::Idle => self.release_unused_buffers(true),
         }
         Ok(Reply::Done)
@@ -113,8 +142,9 @@ impl Decoder {
         // Only touch the decoder's own device on its render thread, outside
         // mpv_render_context_render and after releasing the keyed mutex. The
         // broker can already display this frame while the driver frees caches.
-        if let Ok(dxgi) = self.device.cast::<IDXGIDevice3>()
-            && let Ok(context) = unsafe { self.device.GetImmediateContext() }
+        if let Some(device) = self.render.active_d3d11_device()
+            && let Ok(dxgi) = device.cast::<IDXGIDevice3>()
+            && let Ok(context) = unsafe { device.GetImmediateContext() }
         {
             unsafe {
                 context.ClearState();
@@ -134,7 +164,7 @@ pub(in crate::player) fn headless() -> Result<Mpv> {
 pub(in crate::player) fn headless_worker() -> Result<(Mpv, Arc<Worker>)> {
     let worker = Arc::new(Worker::start(Role::Playback, true)?);
     worker.request::<()>(&Start {
-        adapter: None,
+        device: Device::D3d11(None),
         direct: false,
         viewport: false,
         software: false,
@@ -163,17 +193,20 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
     if start.software {
         return super::software::serve(io, start.notify);
     }
-    let decoder = Decoder::new(start);
-    io.send(&decoder.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")))?;
-    let mut decoder = decoder?;
+    let output = Output::new(start);
+    io.send(&output.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")))?;
+    let (mut decoder, mut server) = output?;
     while let Ok(message) = io.recv::<Message<Render>>() {
         match message {
-            Message::Control(request) => {
-                let events = decoder.server.dispatch_with_events(request, io)?;
-                if decoder.shared.is_some() {
-                    decoder.reclaim.observe(&events);
+            Message::Control(request) => match &mut decoder {
+                Output::Vulkan(_) => server.dispatch(request.with_windows_vulkan(), io)?,
+                Output::Direct(surface) => {
+                    let events = server.dispatch_with_events(request, io)?;
+                    if surface.render.active_d3d11_device().is_some() {
+                        surface.reclaim.observe(&events);
+                    }
                 }
-            }
+            },
             // Notifications are ordered with the next draw but have no reply.
             Message::Render(request @ (Render::Present | Render::Idle)) => {
                 decoder.execute(request)?;
@@ -182,8 +215,11 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
                 let drew = matches!(request, Render::Draw(_));
                 let reply = decoder.execute(request).map_err(|e| format!("{e:#}"));
                 io.send(&reply)?;
-                if drew && reply.is_ok() {
-                    decoder.release_unused_buffers(false);
+                if drew
+                    && reply.is_ok()
+                    && let Output::Direct(surface) = &mut decoder
+                {
+                    surface.release_unused_buffers(false);
                 }
             }
         }
@@ -197,17 +233,42 @@ pub(in crate::player) enum Renderer {
 }
 
 pub(in crate::player) struct Remote {
+    backend: Backend,
     worker: Arc<Worker>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     shared: RefCell<Option<SharedTexture>>,
     effect_target: Cell<Option<u64>>,
     frame: Cell<Option<(FrameInfo, Instant, Duration)>>,
+    primed: Cell<bool>,
     dirty: Arc<AtomicBool>,
     _notice: Subscription,
 }
 
 impl Remote {
+    fn probe(&self) -> Result<()> {
+        use windows::Win32::Graphics::{
+            Direct3D11::D3D11_TEXTURE2D_DESC,
+            Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM},
+        };
+        // Exercise import, rendering and release before playing. These tiny
+        // SDR and HDR targets never reach the window or effects.
+        for format in [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM] {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: 32,
+                Height: 32,
+                Format: format,
+                ..Default::default()
+            };
+            let (target, grant) =
+                SharedTexture::allocate(&self.device, &self.worker.process, desc)?;
+            self.request(Render::Draw(Some(TextureGrant::new(&target, grant))))
+                .context("probe Vulkan shared target")?;
+            target.consume(|_| Ok(()))?;
+        }
+        Ok(())
+    }
+
     fn notify(&self, notification: Render) {
         debug_assert!(matches!(notification, Render::Idle | Render::Present));
         let _ = self.worker.with_pipe(Duration::from_secs(5), |io| {
@@ -218,7 +279,7 @@ impl Remote {
     fn request(&self, request: Render) -> Result<Reply> {
         self.worker
             .request::<Result<Reply, String>>(&Message::Render(request))?
-            .map_err(|e| anyhow!("D3D11 media worker: {e}"))
+            .map_err(|e| anyhow!("media worker: {e}"))
     }
 
     fn poll(&self, query: Render) -> Result<Option<FrameInfo>> {
@@ -238,12 +299,20 @@ impl Remote {
         let new = if shared.as_ref().is_none_or(|s| !s.matches(&desc)) {
             let (resource, child) =
                 SharedTexture::allocate(&self.device, &self.worker.process, desc)?;
+            let grant = TextureGrant::new(&resource, child);
             *shared = Some(resource);
-            Some(child)
+            Some(grant)
         } else {
             None
         };
+        let trace_setup = new.is_some() && openplayer_renderer::Cadence::benchmark_enabled();
+        if trace_setup {
+            openplayer_renderer::Cadence::mark_startup("texture_granted");
+        }
         let result = self.request(Render::Draw(new)).and_then(|_| {
+            if trace_setup {
+                openplayer_renderer::Cadence::mark_startup("worker_drawn");
+            }
             let timer = wait.map(|out| (out, Instant::now()));
             shared
                 .as_ref()
@@ -272,12 +341,60 @@ pub(in crate::player) struct Ready {
 }
 
 impl Renderer {
+    pub(in crate::player) fn uses_vulkan(&self) -> bool {
+        matches!(self, Self::Worker(remote) if remote.backend == Backend::Vulkan)
+    }
+
     pub(in crate::player) fn start(
         adapter: Option<u32>,
         direct: bool,
         viewport: bool,
+        preference: Backend,
     ) -> Result<Ready> {
+        if !viewport && preference == Backend::Vulkan {
+            match Self::start_backend(adapter, direct, false, Backend::Vulkan, false) {
+                Ok(ready) => {
+                    eprintln!("OpenPlayer: Vulkan renderer ready (shared DXGI texture)");
+                    return Ok(ready);
+                }
+                Err(error) => {
+                    eprintln!("OpenPlayer: Vulkan unavailable, retrying D3D11: {error:#}");
+                }
+            }
+        }
+        Self::start_backend(adapter, direct, viewport, Backend::D3d11, false)
+    }
+
+    pub(in crate::player) fn prepare_d3d11(adapter: Option<u32>) -> Result<Ready> {
+        Self::start_backend(adapter, true, false, Backend::D3d11, true)
+    }
+
+    // Discard a failed or stalled driver before retrying in a fresh worker.
+    // No media has been granted or opened at this point.
+    fn start_backend(
+        adapter: Option<u32>,
+        direct: bool,
+        viewport: bool,
+        backend: Backend,
+        background: bool,
+    ) -> Result<Ready> {
+        // Only join from prepare-video. A DXGI call can send messages to the
+        // UI thread. Synchronous retries and plugin viewports stay inline.
+        let pending = if background {
+            std::thread::Builder::new()
+                .name("video-device".into())
+                .spawn(move || {
+                    openplayer_renderer::Cadence::mark_startup("device_begin");
+                    let device = create_device(adapter)?;
+                    openplayer_renderer::Cadence::mark_startup("host_device");
+                    Ok::<_, anyhow::Error>(device)
+                })
+                .ok()
+        } else {
+            None
+        };
         let worker = Arc::new(Worker::start(Role::Playback, cfg!(test))?);
+        openplayer_renderer::Cadence::mark_startup("worker_handshake");
         let (tx, rx) = mpsc::channel(1);
         let dirty = Arc::new(AtomicBool::new(true));
         let notify_dirty = dirty.clone();
@@ -285,38 +402,61 @@ impl Renderer {
             notify_dirty.store(true, Ordering::Release);
             let _ = tx.try_send(());
         })?;
-        let (device, context) = worker.with_pipe(Duration::from_secs(12), |pipe| {
+        let device = worker.with_pipe(Duration::from_secs(12), |pipe| {
+            // Choose Vulkan by the broker's actual LUID, including when the
+            // user selected the system default. Only the broker needs D3D11.
+            let (device, host) = match backend {
+                Backend::D3d11 => (Device::D3d11(adapter), None),
+                Backend::Vulkan => {
+                    let host = create_device(adapter)?;
+                    (Device::Vulkan(AdapterLuid::of(&host.0)?), Some(host))
+                }
+            };
             pipe.send(&Start {
-                adapter,
+                device,
                 direct,
                 viewport,
                 notify,
                 software: false,
             })?;
-            // The child initializes its D3D11 device and libmpv while the
-            // broker initializes the display device on the same adapter.
-            let host = create_device(adapter)?;
+            let host = match (host, pending.is_some()) {
+                (None, false) => Some(create_device(adapter)?),
+                (device, _) => device,
+            };
             pipe.recv::<Result<(), String>>()?
                 .map_err(|e| anyhow!("create playback worker: {e}"))?;
+            openplayer_renderer::Cadence::mark_startup("worker_ready");
             Ok(host)
         })?;
+        let (device, context) = match pending {
+            Some(task) => task
+                .join()
+                .map_err(|_| anyhow!("video device thread stopped"))??,
+            None => device.context("missing video device")?,
+        };
         ensure!(worker.process.running(), "playback worker exited");
+        openplayer_renderer::Cadence::mark_startup("decoder_ready");
         let mpv = Arc::new(Mpv::remote(worker.clone()));
-        let renderer = Self::Worker(Box::new(Remote {
+        let remote = Box::new(Remote {
+            backend,
             worker,
             device: device.clone(),
             context: context.clone(),
             shared: RefCell::default(),
             effect_target: Cell::default(),
             frame: Cell::new(None),
+            primed: Cell::new(false),
             dirty,
             _notice: notice,
-        }));
+        });
+        if backend == Backend::Vulkan {
+            remote.probe()?;
+        }
         Ok(Ready {
             device,
             context,
             mpv,
-            render: renderer,
+            render: Self::Worker(remote),
             updates: rx,
         })
     }
@@ -330,7 +470,10 @@ impl Renderer {
                 remote.frame.set(None);
                 let next = if remote.effect_target.get() != Some(target.id()) {
                     remote.shared.borrow_mut().take();
-                    Some(target.share(&remote.worker.process)?)
+                    Some(TextureGrant::new(
+                        target,
+                        target.share(&remote.worker.process)?,
+                    ))
                 } else {
                     None
                 };
@@ -341,10 +484,43 @@ impl Renderer {
         }
     }
 
+    // Only for the initial paused D3D11 handoff. Control and draw requests
+    // share a pipe. The core may block a property read until we accept the
+    // queued picture. SKIP_RENDERING advances libmpv's current frame without
+    // producing pixels. The real draw below still paints that retained frame
+    // into the correctly sized, color-managed surface before we resume.
+    pub(in crate::player) fn prime(&self, redraw_only: bool) -> Result<bool> {
+        let Self::Worker(remote) = self else {
+            return Ok(true);
+        };
+        if remote.backend != Backend::D3d11 || remote.frame.get().is_some() {
+            return Ok(true);
+        }
+        let Some(frame) = remote.poll(Render::Update)? else {
+            return Ok(false);
+        };
+        if !frame.redraw && !frame.new_frame && !frame.repeat {
+            self.skip_frame()?;
+            return Ok(false);
+        }
+        if (frame.redraw || (!redraw_only && frame.new_frame))
+            && let Err(error) = remote.request(Render::Skip)
+        {
+            remote.frame.set(None);
+            remote.dirty.store(true, Ordering::Release);
+            return Err(error);
+        }
+        remote.primed.set(true);
+        Ok(true)
+    }
+
     pub(in crate::player) fn updated(&self) -> bool {
         match self {
             Self::Local(renderer) => renderer.updated(),
             Self::Worker(remote) => {
+                if remote.primed.replace(false) && remote.frame.get().is_some() {
+                    return true;
+                }
                 if !remote.dirty.swap(false, Ordering::Acquire) {
                     return false;
                 }
@@ -415,7 +591,7 @@ impl Renderer {
 
 pub(super) fn software_init(notify: usize) -> impl Serialize {
     Start {
-        adapter: None,
+        device: Device::D3d11(None),
         direct: false,
         viewport: true,
         notify,

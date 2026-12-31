@@ -24,6 +24,11 @@ use tokio::sync::mpsc::Receiver;
 #[path = "video_unix/dmabuf.rs"]
 mod dmabuf;
 
+#[cfg(target_os = "linux")]
+type DisplayAdapter = Option<openplayer_renderer::vulkan::DeviceId>;
+#[cfg(not(target_os = "linux"))]
+type DisplayAdapter = Option<u32>;
+
 #[path = "video_unix/worker.rs"]
 mod worker;
 pub(super) use worker::SoftwareRenderer;
@@ -45,6 +50,8 @@ impl Drop for UploadedTexture {
 
 pub(super) enum VideoFrame {
     Image(Arc<RenderImage>),
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    Surface(crate::player::isolation::software::apple::Surface),
     #[cfg(target_os = "linux")]
     Texture(Arc<UploadedTexture>),
     #[cfg(target_os = "linux")]
@@ -63,6 +70,19 @@ impl VideoFrame {
         }
         match self {
             Self::Image(image) => place(gpui::img(image.clone()), overlay),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Self::Surface(frame) => {
+                let buffer = frame.0.clone();
+                place(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            window.paint_surface(bounds, buffer);
+                        },
+                    ),
+                    overlay,
+                )
+            }
             #[cfg(target_os = "linux")]
             Self::Gpu(texture) => {
                 let texture = texture.clone();
@@ -108,7 +128,25 @@ pub(super) struct VideoRenderer {
 }
 
 impl VideoRenderer {
-    pub(super) fn new(mpv: Arc<Mpv>, _: Option<u32>) -> Result<(Self, Receiver<()>)> {
+    #[cfg(target_os = "linux")]
+    pub(super) fn render_path(&self) -> &'static str {
+        // Only a frame actually imported by the display is a DMA-BUF frame.
+        // Rendering can stay on Vulkan after switching to memory transport.
+        if !self.render.uses_vulkan() {
+            "CPU"
+        } else if matches!(self.frame, Some(VideoFrame::Gpu(_))) {
+            "Vulkan · DMA-BUF"
+        } else if self.frame.is_some() {
+            "Vulkan · memfd"
+        } else {
+            "Vulkan"
+        }
+    }
+
+    pub(super) fn new(mpv: Arc<Mpv>, _adapter: DisplayAdapter) -> Result<(Self, Receiver<()>)> {
+        #[cfg(target_os = "linux")]
+        let (render, updates) = SoftwareRenderer::new(mpv, _adapter)?;
+        #[cfg(not(target_os = "linux"))]
         let (render, updates) = SoftwareRenderer::new(mpv)?;
         Ok((
             Self {
@@ -135,8 +173,7 @@ impl VideoRenderer {
         self.frame.as_ref()
     }
 
-    // The Linux wgpu backend updates one texture in place. Metal has a
-    // different staging path and retains the original image presentation.
+    // The Linux wgpu backend updates one texture in place.
     #[cfg(target_os = "linux")]
     fn upload(&mut self, window: &mut Window, width: u32, height: u32, bgra: &[u8]) -> Result<()> {
         let size = gpui::size(
@@ -162,16 +199,36 @@ impl VideoRenderer {
         Ok(())
     }
 
-    pub(super) fn draw(&mut self, window: &mut Window) -> Result<()> {
+    fn output_size(&self, window: &Window) -> (u32, u32) {
         let viewport = self
             .viewport
             .map_or_else(|| window.viewport_size(), |b| b.size);
         let scale = window.scale_factor();
         let width = (f32::from(viewport.width) * scale).round() as u32;
         let height = (f32::from(viewport.height) * scale).round() as u32;
+        (width, height)
+    }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn can_refresh_texture(&self, window: &Window) -> bool {
+        self.viewport.is_none()
+            && matches!(&self.frame,
+            Some(VideoFrame::Gpu(frame)) if frame.matches(self.output_size(window)))
+    }
+
+    pub(super) fn draw(&mut self, window: &mut Window) -> Result<()> {
+        let (width, height) = self.output_size(window);
         let Some(bgra) = self.render.draw(width, height)? else {
             return Ok(());
+        };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let bgra = match bgra {
+            worker::Pixels::Memory(bytes) => bytes,
+            worker::Pixels::Surface(frame) => {
+                self.detach(window);
+                self.frame = Some(VideoFrame::Surface(frame));
+                return Ok(());
+            }
         };
         #[cfg(target_os = "linux")]
         let bgra = match bgra {

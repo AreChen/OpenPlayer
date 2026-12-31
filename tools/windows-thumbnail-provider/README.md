@@ -2,9 +2,11 @@
 
 This standalone Rust workspace builds the optional File Explorer thumbnail DLL and a developer probe. Only `openplayer_thumbnail.dll` belongs in the Windows distribution. The desktop executable has no dependency on this crate.
 
-The Shell loads CLSID `{6ABD24EF-A294-4B3B-8A54-6A291BD183F2}` as an apartment-threaded COM server in its default [thumbnail isolation process](https://learn.microsoft.com/en-us/windows/win32/shell/thumbnail-providers). It supplies a read-only, seekable stream. The provider does not need a filename, launch OpenPlayer, load libmpv or maintain a second thumbnail cache. Registration is managed outside this DLL.
+The Shell loads CLSID `{6ABD24EF-A294-4B3B-8A54-6A291BD183F2}` as an apartment-threaded COM server in its [thumbnail isolation process](https://learn.microsoft.com/en-us/windows/win32/shell/thumbnail-providers). It supplies a read-only, seekable stream. The provider never resolves a filename or uses the user's playback profile. Registration is managed by the per-user installer. The previous Windows handler and third-party providers are preserved.
 
-Media Foundation and the installed Windows video decoders determine codec availability. Input is limited to ISO base media / QuickTime and EBML containers, 512 GiB per stream and 4096 × 2160 pixels per decoded frame. The provider requests video only, samples near 12% of the duration, and can retry near 37% and 68% for flat or very dark images. The 600 ms retry budget stops additional seeks. It cannot preempt a blocked system codec. The returned 32-bit bitmap fits the requested size up to 1024 pixels along its longest edge.
+The first attempt uses Media Foundation. Supported inputs are ISO base media, QuickTime and EBML, up to 512 GiB. The Windows decoder accepts frames up to 4096 × 2160. It samples near 12% and can retry near 37% and 68% for flat or dark images. The 600 ms seek budget cannot interrupt a blocked Windows codec.
+
+A codec failure can fall back to the bundled preview worker. The DLL must live in the installed `thumbnails` folder, one level below the executable and its pinned libmpv. The Shell host never loads libmpv. Setup primes the preview sandbox. The worker receives no media path or file handle, only length and requested size. It can request up to 32 MiB total in at most 1,024 reads of up to 256 KiB. The caller validates every range and the final dimensions. A watchdog stops the worker after 2.5 s. It cannot interrupt a blocked Shell stream call. The worker is separate from user-selected full-access playback and does not start the player UI. There is no private image cache. Output is opaque BGRA up to 1,024 pixels on its longest edge.
 
 ## Build and test on Windows
 
@@ -32,5 +34,7 @@ $probe = "target/windows-thumbnail-provider/release/thumbnail-probe.exe"
 rtk proxy $probe sample.mp4 openplayer.bmp 256 --repeat=7
 rtk proxy $probe sample.mp4 windows.bmp 256 --repeat=7 --system
 ```
+
+To test fallback without COM registration, stage the probe and DLL in a `thumbnails` subdirectory next to a matching local build of the desktop and libmpv. Run `openplayer-desktop.exe --openplayer-prime-thumbnails` from that build, then the staged probe. The flat directory in the example above tests Media Foundation alone.
 
 Compare the first call separately from repeated calls. Check the BMPs for rotation, aspect ratio and scene selection. A nonzero exit status reports an unsupported input or an extraction failure.

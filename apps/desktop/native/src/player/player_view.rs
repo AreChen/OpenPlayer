@@ -502,6 +502,7 @@ impl PlayerView {
     #[cfg(windows)]
     fn reveal_launch(&mut self, window: &mut Window) {
         if std::mem::take(&mut self.reveal_on_frame) {
+            openplayer_renderer::Cadence::mark_startup("reveal_requested");
             if self.renderer.as_ref().is_some_and(|r| r.submitted_video) {
                 super::window_corners::reveal_video(window);
             } else {
@@ -545,6 +546,8 @@ impl PlayerView {
                 super::video::PreparedVideo::start(
                     self.video_adapter,
                     self.controller.needs_local_worker(),
+                    #[cfg(windows)]
+                    self.controller.preferred_renderer(),
                 )
             });
             use tokio::sync::oneshot::error::TryRecvError;
@@ -557,28 +560,39 @@ impl PlayerView {
                         let ready = work.await.ok();
                         let _ = player.update(cx, |view, window, cx| {
                             view.preparing_video = None;
-                            // finish checks a paused startup file against the latest
-                            // request. Never resurrect a stopped or superseded item.
                             if view.controller.awaiting_playback_core() {
-                                let core = super::video::PreparedVideo::finish(
-                                    ready,
-                                    view.video_adapter,
-                                    &mut view.controller,
-                                );
-                                view.install_core(core, window, cx);
+                                view.finish_preparation(ready, window, cx);
                             }
                         });
                     }));
                     return;
                 }
             };
-            let core = super::video::PreparedVideo::finish(
-                result,
-                self.video_adapter,
-                &mut self.controller,
-            );
-            self.install_core(core, window, cx);
+            self.finish_preparation(result, window, cx);
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    fn finish_preparation(
+        &mut self,
+        #[cfg(windows)] result: Option<anyhow::Result<super::video::PreparedVideo>>,
+        #[cfg(unix)] result: Option<super::video::PreparedVideo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A different file or settings superseded the paused preload. Start
+        // another background preparation without speculation. Only genuine
+        // device failures need the compatibility retry on the window thread.
+        #[cfg(windows)]
+        if let Some(Ok(ready)) = &result
+            && !ready.accept(&mut self.controller)
+        {
+            self.sync_playback_core(window, cx);
+            return;
+        }
+        let core =
+            super::video::PreparedVideo::finish(result, self.video_adapter, &mut self.controller);
+        self.install_core(core, window, cx);
     }
 
     fn install_core(
@@ -593,12 +607,20 @@ impl PlayerView {
     ) {
         let prepared = core.and_then(|(mpv, mut renderer, updates)| {
             #[cfg(windows)]
+            openplayer_renderer::Cadence::mark_startup("install_begin");
+            #[cfg(windows)]
             self.controller.prepare_first_frame(&mpv)?;
+            #[cfg(windows)]
+            openplayer_renderer::Cadence::mark_startup("clock_held");
             renderer.attach(window)?;
+            #[cfg(windows)]
+            openplayer_renderer::Cadence::mark_startup("surface_ready");
             if let Err(error) = self.controller.attach_playback_core(mpv) {
                 renderer.detach(window);
                 return Err(error);
             }
+            #[cfg(windows)]
+            openplayer_renderer::Cadence::mark_startup("attached");
             Ok((renderer, updates))
         });
         match prepared {
@@ -615,10 +637,28 @@ impl PlayerView {
             }
             Err(error) => self.controller.playback_core_failed(error),
         }
+        #[cfg(windows)]
+        if self.waiting_for_picture() {
+            self.schedule_samples(cx);
+            return;
+        }
         self.controller.poll();
         let state = self.controller.snapshot();
         self.apply(state, cx, true);
         self.schedule_samples(cx);
+    }
+
+    #[cfg(windows)]
+    fn waiting_for_picture(&self) -> bool {
+        // Only defer the immediate property snapshot. The regular sample
+        // timer still handles errors, audio-only streams and slow inputs.
+        self.controller
+            .starting_file()
+            .is_some_and(quick_open::previews::is_video_file)
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|renderer| !renderer.startup_ready())
     }
 
     // A GPUI paint is not guaranteed while another app has focus. Service
@@ -627,6 +667,10 @@ impl PlayerView {
         #[cfg(all(test, windows))]
         self.video_updates
             .record(_window.window_handle() == self.window_handle);
+        #[cfg(windows)]
+        if self.waiting_for_picture() {
+            return;
+        }
         // Loading can complete well before the next transport sample.
         if self.ui.loading {
             self.controller.poll();
@@ -638,12 +682,29 @@ impl PlayerView {
         if self.controller.subtitle_style().needs_overlay() || self.subtitle_output().is_some() {
             self.sync_text_track();
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let plain_frame = self.ui.loaded
             && !self.ui.audio_only
             && !self.controller.subtitle_style().needs_overlay()
             && !self.guest_blocks_player()
             && self.subtitle_output().is_none();
+        // Updating the contents of an already painted dynamic texture lets
+        // GPUI present the retained scene. Layout changes, overlays and the
+        // first frame still need a normal render.
+        #[cfg(target_os = "linux")]
+        if plain_frame
+            && !self.ui.loading
+            && self.video_error.is_none()
+            && _window.visibility().is_visible()
+            && let Some(renderer) = self.renderer.as_mut()
+            && renderer.can_refresh_texture(_window)
+        {
+            match renderer.draw(_window) {
+                Ok(()) if renderer.can_refresh_texture(_window) => return,
+                Ok(()) => {}
+                Err(err) => self.video_error = Some(err.to_string()),
+            }
+        }
         #[cfg(windows)]
         if self.video_error.is_none()
             && let Some(renderer) = self.renderer.as_mut()
@@ -1049,9 +1110,15 @@ impl PlayerView {
                 let sampled = Instant::now();
                 executor.timer(SAMPLE_INTERVAL).await;
                 let result = view.update(cx, |view, cx| {
+                    #[cfg(windows)]
+                    openplayer_renderer::Cadence::mark_startup("sample_begin");
                     view.controller.poll();
+                    #[cfg(windows)]
+                    openplayer_renderer::Cadence::mark_startup("sample_polled");
                     let state = view.controller.snapshot();
                     view.apply(state, cx, false);
+                    #[cfg(windows)]
+                    openplayer_renderer::Cadence::mark_startup("sample_end");
                     openplayer_tasks::BACKGROUND.observe(
                         view.ui.advancing,
                         sampled.elapsed().saturating_sub(SAMPLE_INTERVAL)

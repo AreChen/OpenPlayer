@@ -1,4 +1,6 @@
 ﻿Unicode true
+ManifestDPIAware true
+!addplugindir /x86-unicode "${SETUP_PLUGIN_DIR}"
 !include "MUI2.nsh"
 !include "WinVer.nsh"
 !include "FileFunc.nsh"
@@ -27,30 +29,24 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "OpenPlayer contributors"
 Var IsUpdate
 Var SetupMutex
 Var ReuseMpv
+Var ThumbnailUnavailable
 
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipRegularInstallWelcome
-!define MUI_WELCOMEPAGE_TITLE "$(OpenPlayerUpdateTitle)"
-!define MUI_WELCOMEPAGE_TEXT "$(OpenPlayerUpdateText)"
-!insertmacro MUI_PAGE_WELCOME
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateOptions
-!insertmacro MUI_PAGE_COMPONENTS
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateOptions
-!insertmacro MUI_PAGE_DIRECTORY
+!define MUI_CUSTOMFUNCTION_GUIINIT SetupWindowIcons
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.SetupWindowIcons
+Page custom SetupOptions SetupApply
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW SetupProgress
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\openplayer-desktop.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "$(OpenPlayerFinishLaunch)"
-!define MUI_FINISHPAGE_SHOWREADME
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(OpenPlayerFinishDefault)"
-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION OpenDefaultPlayerSettings
-!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
-!insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
+Page custom SetupFinished SetupExit
+UninstPage custom un.SetupConfirm un.SetupAllow
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.SetupProgress
 !insertmacro MUI_UNPAGE_INSTFILES
+UninstPage custom un.SetupFinished
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !include /CHARSET=UTF8 "openplayer-locales.nsh"
+!include /CHARSET=UTF8 "openplayer-setup-locale.nsh"
 
 LangString OpenPlayerFinishLaunch ${LANG_ENGLISH} "Launch OpenPlayer now"
 LangString OpenPlayerFinishLaunch ${LANG_SIMPCHINESE} "立即打开 OpenPlayer"
@@ -155,18 +151,6 @@ Function un.onInit
   !insertmacro BeginOpenPlayerSetup
 FunctionEnd
 
-Function SkipRegularInstallWelcome
-  ${If} $IsUpdate != 1
-    Abort
-  ${EndIf}
-FunctionEnd
-
-Function SkipUpdateOptions
-  ${If} $IsUpdate == 1
-    Abort
-  ${EndIf}
-FunctionEnd
-
 Function OpenDefaultPlayerSettings
   ${If} ${AtLeastBuild} 22000
     ClearErrors
@@ -245,7 +229,7 @@ Section "OpenPlayer" SEC_PLAYER
   CreateShortcut "$SMPROGRAMS\OpenPlayer.lnk" "$INSTDIR\openplayer-desktop.exe" "" "$INSTDIR\openplayer-shortcut.ico" 0
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "OpenPlayer"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\openplayer-desktop.exe"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" '"$INSTDIR\openplayer-desktop.exe",0'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
@@ -277,6 +261,12 @@ Section -ShellMetadata
 SectionEnd
 
 Function SelectInstalledComponents
+  !insertmacro OP_CHECK_THUMBNAIL_HOST
+  ${If} $0 == 0
+    SectionSetFlags ${SEC_THUMBNAILS} ${SF_RO}
+    StrCpy $ThumbnailUnavailable "$(SetupSystemHelp)"
+    Return
+  ${EndIf}
   # Windows N may be missing Media Foundation. Check the native x64 DLLs
   # even when the installer itself runs under WOW64.
 !if ${NSIS_PTR_SIZE} <= 4
@@ -288,15 +278,13 @@ Function SelectInstalledComponents
   ${OrIfNot} ${FileExists} "$0\mfreadwrite.dll"
     SectionSetFlags ${SEC_THUMBNAILS} ${SF_RO}
     SectionSetText ${SEC_THUMBNAILS} "$(OpenPlayerThumbnailsMissing)"
+    StrCpy $ThumbnailUnavailable "$(OpenPlayerThumbnailsMissing)"
     Return
   ${EndIf}
   !insertmacro OP_SELECT_THUMBNAILS
 FunctionEnd
 
-!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_PLAYER} "$(OpenPlayerComponent)"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_THUMBNAILS} "$(OpenPlayerThumbnailsDescription)"
-!insertmacro MUI_FUNCTION_DESCRIPTION_END
+!include /CHARSET=UTF8 "openplayer-setup.nsh"
 
 Section "Uninstall"
   SetShellVarContext current

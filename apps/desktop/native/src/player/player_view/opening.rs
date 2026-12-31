@@ -88,6 +88,8 @@ impl PlayerView {
             self.video_preparation = Some(super::super::video::PreparedVideo::start(
                 self.video_adapter,
                 true,
+                #[cfg(windows)]
+                self.controller.preferred_renderer(),
             ));
         }
         let closed = || Err("Media file enumeration interrupted".to_owned());

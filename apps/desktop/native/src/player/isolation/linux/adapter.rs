@@ -1,7 +1,7 @@
-//! Explicit AppImage tests only. Select the physical device in the worker,
+//! Select the physical device in the worker,
 //! before creating the render context or opening any media. The UI still
 //! checks both UUIDs separately before granting a single DMA-BUF.
-use super::{Arc, DeviceId, Mpv, Receiver, Result, Vulkan, VulkanDecoder};
+use super::{Arc, DeviceId, Mpv, Receiver, Result, Vulkan};
 use anyhow::anyhow;
 use ash::vk;
 use serde::{Deserialize, Serialize};
@@ -15,12 +15,13 @@ pub(super) enum Vendor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Selection {
-    vendor: Vendor,
+    // Only the legacy, explicitly named diagnostic modes apply a vendor filter.
+    vendor: Option<Vendor>,
     uuid: Option<[u8; 16]>,
 }
 
 impl Selection {
-    pub(super) fn new(vendor: Vendor, uuid: Option<&str>) -> Option<Self> {
+    pub(super) fn new(vendor: Option<Vendor>, uuid: Option<&str>) -> Option<Self> {
         let uuid = match uuid {
             None => None,
             Some(value) => {
@@ -43,17 +44,16 @@ impl Selection {
         Some(Self { vendor, uuid })
     }
 
-    pub(super) fn decoder(self) -> VulkanDecoder {
-        match self.vendor {
-            Vendor::Amd | Vendor::Intel => VulkanDecoder::VaApi,
-            Vendor::Nvidia => VulkanDecoder::Nvdec,
-        }
-    }
-
-    pub(super) fn open(self, mpv: Arc<Mpv>) -> Result<(Vulkan, Receiver<()>)> {
-        try_candidates(self.probe()?, |uuid| {
+    pub(super) fn open(
+        self,
+        mpv: Arc<Mpv>,
+        display: Option<DeviceId>,
+    ) -> Result<(Vulkan, Receiver<()>)> {
+        let mut devices = self.probe()?;
+        prioritize(&mut devices, display);
+        try_candidates(devices, |uuid| {
             mpv.set_property("vulkan-device", uuid)?;
-            let (renderer, updates) = Vulkan::new(mpv.clone(), false)?;
+            let (renderer, updates) = Vulkan::new(mpv.clone())?;
             Ok((renderer.device_id(), (renderer, updates)))
         })
     }
@@ -75,12 +75,24 @@ impl Selection {
                         let mut props =
                             vk::PhysicalDeviceProperties2::default().push_next(&mut ids);
                         instance.get_physical_device_properties2(physical, &mut props);
-                        self.match_device(
-                            props.properties.vendor_id,
-                            props.properties.device_type,
+                        let properties = props.properties;
+                        let id = self.match_device(
+                            properties.vendor_id,
+                            properties.device_type,
                             ids.device_uuid,
                             ids.driver_uuid,
+                        )?;
+                        let format = instance.get_physical_device_format_properties(
+                            physical,
+                            vk::Format::B8G8R8A8_UNORM,
+                        );
+                        let queues = instance.get_physical_device_queue_family_properties(physical);
+                        supports_target(
+                            properties.api_version,
+                            format.optimal_tiling_features,
+                            &queues,
                         )
+                        .then_some(id)
                     })
                     .collect()
             });
@@ -96,16 +108,13 @@ impl Selection {
         device_uuid: [u8; 16],
         driver_uuid: [u8; 16],
     ) -> Option<DeviceId> {
-        let expected_vendor = match self.vendor {
+        let expected_vendor = self.vendor.map(|vendor| match vendor {
             Vendor::Amd => 0x1002,
             Vendor::Intel => 0x8086,
             Vendor::Nvidia => 0x10de,
-        };
-        if vendor != expected_vendor
-            || !matches!(
-                kind,
-                vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::DISCRETE_GPU
-            )
+        });
+        if expected_vendor.is_some_and(|id| vendor != id)
+            || kind == vk::PhysicalDeviceType::CPU
             || device_uuid == [0; 16]
             || driver_uuid == [0; 16]
             || self.uuid.is_some_and(|requested| requested != device_uuid)
@@ -119,8 +128,29 @@ impl Selection {
     }
 }
 
-// The private libmpv backend tests DMA-BUF import, the output format and a
-// first render. A failed probe must not mask another eligible card.
+// Match libplacebo's Vulkan 1.2 minimum and the BGRA offscreen target. No
+// present queue, video extension or external-memory support is required.
+fn supports_target(
+    version: u32,
+    format: vk::FormatFeatureFlags,
+    queues: &[vk::QueueFamilyProperties],
+) -> bool {
+    use vk::{FormatFeatureFlags as F, QueueFlags as Q};
+    version >= vk::API_VERSION_1_2
+        && format.contains(F::COLOR_ATTACHMENT | F::TRANSFER_SRC | F::BLIT_DST)
+        && queues
+            .iter()
+            .any(|q| q.queue_count > 0 && q.queue_flags.contains(Q::GRAPHICS | Q::COMPUTE))
+}
+
+fn prioritize(devices: &mut [DeviceId], display: Option<DeviceId>) {
+    // Keep loader order (including PRIME/offload preferences) for the rest.
+    if let Some(i) = devices.iter().position(|id| Some(*id) == display) {
+        devices[..=i].rotate_right(1);
+    }
+}
+
+// Probe a real render before opening media. Import is negotiated separately.
 fn try_candidates<T>(
     devices: Vec<DeviceId>,
     mut open: impl FnMut(&str) -> Result<(DeviceId, T)>,
@@ -154,7 +184,7 @@ mod tests {
             (Vendor::Intel, 0x8086),
             (Vendor::Nvidia, 0x10de),
         ] {
-            let selection = Selection::new(brand, None).unwrap();
+            let selection = Selection::new(Some(brand), None).unwrap();
             let matches = |id, kind| selection.match_device(id, kind, [1; 16], [2; 16]).is_some();
             for kind in [Kind::INTEGRATED_GPU, Kind::DISCRETE_GPU] {
                 assert!(matches(vendor, kind));
@@ -165,9 +195,7 @@ mod tests {
                     assert!(!matches(other, kind));
                 }
             }
-            for kind in [Kind::CPU, Kind::VIRTUAL_GPU, Kind::OTHER] {
-                assert!(!matches(vendor, kind));
-            }
+            assert!(!matches(vendor, Kind::CPU));
             assert!(
                 selection
                     .match_device(vendor, Kind::DISCRETE_GPU, [0; 16], [2; 16])
@@ -178,8 +206,11 @@ mod tests {
 
     #[test]
     fn explicit_uuid_never_selects_another_card_of_the_same_brand() {
-        let nvidia =
-            Selection::new(Vendor::Nvidia, Some("ABABABAB-abab-abab-abab-abababababab")).unwrap();
+        let nvidia = Selection::new(
+            Some(Vendor::Nvidia),
+            Some("ABABABAB-abab-abab-abab-abababababab"),
+        )
+        .unwrap();
         let candidate =
             |device, driver| nvidia.match_device(0x10de, Kind::DISCRETE_GPU, device, driver);
         assert!(candidate([1; 16], [2; 16]).is_none());
@@ -188,11 +219,65 @@ mod tests {
         assert_eq!(&id[..16], &[0xab; 16]);
         assert_eq!(&id[16..], &[2; 16]);
         assert_eq!(
-            Selection::new(Vendor::Nvidia, Some(&"ab".repeat(16))),
+            Selection::new(Some(Vendor::Nvidia), Some(&"ab".repeat(16))),
             Some(nvidia)
         );
-        assert!(Selection::new(Vendor::Nvidia, Some(&"0".repeat(32))).is_none());
-        assert!(Selection::new(Vendor::Intel, Some("help")).is_none());
+        assert!(Selection::new(Some(Vendor::Nvidia), Some(&"0".repeat(32))).is_none());
+        assert!(Selection::new(Some(Vendor::Intel), Some("help")).is_none());
+    }
+
+    #[test]
+    fn automatic_is_vendor_independent_and_prefers_the_actual_display() {
+        use vk::PhysicalDeviceType as Kind;
+        let automatic = Selection::new(None, None).unwrap();
+        for vendor in [0x1002, 0x8086, 0x10de, 0x13b5, 0xffff] {
+            for kind in [
+                Kind::INTEGRATED_GPU,
+                Kind::DISCRETE_GPU,
+                Kind::VIRTUAL_GPU,
+                Kind::OTHER,
+            ] {
+                assert!(
+                    automatic
+                        .match_device(vendor, kind, [1; 16], [2; 16])
+                        .is_some()
+                );
+            }
+            assert!(
+                automatic
+                    .match_device(vendor, Kind::CPU, [1; 16], [2; 16])
+                    .is_none()
+            );
+        }
+        let mut devices = [[1; 32], [2; 32], [3; 32]];
+        prioritize(&mut devices, Some([3; 32]));
+        prioritize(&mut devices, Some([4; 32]));
+        assert_eq!(devices, [[3; 32], [1; 32], [2; 32]]);
+        let pinned = Selection::new(None, Some(&"01".repeat(16))).unwrap();
+        assert!(
+            pinned
+                .match_device(0x1234, Kind::INTEGRATED_GPU, [2; 16], [3; 16])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn offscreen_rendering_requires_a_working_queue_and_bgra_not_video_decode() {
+        use vk::{FormatFeatureFlags as F, QueueFamilyProperties as Family, QueueFlags as Q};
+        let format = F::COLOR_ATTACHMENT | F::TRANSFER_SRC | F::BLIT_DST;
+        let group = Family::default()
+            .queue_flags(Q::GRAPHICS | Q::COMPUTE)
+            .queue_count(1);
+        let version = vk::API_VERSION_1_2;
+        assert!(supports_target(version, format, &[group]));
+        assert!(!supports_target(vk::API_VERSION_1_1, format, &[group]));
+        assert!(!supports_target(version, F::COLOR_ATTACHMENT, &[group]));
+        assert!(!supports_target(version, format, &[group.queue_count(0)]));
+        assert!(!supports_target(
+            version,
+            format,
+            &[group.queue_flags(Q::COMPUTE)]
+        ));
     }
 
     #[test]

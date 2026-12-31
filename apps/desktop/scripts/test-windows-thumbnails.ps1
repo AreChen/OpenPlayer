@@ -119,6 +119,13 @@ FunctionEnd
     Invoke-Fixture new '/disable'
     Assert-Removed
     Invoke-Fixture old '/enable'
+    New-ItemProperty -Path $key -Name NoUserCOM -PropertyType DWord -Value 1 | Out-Null
+    Invoke-Fixture new
+    Assert-Removed
+    Invoke-Fixture new '/enable'
+    Assert-Removed
+    Remove-ItemProperty -Path $key -Name NoUserCOM
+    Invoke-Fixture old '/enable'
     Invoke-Fixture uninstall "_?=$dir"
     Assert-Removed
     Write-Output 'Verified opt-in, silent upgrades with a locked DLL, handler preservation, deselection and uninstall.'

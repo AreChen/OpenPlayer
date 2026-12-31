@@ -25,7 +25,9 @@
     "auto": "Automatique",
     "missing": "Indisponible · Automatique",
     "vulkan": "Essayer Vulkan Video (expérimental)",
-    "vulkanDescription": "Nécessite le décodage matériel. Priorité à D3D11 pour HEVC et à Vulkan pour les autres formats. Basculement automatique en cas d’incompatibilité. mpv et le pilote choisissent le GPU Vulkan. La copie vers D3D11 peut augmenter la charge."
+    "vulkanDescription": "Autoriser Vulkan Video pour le décodage matériel. Le moteur Vulkan essaie d’abord les décodeurs compatibles du système. Ce réglage ne change pas le moteur de rendu.",
+    "renderer": "Rendu Vulkan (expérimental)",
+    "rendererDescription": "Après redémarrage, les vidéos locales utilisent le GPU sélectionné. Si le partage des images échoue au démarrage, D3D11 prend le relais. La lecture réseau reste inchangée."
   },
   "iconNames": {
     "bookmark": "Signet",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "Moteur de rendu",
     "hostMemory": "RAM de l’appli",
     "workerMemory": "RAM des processus",
     "dedicatedGpu": "GPU dédiée",

@@ -1901,8 +1901,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-apple"
 version = "0.1.24"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b5d220867f350a7c9c2360efb2029d02e5e0db20dacd6a8581e2e839a74c63b"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3975,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-automation"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3985,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-backend-mpv"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3999,7 +3997,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-catalog"
-version = "4.2.0"
+version = "4.3.0"
 
 [[package]]
 name = "openplayer-control"
@@ -4017,7 +4015,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-core"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "fastrand",
  "openplayer-media",
@@ -4025,7 +4023,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-desktop"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -4055,6 +4053,7 @@ dependencies = [
  "memmap2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "openplayer-automation",
  "openplayer-backend-mpv",
@@ -4098,7 +4097,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-integration"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "jsonc-parser",
  "serde",
@@ -4110,7 +4109,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-isolation"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -4124,11 +4123,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-media"
-version = "4.2.0"
+version = "4.3.0"
 
 [[package]]
 name = "openplayer-media-tools"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "libc",
  "serde",
@@ -4137,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-metadata"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4154,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4167,7 +4166,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-plugin-runtime"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4201,7 +4200,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-renderer"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "libmpv2",
@@ -4215,7 +4214,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-sources"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "base64",
  "flate2",
@@ -4230,7 +4229,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-storage"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "redb",
@@ -4240,11 +4239,11 @@ dependencies = [
 
 [[package]]
 name = "openplayer-tasks"
-version = "4.2.0"
+version = "4.3.0"
 
 [[package]]
 name = "openplayer-updater"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -4257,7 +4256,7 @@ dependencies = [
 
 [[package]]
 name = "openplayer-video-effects"
-version = "4.2.0"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "hex",

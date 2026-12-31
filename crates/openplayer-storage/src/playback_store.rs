@@ -133,6 +133,6 @@ pub struct NetworkStreamHistoryUpdate {
     pub updated_at: Option<i64>,
 }
 
-pub struct PlaybackStore {
-    database: Database,
+pub struct PlaybackStore<D = Database> {
+    database: D,
 }

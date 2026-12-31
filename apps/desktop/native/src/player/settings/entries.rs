@@ -480,6 +480,16 @@ impl PlayerView {
                 json!(""),
                 Options(devices),
             );
+            if super::super::video_devices::has_vulkan_renderer() {
+                native(
+                    Playback,
+                    "playbackGpu.renderer",
+                    "windowsVulkanRenderer",
+                    json!(ui.vulkan_renderer),
+                    json!(false),
+                    Switch,
+                );
+            }
             native(
                 Playback,
                 "playbackGpu.vulkan",

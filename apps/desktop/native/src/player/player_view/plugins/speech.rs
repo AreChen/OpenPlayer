@@ -189,11 +189,11 @@ fn open_mpv(
     };
 
     let mpv = Mpv::with_initializer(|init| {
+        openplayer_backend_mpv::disable_builtin_scripts(&init)?;
         for (key, value) in [
             ("config", "no"),
             ("load-scripts", "no"),
             ("terminal", "no"),
-            ("ytdl", "no"),
             ("autoload-files", "no"),
             ("access-references", "no"),
             ("stream-lavf-o", protocols),

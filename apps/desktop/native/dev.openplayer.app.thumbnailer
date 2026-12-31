@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=openplayer-desktop
+Exec='openplayer-desktop' --openplayer-thumbnail %i %o %s
+MimeType=video/mp4;video/mpeg;video/webm;video/quicktime;video/x-matroska;video/x-msvideo;video/x-flv;video/mp2t;

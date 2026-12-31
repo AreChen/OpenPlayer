@@ -1,11 +1,18 @@
 [CmdletBinding()]
-param([string]$Makensis, [switch]$SkipBuild)
+param([string]$Makensis, [switch]$SkipBuild, [string]$VulkanRuntime)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $desktop = Join-Path $root 'apps/desktop'
 $source = Join-Path $desktop 'native'
 $mpv = Join-Path $root 'vendor/native/mpv/windows-x64'
+$bundleDirectory = 'release/bundle/nsis'
+if ($VulkanRuntime) {
+    # The opt-in runtime has its own import library, license and OTA digest.
+    # Do not overwrite the pinned runtime or mix the two sets of installers.
+    $mpv = & "$PSScriptRoot/resolve-windows-vulkan.ps1" -VulkanRuntime $VulkanRuntime
+    $bundleDirectory = 'release/bundle/nsis-vulkan'
+}
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.toml')
 $version = [regex]::Match($manifest, '(?m)^version = "([0-9.]+)"').Groups[1].Value
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version $version" }
@@ -19,13 +26,16 @@ if (-not $Makensis) {
 }
 if (-not $Makensis) { throw 'Install NSIS or pass its makensis.exe path with -Makensis.' }
 
+$previousMpv = $env:OPENPLAYER_MPV_DIR
 Push-Location -LiteralPath $root
 try {
+    $env:OPENPLAYER_MPV_DIR = $mpv
     $packManifest = Join-Path $root 'tools/windows-mpv-pack/Cargo.toml'
     $target = if ($env:CARGO_TARGET_DIR) { (New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR).FullName } else { Join-Path $root 'target' }
     $packRoot = Join-Path $target 'windows-mpv-pack'
     $providerRoot = Join-Path $target 'windows-thumbnail-provider'
     $previewRoot = Join-Path $target 'windows-plugin-preview'
+    $setupRoot = Join-Path $target 'windows-setup'
     $rustflags = $env:RUSTFLAGS
     $encodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
     $staticCrt = '-Ctarget-feature=+crt-static'
@@ -51,6 +61,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Failed to build the Explorer thumbnail provider" }
         cargo build --locked --release --lib --manifest-path tools/windows-plugin-preview/Cargo.toml --target-dir $previewRoot
         if ($LASTEXITCODE -ne 0) { throw "Failed to build the Explorer plugin preview handler" }
+        # Only the NSIS UI runs inside a 32-bit process. It is not installed.
+        cargo build --locked --release --lib --manifest-path tools/windows-setup/Cargo.toml --target i686-pc-windows-msvc --target-dir $setupRoot
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to build the setup UI. Check rustup target add i686-pc-windows-msvc.' }
     } finally {
         $env:RUSTFLAGS = $rustflags
         $env:CARGO_ENCODED_RUSTFLAGS = $encodedRustflags
@@ -65,7 +78,7 @@ try {
     $providerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $provider).Hash
     $preview = Join-Path $previewRoot 'release/openplayer_plugin_preview.dll'
     $previewHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $preview).Hash
-    $bundle = (New-Item -ItemType Directory -Force -Path (Join-Path $target 'release/bundle/nsis')).FullName
+    $bundle = (New-Item -ItemType Directory -Force -Path (Join-Path $target $bundleDirectory)).FullName
     $installer = Join-Path $bundle "OpenPlayer_$($version)_x64-setup.exe"
 
     # Generate both registration lists from the Rust media catalog.
@@ -90,6 +103,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Failed to pack or verify libmpv" }
     $arguments = @(
         "/DPRODUCT_VERSION=$version"
+        "/DSETUP_PLUGIN_DIR=$(Join-Path $setupRoot 'i686-pc-windows-msvc/release')"
         "/DPLAYER_EXE=$app"
         "/DMCP_EXE=$mcp"
         "/DMCP_VERSION=$bridge"
@@ -125,5 +139,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "NSIS update build failed with exit code $LASTEXITCODE" }
     Get-Item -LiteralPath $installer,$lite
 } finally {
+    $env:OPENPLAYER_MPV_DIR = $previousMpv
     Pop-Location
 }

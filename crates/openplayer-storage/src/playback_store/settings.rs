@@ -2,7 +2,7 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use super::{helpers::*, *};
 
-impl PlaybackStore {
+impl<D: ReadableDatabase> PlaybackStore<D> {
     pub fn settings(&self) -> Result<PlaybackSettings, String> {
         let transaction = self
             .database
@@ -19,33 +19,6 @@ impl PlaybackStore {
         };
 
         decode_settings(stored.value())
-    }
-
-    pub fn update_settings(
-        &mut self,
-        update: PlaybackSettingsUpdate,
-    ) -> Result<PlaybackSettings, String> {
-        let mut settings = self.settings()?;
-        merge_settings_update(&mut settings, update);
-        let transaction = self
-            .database
-            .begin_write()
-            .map_err(|error| format!("failed to write playback settings: {error}"))?;
-        {
-            let mut table = transaction
-                .open_table(PLAYBACK_SETTINGS)
-                .map_err(|error| format!("failed to open playback settings table: {error}"))?;
-            let encoded = serde_json::to_string(&settings)
-                .map_err(|error| format!("failed to encode playback settings: {error}"))?;
-            table
-                .insert(PLAYBACK_SETTINGS_KEY, encoded.as_str())
-                .map_err(|error| format!("failed to store playback settings: {error}"))?;
-        }
-        transaction
-            .commit()
-            .map_err(|error| format!("failed to commit playback settings: {error}"))?;
-
-        Ok(settings)
     }
 
     pub fn media_settings(&self, path: &str) -> Result<MediaPlaybackSettings, String> {
@@ -70,6 +43,35 @@ impl PlaybackStore {
         if settings.path.is_empty() {
             settings.path = key;
         }
+        Ok(settings)
+    }
+}
+
+impl PlaybackStore {
+    pub fn update_settings(
+        &mut self,
+        update: PlaybackSettingsUpdate,
+    ) -> Result<PlaybackSettings, String> {
+        let mut settings = self.settings()?;
+        merge_settings_update(&mut settings, update);
+        let transaction = self
+            .database
+            .begin_write()
+            .map_err(|error| format!("failed to write playback settings: {error}"))?;
+        {
+            let mut table = transaction
+                .open_table(PLAYBACK_SETTINGS)
+                .map_err(|error| format!("failed to open playback settings table: {error}"))?;
+            let encoded = serde_json::to_string(&settings)
+                .map_err(|error| format!("failed to encode playback settings: {error}"))?;
+            table
+                .insert(PLAYBACK_SETTINGS_KEY, encoded.as_str())
+                .map_err(|error| format!("failed to store playback settings: {error}"))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("failed to commit playback settings: {error}"))?;
+
         Ok(settings)
     }
 

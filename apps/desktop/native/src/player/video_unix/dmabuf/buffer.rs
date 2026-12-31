@@ -50,9 +50,37 @@ pub(super) struct Buffer {
     handle: vk::Buffer,
 }
 
+pub(super) fn identity(ui: &WgpuContext) -> Option<DeviceId> {
+    if ui.device_lost() {
+        return None;
+    }
+    // SAFETY: the HAL guard keeps the instance and adapter alive. We only
+    // copy immutable UUID bytes, never a GPU object, to the worker.
+    unsafe {
+        let dev = ui.device.as_hal::<Vulkan>()?;
+        let mut ids = vk::PhysicalDeviceIDProperties::default();
+        dev.shared_instance()
+            .raw_instance()
+            .get_physical_device_properties2(
+                dev.raw_physical_device(),
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut ids),
+            );
+        if ids.device_uuid == [0; 16] || ids.driver_uuid == [0; 16] {
+            return None;
+        }
+        let mut id = [0; 32];
+        id[..16].copy_from_slice(&ids.device_uuid);
+        id[16..].copy_from_slice(&ids.driver_uuid);
+        Some(id)
+    }
+}
+
 impl Device {
     pub(super) fn new(ui: WgpuContext, expected: DeviceId) -> Result<Self> {
-        ensure!(!ui.device_lost(), "GPUI device lost");
+        ensure!(
+            identity(&ui) == Some(expected),
+            "different Vulkan adapters or drivers"
+        );
         let limits = ui.device.limits();
         ensure!(
             limits.max_storage_buffers_per_shader_stage > 0
@@ -78,18 +106,6 @@ impl Device {
             );
             let instance = dev.shared_instance().raw_instance();
             let physical = dev.raw_physical_device();
-            let mut ids = vk::PhysicalDeviceIDProperties::default();
-            instance.get_physical_device_properties2(
-                physical,
-                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut ids),
-            );
-            ensure!(
-                expected[..16] == ids.device_uuid
-                    && expected[16..] == ids.driver_uuid
-                    && ids.device_uuid != [0; 16]
-                    && ids.driver_uuid != [0; 16],
-                "different Vulkan adapters or drivers"
-            );
             let mut props = vk::ExternalBufferProperties::default();
             instance.get_physical_device_external_buffer_properties(
                 physical,

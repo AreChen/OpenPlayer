@@ -374,6 +374,40 @@ fn failed_startup_can_retry_the_queued_file() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
+fn speculative_resume_outside_the_recent_page_respects_busy_and_private_profiles() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let file = profile.path().join("older.mp4");
+    let paths = std::slice::from_ref(&file);
+    let mut writer = c.store()?;
+    let mut entries = writer
+        .remember(PlaybackHistoryUpdate {
+            path: file.to_string_lossy().into_owned(),
+            name: None,
+            position: 42.,
+            duration: 100.,
+            updated_at: None,
+        })
+        .map_err(anyhow::Error::msg)?;
+    let mut different = entries.remove(0);
+    different.path = "another.mp4".into();
+    c.set_history(vec![different; crate::playback_store::HISTORY_LIST_LIMIT]);
+    assert!(c.startup_file(paths).is_none());
+    drop(writer);
+    assert_eq!(c.startup_file(paths).unwrap().resume, 42.);
+    assert_eq!(
+        c.startup_file(&[profile.path().join("new.mp4")])
+            .unwrap()
+            .resume,
+        0.
+    );
+    c.ui.incognito = true;
+    assert_eq!(c.startup_file(paths).unwrap().resume, 0.);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 fn first_local_file_preloads_paused_and_attaches_only_once() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let file = profile.path().join("startup.y4m");
@@ -410,6 +444,10 @@ fn first_local_file_preloads_paused_and_attaches_only_once() -> Result<()> {
         0.
     );
     c.ui.incognito = false;
+    c.playback.volume = 37.;
+    c.playback.playback_speed = 1.25;
+    c.playback.video_fill = true;
+    c.ui.muted = true;
     let startup = c.startup_file(std::slice::from_ref(&file)).unwrap();
     assert_eq!(startup.resume, 0.625);
     let mpv = Arc::new(headless()?);
@@ -425,10 +463,23 @@ fn first_local_file_preloads_paused_and_attaches_only_once() -> Result<()> {
     c.playback.hwdec_mode = "hardware".into();
     assert!(!c.accept_preload(&startup, &mpv));
     c.playback.hwdec_mode = "software".into();
+    c.playback.volume = 41.;
+    assert!(!c.accept_preload(&startup, &mpv));
+    c.playback.volume = 37.;
+    c.ui.muted = false;
+    assert!(!c.accept_preload(&startup, &mpv));
+    c.ui.muted = true;
+    c.playback.video_fill = false;
+    assert!(!c.accept_preload(&startup, &mpv));
+    c.playback.video_fill = true;
     assert!(c.accept_preload(&startup, &mpv));
     c.prepare_first_frame(&mpv)?;
     c.attach_playback_core(mpv.clone())?;
     assert_eq!(mpv.get_property::<i64>("playlist/0/id")?, id);
+    assert_eq!(mpv.get_property::<f64>("volume")?, 37.);
+    assert_eq!(mpv.get_property::<f64>("speed")?, 1.25);
+    assert_eq!(mpv.get_property::<f64>("panscan")?, 1.);
+    assert!(mpv.get_property::<bool>("mute")?);
     assert!(mpv.get_property::<bool>("pause")?);
     c.release_startup_clock();
     assert!(!mpv.get_property::<bool>("pause")?);
@@ -488,6 +539,8 @@ fn playback_gpu_and_decoder_preferences_survive_private_sessions() -> Result<()>
         assert_eq!(c.hardware_decode(), openplayer_backend_mpv::AUTO_HWDEC);
         c.action("incognito", json!(true))?;
         c.action("windowsPlaybackGpu", json!("10de:2208@01:00.0"))?;
+        c.action("windowsVulkanRenderer", json!(true))?;
+        assert_eq!(c.hardware_decode(), openplayer_backend_mpv::AUTO_HWDEC);
         c.action("windowsVulkanVideo", json!(true))?;
         assert_eq!(
             c.hardware_decode(),
@@ -498,13 +551,16 @@ fn playback_gpu_and_decoder_preferences_survive_private_sessions() -> Result<()>
     }
     let mut c = test_controller(profile.path())?;
     assert_eq!(c.ui.playback_gpu.as_deref(), Some("10de:2208@01:00.0"));
-    assert!(c.ui.vulkan_video && c.ui.incognito);
+    assert!(c.ui.vulkan_video && c.ui.vulkan_renderer && c.ui.incognito);
     c.action("toggleDecode", Value::Null)?;
     assert_eq!(
         c.hardware_decode(),
         backend::DecodePath::windows(true).hwdec()
     );
     c.action("windowsVulkanVideo", json!(false))?;
+    assert!(c.ui.vulkan_renderer);
+    c.action("windowsVulkanRenderer", json!(false))?;
+    assert!(!c.ui.vulkan_renderer);
     assert_eq!(c.hardware_decode(), openplayer_backend_mpv::AUTO_HWDEC);
     Ok(())
 }

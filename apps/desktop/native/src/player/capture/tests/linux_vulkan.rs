@@ -42,7 +42,11 @@ fn sandboxed_vulkan_subtitles_and_capture() -> Result<()> {
     ensure!(status.success(), "generate capture fixture");
 
     let mpv = playback::start()?;
-    let (mut render, _updates) = SoftwareRenderer::new(mpv.clone())?;
+    let (mut render, _updates) = SoftwareRenderer::new(mpv.clone(), None)?;
+    ensure!(
+        render.uses_vulkan(),
+        "offscreen Vulkan renderer unavailable"
+    );
     // No window is present here. This tests the actual worker's Vulkan
     // renderer with its memory destination and the independent control pipe.
     let _ = render.draw(641, 361)?;
@@ -60,13 +64,15 @@ fn sandboxed_vulkan_subtitles_and_capture() -> Result<()> {
             && playback_time(&mpv).is_ok_and(|pos| pos >= 1.95)
     })?;
     let hwdec = mpv.get_property::<String>("hwdec-current")?;
-    let expected = match std::env::var("OPENPLAYER_LINUX_VIDEO").as_deref() {
-        Ok("vulkan-video") => "vulkan",
-        Ok("vulkan" | "vulkan-amd" | "vulkan-intel") => "vaapi",
-        Ok("vulkan-nvidia") => "nvdec",
-        _ => anyhow::bail!("select an explicit Vulkan mode to run this test"),
-    };
-    assert_eq!(hwdec, expected);
+    if std::env::var("OPENPLAYER_LINUX_VIDEO").as_deref() == Ok("vulkan-video") {
+        assert_eq!(hwdec, "vulkan");
+    } else {
+        ensure!(
+            !matches!(hwdec.as_str(), "no" | ""),
+            "expected hardware decoding"
+        );
+    }
+    eprintln!("Vulkan capture decoder: {hwdec}");
 
     let capture = |subtitles| -> Result<image::RgbImage> {
         let file = Screenshot { subtitles }.save(&mpv, source, outputs.path(), ImageFormat::Png)?;

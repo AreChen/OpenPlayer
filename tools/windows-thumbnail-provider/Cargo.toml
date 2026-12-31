@@ -12,6 +12,7 @@ license = "GPL-3.0-only"
 crate-type = ["cdylib"]
 
 [dependencies]
+openplayer-isolation = { path = "../../crates/openplayer-isolation" }
 windows-core = "=0.62.2"
 windows = { version = "=0.62.2", features = [
     "Win32_Foundation",

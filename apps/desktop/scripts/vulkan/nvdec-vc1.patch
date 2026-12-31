@@ -1,0 +1,5 @@
+--- a/libavcodec/nvdec_vc1.c
++++ b/libavcodec/nvdec_vc1.c
+@@ -130 +130 @@
+-    marker_size = (size >= sizeof(marker) && AV_RB32(buffer) != marker) ? sizeof(marker) : 0;
++    marker_size = (size < sizeof(marker) || AV_RB32(buffer) != marker) ? sizeof(marker) : 0;

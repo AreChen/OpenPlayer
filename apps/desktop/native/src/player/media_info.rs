@@ -265,10 +265,10 @@ pub(super) fn probe_relay(url: &str) -> Result<MediaInfo> {
 
 pub(super) fn inspect_input(path: &CStr, protocols: &str) -> Result<MediaInfo> {
     let mpv = Mpv::with_initializer(|initializer| {
+        openplayer_backend_mpv::disable_builtin_scripts(&initializer)?;
         for (name, value) in [
             ("config", "no"),
             ("load-scripts", "no"),
-            ("ytdl", "no"),
             ("autoload-files", "no"),
             ("access-references", "no"),
             ("stream-lavf-o", protocols),

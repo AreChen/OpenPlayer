@@ -2,7 +2,7 @@ use redb::{ReadableDatabase, ReadableTable};
 
 use super::{helpers::*, *};
 
-impl PlaybackStore {
+impl<D: ReadableDatabase> PlaybackStore<D> {
     pub fn network_stream_history(&self) -> Result<Vec<NetworkStreamHistoryEntry>, String> {
         let transaction = self
             .database
@@ -33,7 +33,9 @@ impl PlaybackStore {
 
         Ok(entries)
     }
+}
 
+impl PlaybackStore {
     pub fn remember_network_stream(
         &mut self,
         update: NetworkStreamHistoryUpdate,

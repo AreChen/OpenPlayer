@@ -29,6 +29,8 @@ pub(super) const TIMELINE_PREVIEW: &str = "timelinePreview";
 pub(super) const PLAYBACK_GPU: &str = "windowsPlaybackGpu";
 #[cfg(windows)]
 pub(super) const VULKAN_VIDEO: &str = "windowsVulkanVideo";
+#[cfg(windows)]
+pub(super) const VULKAN_RENDERER: &str = "windowsVulkanRenderer";
 #[cfg(target_os = "linux")]
 pub(super) const HIGH_PRECISION_COLOR: &str = "highPrecisionColor";
 pub(super) const TITLEBAR_OPACITY: &str = "titlebarOpacity";
@@ -167,6 +169,7 @@ pub(super) struct Preferences {
     path: PathBuf,
     // Refresh the settings index only on configuration edits, never on playback ticks.
     revision: u64,
+    directory_write: Option<std::thread::JoinHandle<Option<String>>>,
     pub(super) pending: BTreeMap<&'static str, Option<String>>,
 }
 
@@ -175,6 +178,7 @@ impl Preferences {
         Self {
             path,
             revision: 0,
+            directory_write: None,
             pending: BTreeMap::new(),
         }
     }
@@ -200,6 +204,8 @@ impl Preferences {
                 PLAYBACK_GPU,
                 #[cfg(windows)]
                 VULKAN_VIDEO,
+                #[cfg(windows)]
+                VULKAN_RENDERER,
                 #[cfg(target_os = "linux")]
                 HIGH_PRECISION_COLOR,
                 TITLEBAR_OPACITY,
@@ -251,6 +257,7 @@ impl Preferences {
     // and silently take effect on a later settings flush.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(super) fn commit_access(&mut self, value: Option<String>) -> anyhow::Result<()> {
+        self.finish_directory();
         openplayer_storage::write_settings(
             &self.path,
             &mut BTreeMap::from([(MEDIA_ACCESS, value)]),
@@ -307,7 +314,45 @@ impl Preferences {
             .unwrap_or_else(|| bindings.clone()))
     }
 
+    // One short-lived write at a time. Keep a later selection in pending
+    // even if an older write fails. No media paths are added to history.
+    pub(super) fn persist_directory(&mut self) {
+        if self.pending.len() != 1 || !self.pending.contains_key(LAST_MEDIA_DIRECTORY) {
+            return;
+        }
+        self.finish_directory();
+        let Some(Some(directory)) = self.pending.get(LAST_MEDIA_DIRECTORY).cloned() else {
+            return;
+        };
+        let path = self.path.clone();
+        if let Ok(task) = std::thread::Builder::new()
+            .name("save-directory".into())
+            .spawn(move || {
+                let mut update = BTreeMap::from([(LAST_MEDIA_DIRECTORY, Some(directory))]);
+                if let Err(error) = openplayer_storage::write_settings(&path, &mut update) {
+                    eprintln!("OpenPlayer directory preference: {error:#}");
+                    return update.remove(LAST_MEDIA_DIRECTORY).flatten();
+                }
+                None
+            })
+        {
+            self.directory_write = Some(task);
+            self.pending.remove(LAST_MEDIA_DIRECTORY);
+        }
+    }
+
+    pub(super) fn finish_directory(&mut self) {
+        if let Some(task) = self.directory_write.take()
+            && let Ok(Some(directory)) = task.join()
+        {
+            self.pending
+                .entry(LAST_MEDIA_DIRECTORY)
+                .or_insert(Some(directory));
+        }
+    }
+
     pub(super) fn flush(&mut self) -> anyhow::Result<()> {
+        self.finish_directory();
         openplayer_storage::write_settings(&self.path, &mut self.pending)
     }
 }
@@ -315,6 +360,27 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_directory_write_preserves_newer_edits_and_retries_errors() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("storage");
+        let mut preferences = Preferences::new(dir.join("settings.redb"));
+        std::fs::write(&dir, b"blocked")?;
+        preferences.set(LAST_MEDIA_DIRECTORY, Some("old".into()));
+        preferences.persist_directory();
+        preferences.finish_directory();
+        assert_eq!(
+            preferences.pending[LAST_MEDIA_DIRECTORY].as_deref(),
+            Some("old")
+        );
+        std::fs::remove_file(&dir)?;
+        preferences.persist_directory();
+        preferences.set(LAST_MEDIA_DIRECTORY, Some("latest".into()));
+        preferences.flush()?;
+        assert_eq!(preferences.read()?[LAST_MEDIA_DIRECTORY], "latest");
+        Ok(())
+    }
 
     #[test]
     fn plugin_shortcuts_round_trip_and_reset_without_changing_native_defaults() {

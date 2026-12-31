@@ -13,6 +13,8 @@ pub use d3d11::{FrameInfo, create_device};
 #[cfg(windows)]
 pub mod shared;
 mod software;
+#[cfg(windows)]
+pub mod win32;
 pub use software::SoftwareRenderer;
 #[cfg(target_os = "linux")]
 pub mod vulkan;

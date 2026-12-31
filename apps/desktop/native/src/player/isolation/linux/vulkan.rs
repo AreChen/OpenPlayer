@@ -1,7 +1,9 @@
 //! libmpv advanced control dispatches some synchronous requests (notably
 //! screenshots) via the render callback, even while paused or minimized.
 //! Keep consuming them without waiting for a paint or for the control pipe.
-use super::{DeviceId, Draw, Receiver, Result, Signal, UnixStream, Vulkan, ensure, surface_pixels};
+use super::{
+    Draw, Negotiated, Receiver, Result, Signal, UnixStream, Vulkan, ensure, surface_pixels,
+};
 use openplayer_renderer::vulkan::Destination;
 use std::{os::fd::AsFd, sync::mpsc::SyncSender};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -11,7 +13,7 @@ pub(super) fn serve(
     mut gpu: Vulkan,
     mut updates: Receiver<()>,
     signal: Signal,
-    ready: SyncSender<Option<DeviceId>>,
+    ready: SyncSender<Option<Negotiated>>,
 ) -> Result<()> {
     socket.set_nonblocking(true)?;
     tokio::runtime::Builder::new_current_thread()
@@ -19,7 +21,10 @@ pub(super) fn serve(
         .build()?
         .block_on(async {
             let mut socket = tokio::net::UnixStream::from_std(socket)?;
-            ready.send(Some(gpu.device_id()))?;
+            ready.send(Some(Negotiated {
+                id: gpu.device_id(),
+                dma_buf: gpu.can_import_dma_buf(),
+            }))?;
             let mut output = None;
             let mut packet = [0; Draw::LEN];
             let mut filled = 0;

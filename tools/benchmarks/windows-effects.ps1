@@ -12,6 +12,9 @@ param(
     [string]$Interpolator,
     [switch]$DebugBuild,
     [switch]$PackageProfile,
+    [string]$VulkanRuntime,
+    [ValidateSet("d3d11","vulkan")][string]$Renderer,
+    [int]$PlaybackGpu = -1,
     [securestring]$TranslationToken,
     [switch]$DownloadSpeech,
     [string]$SpeechArchive,
@@ -43,6 +46,10 @@ $needsXe = $needsRuntime -and (!$Interpolator -or $provider -eq 'xefg' -or $Case
 $needsNr = $needsRuntime -and ($studioEffects -or $Cases -match '(^|,)(nr\d+|rapid|loop|providers)')
 $runtimePath = if ($needsXe -or $needsNr) { (Resolve-Path -LiteralPath $Runtimes).Path }
 $mpv = (Resolve-Path "$root/vendor/native/mpv/windows-x64").Path
+if ($VulkanRuntime) {
+    $mpv = & "$root/apps/desktop/scripts/resolve-windows-vulkan.ps1" -VulkanRuntime $VulkanRuntime
+    if (!$Renderer) { $Renderer = 'vulkan' }
+}
 $lab = (New-Item -ItemType Directory -Path "$root/target/xe-stack-bench" -Force).FullName
 $run = (New-Item -ItemType Directory -Path "$lab/$([guid]::NewGuid().ToString('N'))").FullName
 Write-Host "Isolated benchmark in $run"
@@ -141,7 +148,7 @@ try {
     if ($LASTEXITCODE) { throw "Build failed. $output" }
     $binary = $output | ForEach-Object { ($_ | ConvertFrom-Json).executable } |
         Where-Object { $_ } | Select-Object -Last 1
-    $app = "$run/probe.exe"
+    $app = "$run/openplayer-effects-bench.exe"
     Copy-Item -LiteralPath $binary -Destination $app
     $start = [Diagnostics.ProcessStartInfo]::new($app)
     $start.UseShellExecute = $false
@@ -156,6 +163,7 @@ try {
     if ($Interpolator) { $start.Environment['OPENPLAYER_BENCH_INTERPOLATOR'] = $manifest.id }
     $start.Environment['OPENPLAYER_BENCH_MEDIA'] = $mediaPath
     $start.Environment['OPENPLAYER_BENCH_CASE'] = $Cases
+    if ($Renderer) { $start.Environment['OPENPLAYER_WINDOWS_RENDERER'] = $Renderer }
     $start.Environment['OPENPLAYER_FULLSCREEN_CYCLES'] = "$FullscreenCycles"
     if ($CheckColorBars) { $start.Environment['OPENPLAYER_TEST_COLOR_BARS'] = '1' }
     $start.Environment['OPENPLAYER_BENCH_WIDTH'] = "$Width"
@@ -165,6 +173,7 @@ try {
         $null = $start.Environment.Remove($key)
     }
     if ($NeuralGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_NR_GPU'] = "$NeuralGpu" }
+    if ($PlaybackGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_ADAPTER'] = "$PlaybackGpu" }
     if ($GenerationGpu -ge 0) { $start.Environment['OPENPLAYER_BENCH_FG_GPU'] = "$GenerationGpu" }
     if ($Cases -eq 'studio') {
         if (!$Example) { throw 'Supply -Example with a trusted, extracted AI Subtitles package.' }
@@ -215,6 +224,10 @@ try {
     }
     if ($proc.ExitCode -ne 0 -or $log.Result -notmatch 'CADENCE end ' -or $log.Result -match 'queue stalled') {
         throw "Check $run/effects.log"
+    }
+    if ($Renderer -eq 'vulkan' -and
+        ($log.Result -notmatch 'OpenPlayer: Vulkan renderer ready' -or $log.Result -match 'OpenPlayer: Vulkan unavailable')) {
+        throw "Vulkan was requested but did not remain active. Check $run/effects.log"
     }
     if ($RenderTimings) {
         $stages = "$run/roaming/render-stages.jsonl"

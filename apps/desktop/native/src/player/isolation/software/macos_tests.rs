@@ -128,8 +128,87 @@ fn macos_paused_frame_survives_blocked_controls_resize_and_seek() -> Result<()> 
 
 #[cfg(target_arch = "aarch64")]
 #[test]
+#[ignore = "requires Apple Silicon GPU and a generated silent H.264 clip"]
+fn apple_surface_leases() -> Result<()> {
+    use apple::Pixels;
+    let mpv = playback::start()?;
+    let (mut renderer, _updates) = SoftwareRenderer::new(mpv.clone())?;
+    mpv.set_property("mute", true)?;
+    mpv.set_property("hwdec", openplayer_backend_mpv::AUTO_HWDEC)?;
+    mpv.command("loadfile", &[&std::env::var("OPENPLAYER_CLIP_SOURCE")?])?;
+    let mut next = |w, h| -> Result<Pixels> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(event) = mpv.wait_event(0.) {
+                event?;
+            }
+            if let Some(frame) = renderer.draw_for_window(w, h)? {
+                return Ok(frame);
+            }
+            ensure!(Instant::now() < deadline, "no frame at {w}x{h}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let Pixels::Surface(frame) = next(961, 541)? else {
+            anyhow::bail!("expected direct surface");
+        };
+        held.push(frame.0.clone());
+    }
+    ensure!(matches!(next(961, 541)?, Pixels::Memory(_)));
+    held.clear();
+    ensure!(matches!(next(961, 541)?, Pixels::Surface(_)));
+    mpv.command("seek", &["2", "absolute+exact"])?;
+    mpv.set_property("pause", true)?;
+    // A size change can have an exact-size local frame while the pool settles.
+    for (w, h) in [
+        (2560, 1440),
+        (3024, 1964),
+        (3456, 2234),
+        (3840, 2160),
+        (2234, 3456),
+        (2160, 3840),
+        (959, 539),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !matches!(next(w, h)?, Pixels::Surface(_)) {
+            ensure!(Instant::now() < deadline, "not sampling {w}x{h}");
+        }
+        eprintln!("paused direct {w}x{h}");
+    }
+    let Pixels::Memory(bytes) = next(4097, 513)? else {
+        anyhow::bail!("over-budget shared slot")
+    };
+    assert_eq!(bytes.len(), 4097 * 513 * 4);
+    assert_eq!(mpv.get_property::<String>("hwdec-current")?, "videotoolbox");
+    std::thread::sleep(Duration::from_millis(200));
+    ensure!(matches!(next(641, 359)?, Pixels::Surface(_)));
+    std::thread::sleep(Duration::from_millis(200));
+    renderer.draw_for_window(641, 359)?;
+    let SoftwareRenderer::Gpu(_, _, host) = renderer else {
+        anyhow::bail!("no GPU")
+    };
+    assert_eq!(host.pool_state(), ((768, 384), false));
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
 #[ignore = "requires Apple Silicon GPU and a generated silent H.264 + AAC clip with matching SRT"]
 fn apple_gpu_capture() -> Result<()> {
+    capture_with_transport(false)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "requires Apple Silicon GPU and a generated silent H.264 + AAC clip with matching SRT"]
+fn apple_direct_capture() -> Result<()> {
+    capture_with_transport(true)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn capture_with_transport(direct: bool) -> Result<()> {
     use crate::player::capture::{Recording, Screenshot};
     use openplayer_plugin_sdk::{ImageFormat, RecordingFormat};
     let source = std::env::var("OPENPLAYER_CLIP_SOURCE")?;
@@ -157,7 +236,16 @@ fn apple_gpu_capture() -> Result<()> {
             if let Some(event) = mpv.wait_event(0.) {
                 event?;
             }
-            if updates.try_recv().is_ok() && renderer.draw(1920, 1080)?.is_some() {
+            if updates.try_recv().is_ok()
+                && if direct {
+                    matches!(
+                        renderer.draw_for_window(1920, 1080)?,
+                        Some(apple::Pixels::Surface(_))
+                    )
+                } else {
+                    renderer.draw(1920, 1080)?.is_some()
+                }
+            {
                 count += 1;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -197,7 +285,11 @@ fn apple_gpu_capture() -> Result<()> {
         unreachable!()
     };
     eprintln!("completed Metal frames={}", host.shared_frames);
-    ensure!(host.shared_frames > 100, "unexpected readback fallback");
+    if direct {
+        ensure!(host.shared_frames == 0, "unexpected Metal copies");
+    } else {
+        ensure!(host.shared_frames > 100, "unexpected readback fallback");
+    }
     // A failed blit must retire the pool and redraw even without a new tick.
     host.fail_next = true;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -215,6 +307,60 @@ fn apple_gpu_capture() -> Result<()> {
             "no paused frame after failed blit"
         );
         std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+#[ignore = "offscreen transport probe; requires generated silent 4K60 H.264 clip"]
+fn retina_transport_probe() -> Result<()> {
+    let mpv = playback::start()?;
+    let (mut renderer, mut events) = SoftwareRenderer::new(mpv.clone())?;
+    mpv.set_property("mute", true)?;
+    mpv.set_property("hwdec", openplayer_backend_mpv::AUTO_HWDEC)?;
+    mpv.command("loadfile", &[&std::env::var("OPENPLAYER_CLIP_SOURCE")?])?;
+    for (w, h) in [
+        (1280, 720),
+        (2560, 1440),
+        (3024, 1964),
+        (3456, 2234),
+        (3840, 2160),
+        (2160, 3840),
+        (1280, 720),
+    ] {
+        let start = Instant::now();
+        let mut frames = Vec::new();
+        let mut direct = 0;
+        let mut hold = None;
+        renderer.draw_for_window(w, h)?;
+        while start.elapsed() < Duration::from_secs(4) {
+            if let Some(event) = mpv.wait_event(0.) {
+                event?;
+            }
+            if events.try_recv().is_ok()
+                && let Some(frame) = renderer.draw_for_window(w, h)?
+            {
+                if start.elapsed() >= Duration::from_secs(1) {
+                    frames.push(start.elapsed());
+                    direct += usize::from(matches!(frame, apple::Pixels::Surface(_)));
+                }
+                hold = Some(frame);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(hold);
+        ensure!(frames.len() > 2, "no frames at {w}x{h}");
+        let mut d = frames.windows(2).map(|t| t[1] - t[0]).collect::<Vec<_>>();
+        d.sort_unstable();
+        let fps = d.len() as f64 / (*frames.last().unwrap() - frames[0]).as_secs_f64();
+        eprintln!(
+            "probe {w}x{h}: direct={direct} memory={} fps={fps:.2} p95={:?} hwdec={} total_drops={}",
+            frames.len() - direct,
+            d[d.len() * 95 / 100],
+            mpv.get_property::<String>("hwdec-current")?,
+            mpv.get_property::<i64>("frame-drop-count")?
+        );
     }
     Ok(())
 }

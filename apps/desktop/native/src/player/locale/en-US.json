@@ -25,7 +25,9 @@
     "auto": "Automatic",
     "missing": "Unavailable · Automatic",
     "vulkan": "Try Vulkan Video decoding (experimental)",
-    "vulkanDescription": "Requires hardware decoding. HEVC tries D3D11 first, other formats try Vulkan first. Unsupported formats fall back automatically. mpv and the driver choose the Vulkan GPU. Copying frames to D3D11 may add overhead."
+    "vulkanDescription": "Allow Vulkan Video for hardware decoding. The Vulkan renderer tries compatible platform decoders first. This setting does not switch renderers.",
+    "renderer": "Use Vulkan rendering (experimental)",
+    "rendererDescription": "After restart, local videos use the selected GPU. If sharing a frame fails at startup, OpenPlayer switches back to D3D11. Streaming is unchanged."
   },
   "iconNames": {
     "bookmark": "Bookmark",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "Renderer",
     "hostMemory": "App RAM",
     "workerMemory": "Worker RAM",
     "dedicatedGpu": "Dedicated GPU",

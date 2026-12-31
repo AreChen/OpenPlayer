@@ -83,13 +83,12 @@ impl SoftwareDecoder {
         }
         let stride = (width * 4).next_multiple_of(64);
         let mut mpv = Mpv::with_initializer(|init| {
+            openplayer_backend_mpv::disable_builtin_scripts(&init)?;
             for (key, value) in [
                 ("vo", "libmpv"),
                 ("video-rotate", "no"),
                 ("config", "no"),
                 ("autoload-files", "no"),
-                ("ytdl", "no"),
-                ("osc", "no"),
                 ("demuxer-lavf-o", "protocol_whitelist=file"),
                 ("stream-lavf-o", "protocol_whitelist=file"),
                 ("hwdec", "no"),

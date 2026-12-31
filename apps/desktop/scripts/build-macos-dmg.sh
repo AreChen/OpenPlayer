@@ -135,6 +135,20 @@ rm -f "$probe"
 probe=""
 
 # Sign nested executables before sealing the containing app.
+case "${OPENPLAYER_QUICKLOOK:-off}" in
+  off) ;;
+  check)
+    bash apps/desktop/native/macos/quicklook/build.sh "$app" "$temporary/quicklook"
+    ;;
+  embed)
+    if [[ "$mode" != notarized ]]; then
+      echo "Quick Look embedding requires a signed distribution build" >&2
+      exit 1
+    fi
+    bash apps/desktop/native/macos/quicklook/build.sh "$app" "$temporary/quicklook" "$identity" "$keychain"
+    ;;
+  *) echo "Unknown OPENPLAYER_QUICKLOOK mode" >&2; exit 1 ;;
+esac
 sign_code "$mcp"
 sign_code "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -146,8 +160,14 @@ fi
 
 mkdir -p "$(dirname "$dmg")" "$mountpoint"
 ln -s /Applications "$dmg_root/Applications"
+# Build Finder metadata on the volume itself, without opening Finder on CI.
+xcrun clang -fobjc-arc -framework Foundation -framework CoreServices \
+  -framework CoreGraphics -framework ImageIO apps/desktop/scripts/macos-dmg-layout.m \
+  -o "$temporary/layout"
+staging="$temporary/installer.dmg"
+# HFS+ preserves the Finder background alias across conversion and remount.
 for attempt in 1 2 3; do
-  if hdiutil create -volname OpenPlayer -srcfolder "$dmg_root" -ov -format UDZO "$dmg"; then
+  if hdiutil create -volname OpenPlayer -fs HFS+ -srcfolder "$dmg_root" -ov -format UDRW "$staging"; then
     break
   else
     status=$?
@@ -155,9 +175,13 @@ for attempt in 1 2 3; do
       exit "$status"
     fi
   fi
-  rm -f "$dmg"
+  rm -f "$staging"
   sleep "$((attempt * 5))"
 done
+hdiutil attach "$staging" -readwrite -nobrowse -noautoopen -mountpoint "$mountpoint"
+"$temporary/layout" "$mountpoint"
+hdiutil detach "$mountpoint"
+hdiutil convert "$staging" -ov -format UDZO -o "$dmg"
 
 if [[ "$mode" == notarized ]]; then
   sign "$dmg"
@@ -168,6 +192,8 @@ fi
 hdiutil verify "$dmg"
 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mountpoint"
 test "$(readlink "$mountpoint/Applications")" == /Applications
+test -s "$mountpoint/.DS_Store"
+test -s "$mountpoint/.background.tiff"
 codesign --verify --strict --verbose=2 "$mountpoint/OpenPlayer.app/Contents/MacOS/openplayer-mcp"
 codesign --verify --deep --strict --verbose=2 "$mountpoint/OpenPlayer.app"
 node apps/desktop/scripts/bundle-macos-libmpv.mjs --verify "$mountpoint/OpenPlayer.app"

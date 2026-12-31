@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::mpsc::{self, Receiver};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod apple;
+pub(in crate::player) mod apple;
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests;
 
@@ -166,6 +166,11 @@ pub(super) fn serve(
                     scaler.resize(&mpv, (width, height));
                 }
                 let frame = render.draw(width, height)?;
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                let frame = frame.map(|pixels| match pixels {
+                    apple::Pixels::Memory(bytes) => bytes,
+                    apple::Pixels::Surface(_) => unreachable!("worker local renderer"),
+                });
                 io.send(&frame.is_some())?;
                 if let Some(bytes) = frame {
                     io.output.write_all(&bytes)?;

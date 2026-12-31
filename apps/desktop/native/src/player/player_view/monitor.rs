@@ -105,7 +105,7 @@ impl PlayerView {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 32.).clamp(0., 436.);
         let compact = width < 380.;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let height = f32::from(size.height);
         let p = self.palette;
         let ui = &self.ui;
@@ -224,6 +224,12 @@ impl PlayerView {
                 ),
                 ("plugins.drops", drops),
             ]));
+        #[cfg(any(windows, target_os = "linux"))]
+        if height >= 280.
+            && let Some(renderer) = &self.renderer
+        {
+            panel = panel.child(cell("monitor.renderer", renderer.render_path().into()));
+        }
         #[cfg(windows)]
         if height >= 280.
             && let Some(renderer) = &self.renderer
@@ -241,7 +247,7 @@ impl PlayerView {
                     .memory_monitor
                     .as_ref()
                     .map_or(0., |m| m.rows.len() as f32 * 18.);
-                let count = ((height - 245. - memory_height) / 18.).max(0.) as usize;
+                let count = ((height - 263. - memory_height) / 18.).max(0.) as usize;
                 panel = panel.child(
                     div()
                         .border_t_1()

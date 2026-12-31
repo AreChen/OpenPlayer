@@ -72,7 +72,7 @@ impl PlayerView {
                     ranks.entry(e.path.clone()).or_insert(i);
                 }
                 if let Some(path) = path
-                    && let Ok(older) = crate::playback_store::PlaybackStore::open(path)
+                    && let Ok(older) = crate::playback_store::PlaybackStore::open_read(&path)
                         .and_then(|s| s.list_all_history())
                 {
                     for (i, e) in older.into_iter().enumerate() {

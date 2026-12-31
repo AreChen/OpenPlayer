@@ -1,6 +1,6 @@
 # Desktop architecture
 
-[OpenPlayer roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [Regression checks](regression-checks.md)
+[OpenPlayer roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [Regression checks](regression-checks.md) · [Desktop thumbnails](desktop-thumbnails.md) · [4.3.0 measurements](../../tools/benchmarks/4.3.0.md)
 
 The desktop binary uses a GPUI Fast player window with separate native settings and theme designer windows. The host and plugins use GPUI Kit 1.0's `gpui-base` with the `gpui-fast` feature for switches, menus and progress. Playback controls, settings, the playlist, the file browser and its previews use the same Rust views on each platform. libmpv starts on first playback. Stopping releases the main playback core, and closing the browser releases the preview decoder. [Player sources](../../apps/desktop/native/src/player/)
 
@@ -10,8 +10,8 @@ The [theme SDK](../plugins/native-sdk.md#static-themes-and-icon-packs-37) descri
 
 | Platform | Video presentation | Installed update |
 | --- | --- | --- |
-| Windows | D3D11 swap chain composed with the GPUI window | The verified NSIS installer closes the matching installation, updates silently and relaunches it on success. |
-| macOS | Apple Silicon uses a dedicated render thread for [isolated local frames](macos-isolation.md), with private IOSurfaces and a software fallback | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
+| Windows | D3D11 swap chain composed with the GPUI window, with an optional [Vulkan render target](windows-vulkan.md) for local playback | The verified NSIS installer closes the matching installation, updates silently and relaunches it on success. |
+| macOS | Apple Silicon uses a dedicated render thread for [isolated local frames](macos-isolation.md), with direct Metal sampling of eligible private IOSurfaces, a readback path and a software fallback | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
 | Linux | GPUI reuses a video texture on X11 and Wayland. The [AppImage](../../tools/benchmarks/linux-vulkan-4.1.0.md) also supports Vulkan and DMA-BUF. | The Debian package uses apt with PolicyKit. The AppImage is replaced atomically. The player restarts after installation. |
 
 The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. The Linux and macOS packages ship the unified native interface starting with 2.0.1. [Updater](../../crates/openplayer-updater/src/lib.rs) · [2.0.1 release notes](../releases/v2.0.1.md)
@@ -32,7 +32,7 @@ Linux 4.0 uses [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs)
 
 The [broker](../../crates/openplayer-isolation/src/linux.rs) passes read-only media descriptors over Unix sockets. The [playback worker](../../apps/desktop/native/src/player/isolation/linux.rs) renders into a host-sized shared buffer. An independent Unix stream carries fixed-size draw requests and one-byte replies so a blocking mpv property query cannot delay the next draw. By default, aligned frames go straight to the shared memory buffer. The host reads completed pixels and updates a reusable GPUI texture.
 
-The AppImage selects Vulkan automatically for one AMD render node and the RADV driver. The [Vulkan path](../../tools/benchmarks/linux-vulkan-4.1.0.md) applies only to the main local video. The host checks device and driver identities, clears two dedicated [DMA-BUF slots](../../apps/desktop/native/src/player/video_unix/dmabuf.rs) as they are allocated and grants their descriptors to the playback worker. The worker renders offscreen and returns a status byte. GPUI samples the completed slot into its own texture. A failed import switches to shared memory. An unavailable render API keeps the software renderer. Both fallbacks retain the selected isolation mode. Plugin viewports, previews, network playback and the SDK keep their existing paths.
+The AppImage [checks Vulkan capabilities](linux-vulkan.md) on the available devices for the main local video. The host checks device and driver identities, clears two dedicated [DMA-BUF slots](../../apps/desktop/native/src/player/video_unix/dmabuf.rs) as they are allocated and grants their descriptors to the playback worker. The worker renders offscreen and returns a status byte. GPUI samples the completed slot into its own texture. For stable video-only frames on Linux the desktop refreshes that texture without laying out the entire window again. A failed import switches to shared memory. An unavailable render API keeps the software renderer. Both fallbacks retain the selected isolation mode. Plugin viewports, previews, network playback and the SDK keep their existing paths.
 
 Short local recordings can lose their first keyframe when a long GOP exceeds the playback cache. On Linux the [recording writer](../../apps/desktop/native/src/player/capture/linux_remux.rs) can recover these packets from the original read grant. It runs the system FFmpeg in a separate bubblewrap process with a seekable input and a single temporary output descriptor, without mounting either user directory. This optional path needs FFmpeg with the `fd` protocol. If unavailable, the writer retains mpv's continuous recording.
 

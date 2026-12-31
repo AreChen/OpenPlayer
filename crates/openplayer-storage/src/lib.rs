@@ -8,6 +8,30 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings_kv");
 
+// A writable redb open can update the file on close even without a commit.
+// Only acquire a writer here if redb requires recovery after an unclean exit.
+fn read_database(path: &Path) -> Result<redb::ReadOnlyDatabase, redb::DatabaseError> {
+    use redb::DatabaseError::{DatabaseAlreadyOpen, RepairAborted};
+    let mut delay = 1;
+    let mut repaired = false;
+    for _ in 0..18 {
+        match redb::ReadOnlyDatabase::open(path) {
+            Err(RepairAborted) if !repaired => {
+                drop(Database::open(path)?);
+                repaired = true;
+            }
+            // A concurrent instance may still be committing progress. Keep
+            // early retries short and the total wait under the old 320 ms.
+            Err(DatabaseAlreadyOpen) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                delay = (delay * 2).min(20);
+            }
+            result => return result,
+        }
+    }
+    redb::ReadOnlyDatabase::open(path)
+}
+
 pub fn settings(
     path: &Path,
     keys: impl IntoIterator<Item = &'static str>,
@@ -15,7 +39,7 @@ pub fn settings(
     if !path.is_file() {
         return Ok(BTreeMap::new());
     }
-    let database = Database::open(path)?;
+    let database = read_database(path)?;
     let transaction = database.begin_read()?;
     let table = match transaction.open_table(SETTINGS) {
         Ok(table) => table,

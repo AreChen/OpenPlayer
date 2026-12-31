@@ -3,7 +3,6 @@
 //! are used by workers, OSD-only renderers and the network compatibility path.
 pub mod input;
 mod server;
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use crate::DecodePath;
 pub use crate::decode::VulkanDecoder;
 use libmpv2::{
@@ -39,9 +38,10 @@ pub struct Control {
 #[test]
 fn render_paths_change_only_automatic_hardware_selection() {
     use DecodePath::{VideoToolbox, Vulkan};
-    use VulkanDecoder::{Native, Nvdec, VaApi};
+    use VulkanDecoder::{Automatic, Native, Nvdec, VaApi};
     for (path, order) in [
-        (Vulkan(Native), "vulkan,vaapi,auto-copy"),
+        (Vulkan(Automatic), "vaapi,nvdec,vulkan,auto-copy"),
+        (Vulkan(Native), "vulkan,vaapi,nvdec,auto-copy"),
         (Vulkan(VaApi), "vaapi,vulkan,auto-copy"),
         (Vulkan(Nvdec), "nvdec,vulkan,auto-copy"),
         (VideoToolbox, "videotoolbox,auto-copy"),
@@ -67,7 +67,57 @@ fn render_paths_change_only_automatic_hardware_selection() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn windows_vulkan_rewrites_only_automatic_hwdec() {
+    for (name, before, expected) in [
+        (
+            "hwdec",
+            DecodePath::windows(false).hwdec(),
+            DecodePath::WindowsVulkan {
+                prefer_video: false,
+            }
+            .hwdec(),
+        ),
+        (
+            "hwdec",
+            DecodePath::windows(true).hwdec(),
+            DecodePath::WindowsVulkan { prefer_video: true }.hwdec(),
+        ),
+        ("hwdec", "no", "no"),
+        ("hwdec", "d3d11va-copy", "d3d11va-copy"),
+        ("hwdec", "vulkan-copy", "vulkan-copy"),
+        ("other", "auto-safe", "auto-safe"),
+    ] {
+        let control = Control {
+            client: 1,
+            op: Operation::Set(name.into(), Value::Text(before.into())),
+        }
+        .with_windows_vulkan();
+        let Operation::Set(property, Value::Text(value)) = control.op else {
+            panic!("lost property")
+        };
+        assert_eq!(property, name);
+        assert_eq!(value, expected);
+    }
+}
+
 impl Control {
+    #[cfg(any(test, windows))]
+    pub fn with_windows_vulkan(mut self) -> Self {
+        if let Operation::Set(name, Value::Text(value)) = &mut self.op
+            && name == "hwdec"
+        {
+            for prefer_video in [false, true] {
+                if value == DecodePath::windows(prefer_video).hwdec() {
+                    *value = DecodePath::WindowsVulkan { prefer_video }.hwdec().into();
+                    break;
+                }
+            }
+        }
+        self
+    }
+
     /// Apply only after successful interop negotiation. Preserve software mode
     /// and explicit decoder choices, including those made by plugins.
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]

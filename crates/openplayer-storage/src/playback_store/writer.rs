@@ -1,5 +1,5 @@
-//! Local playback updates are visible immediately. Only the writer touches
-//! redb, and a late write can never replace a newer in-memory snapshot.
+//! Recent progress is visible immediately. An older resume lookup drains pending
+//! writes before briefly opening redb for reading.
 use super::{helpers::*, *};
 use std::{
     collections::HashMap,
@@ -32,8 +32,7 @@ impl HistoryWriter {
     }
 
     /// A recent entry can be newer than the last committed transaction.
-    /// A miss on a full list is inconclusive. Speculative opens can skip
-    /// that case without waiting for a flush or touching the database.
+    /// Only a miss on a full page needs a database lookup.
     pub fn cached_resume_position(recent: &[PlaybackHistoryEntry], path: &str) -> Option<f64> {
         let key = store_key_for_path(path);
         if let Some(entry) = recent
@@ -54,7 +53,10 @@ impl HistoryWriter {
             return Ok(position);
         }
         self.flush();
-        PlaybackStore::open(self.path.clone())?.resume_position(path)
+        if !self.path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(0.);
+        }
+        PlaybackStore::open_read(&self.path)?.resume_position(path)
     }
 
     pub fn remember(

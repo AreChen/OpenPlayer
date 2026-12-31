@@ -25,7 +25,9 @@
     "auto": "자동",
     "missing": "사용 불가 · 자동",
     "vulkan": "Vulkan Video 디코딩 시도 (실험)",
-    "vulkanDescription": "하드웨어 디코딩을 켜야 합니다. HEVC는 D3D11을, 다른 형식은 Vulkan을 먼저 시도하며 지원되지 않으면 자동으로 전환합니다. mpv와 드라이버가 Vulkan GPU를 선택합니다. D3D11로 프레임을 복사할 때 부하가 늘 수 있습니다."
+    "vulkanDescription": "하드웨어 디코딩에 Vulkan Video를 허용합니다. Vulkan 렌더러는 호환되는 시스템 디코더를 먼저 시도합니다. 이 설정은 렌더러를 변경하지 않습니다.",
+    "renderer": "Vulkan 렌더링 사용 (실험적)",
+    "rendererDescription": "다시 시작하면 선택한 GPU로 로컬 동영상을 렌더링합니다. 시작 시 프레임 공유에 실패하면 D3D11로 전환합니다. 네트워크 재생에는 영향이 없습니다."
   },
   "iconNames": {
     "bookmark": "북마크",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "렌더러",
     "hostMemory": "앱 메모리",
     "workerMemory": "작업 메모리",
     "dedicatedGpu": "전용 GPU 메모리",

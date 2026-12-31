@@ -1,7 +1,7 @@
 use redb::{Database, ReadableDatabase, TableDefinition, TableError};
 
-pub(crate) fn ensure_string_tables(
-    database: &Database,
+pub(crate) fn has_string_tables(
+    database: &impl ReadableDatabase,
     tables: &[TableDefinition<&str, &str>],
 ) -> Result<bool, String> {
     let read = database.begin_read().map_err(|error| error.to_string())?;
@@ -13,8 +13,14 @@ pub(crate) fn ensure_string_tables(
             Err(error) => return Err(error.to_string()),
         }
     }
-    drop(read);
-    if !missing {
+    Ok(!missing)
+}
+
+pub(crate) fn ensure_string_tables(
+    database: &Database,
+    tables: &[TableDefinition<&str, &str>],
+) -> Result<bool, String> {
+    if has_string_tables(database, tables)? {
         return Ok(false);
     }
     let write = database.begin_write().map_err(|error| error.to_string())?;

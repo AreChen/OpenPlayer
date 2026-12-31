@@ -109,6 +109,8 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw 'Explorer thumbnail tests failed' }
         cargo test --locked --release --manifest-path tools/windows-plugin-preview/Cargo.toml --target-dir target/windows-plugin-preview
         if ($LASTEXITCODE -ne 0) { throw 'Explorer plugin preview tests failed' }
+        rustup target add i686-pc-windows-msvc
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         ./apps/desktop/scripts/build-windows.ps1
         ./apps/desktop/scripts/test-windows-thumbnails.ps1
         ./apps/desktop/scripts/test-windows-plugin-shell.ps1

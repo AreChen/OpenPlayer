@@ -374,10 +374,10 @@ fn transcode(
     #[cfg(any(windows, target_os = "macos"))] io: &mut openplayer_isolation::Pipe,
 ) -> Result<()> {
     let mpv = Mpv::with_initializer(|init| {
+        openplayer_backend_mpv::disable_builtin_scripts(&init)?;
         for (key, value) in [
             ("config", "no"),
             ("load-scripts", "no"),
-            ("ytdl", "no"),
             ("autoload-files", "no"),
             ("access-references", "no"),
             ("stream-lavf-o", "protocol_whitelist=file"),

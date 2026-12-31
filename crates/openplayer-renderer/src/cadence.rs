@@ -24,6 +24,7 @@ struct SourceTimings {
     start: Instant,
     path: PathBuf,
     submitted_ns: Mutex<Vec<u64>>,
+    stages: Mutex<Vec<(&'static str, u64)>>,
 }
 
 struct Sample {
@@ -50,7 +51,20 @@ impl Cadence {
                 start,
                 path: root.join("source-presents-ns.json"),
                 submitted_ns: Mutex::new(Vec::with_capacity(MAX_PRESENTS)),
+                stages: Mutex::default(),
             });
+        }
+    }
+
+    /// First occurrence of a startup milestone, relative to main. The UI and
+    /// video preparation overlap. Only the isolated benchmark profile records
+    /// these constant labels, and only writes them after the window closes.
+    pub fn mark_startup(label: &'static str) {
+        if let Some(timings) = SOURCE_TIMINGS.get() {
+            let mut stages = timings.stages.lock().unwrap_or_else(|e| e.into_inner());
+            if !stages.iter().any(|(name, _)| *name == label) {
+                stages.push((label, timings.start.elapsed().as_nanos() as u64));
+            }
         }
     }
 
@@ -74,6 +88,16 @@ impl Cadence {
     /// Called after the GPUI event loop returns. No I/O on the rendering path.
     pub fn finish_source_benchmark() {
         if let Some(timings) = SOURCE_TIMINGS.get() {
+            let path = timings.path.with_file_name("startup-stages-ns.tsv");
+            let stages = timings.stages.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = std::fs::File::create_new(path).and_then(|mut file| {
+                for (label, ns) in stages.iter() {
+                    writeln!(file, "{label}\t{ns}")?;
+                }
+                Ok(())
+            }) {
+                eprintln!("OpenPlayer startup benchmark: {error}");
+            }
             let samples = timings
                 .submitted_ns
                 .lock()

@@ -80,6 +80,10 @@ impl SharedTexture {
         self.id
     }
 
+    pub(super) fn description(&self) -> D3D11_TEXTURE2D_DESC {
+        self.desc
+    }
+
     pub fn share(&self, process: &Process) -> Result<usize> {
         ensure!(self.id != 0, "only the broker can grant a render target");
         process.duplicate(self.handle.as_handle())

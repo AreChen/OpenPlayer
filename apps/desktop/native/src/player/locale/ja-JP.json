@@ -25,7 +25,9 @@
     "auto": "自動",
     "missing": "使用不可 · 自動",
     "vulkan": "Vulkan Video デコードを試す（試験的）",
-    "vulkanDescription": "ハードウェアデコード時のみ。HEVC は D3D11、その他の形式は Vulkan を優先し、非対応の場合は自動で切り替えます。Vulkan の GPU は mpv とドライバーが選択します。D3D11 への転送で負荷が増える場合があります。"
+    "vulkanDescription": "ハードウェアデコードに Vulkan Video を許可します。Vulkan レンダラーはシステムの対応デコーダーを先に試します。この設定でレンダラーは切り替わりません。",
+    "renderer": "Vulkan で描画（試験機能）",
+    "rendererDescription": "再起動後、ローカル動画を選択した GPU で描画します。起動時にフレームを共有できない場合は D3D11 に切り替わります。ネットワーク再生には影響しません。"
   },
   "iconNames": {
     "bookmark": "ブックマーク",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "レンダラー",
     "hostMemory": "アプリメモリ",
     "workerMemory": "ワーカーメモリ",
     "dedicatedGpu": "専用 GPU メモリ",

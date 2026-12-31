@@ -25,7 +25,9 @@
     "auto": "自動選擇",
     "missing": "顯示卡不可用 · 自動選擇",
     "vulkan": "嘗試 Vulkan Video 解碼（實驗）",
-    "vulkanDescription": "僅在開啟硬體解碼時生效。HEVC 優先使用 D3D11，其他格式先嘗試 Vulkan，不支援時自動切換。Vulkan 解碼顯示卡由 mpv 和驅動程式選擇，複製畫面到 D3D11 可能增加負擔。"
+    "vulkanDescription": "允許硬體解碼使用 Vulkan Video。使用 Vulkan 算繪時，會先嘗試顯示卡支援的其他硬體解碼方式。此設定不會切換算繪器。",
+    "renderer": "使用 Vulkan 算繪（實驗）",
+    "rendererDescription": "重新啟動後，本機影片會使用所選顯示卡算繪。若啟動時無法共用畫面，會自動改用 D3D11。網路播放不受影響。"
   },
   "iconNames": {
     "bookmark": "書籤",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "算繪器",
     "hostMemory": "主程式記憶體",
     "workerMemory": "子行程記憶體",
     "dedicatedGpu": "專用顯示記憶體",

@@ -243,6 +243,18 @@ function Measure-PlayerRun([int]$Run) {
     if ($FrameTimings) {
         # Optional on older builds. Preserve raw nanosecond timestamps for
         # validation without measuring file writes in the player render loop.
+        $stages = Join-Path $profileRoot 'startup-stages-ns.tsv'
+        if (Test-Path -LiteralPath $stages -PathType Leaf) {
+            # Timestamps share the same origin as firstSourcePresentMs.
+            # UI and worker preparation overlap, so retain absolute offsets.
+            Import-Csv -LiteralPath $stages -Delimiter "`t" -Header stage, ns | ForEach-Object {
+                [pscustomobject]@{
+                    run = $Run
+                    stage = $_.stage
+                    elapsedMs = [math]::Round([long]$_.ns / 1e6, 3)
+                }
+            } | Export-Csv -LiteralPath "$output/startup.csv" -Append
+        }
         $path = Join-Path $profileRoot 'source-presents-ns.json'
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $times = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -NoEnumerate

@@ -18,22 +18,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn display_device() -> super::DisplayAdapter {
+    let ui = gpui_wgpu::wgpu_context()?;
+    buffer::identity(&ui)
+}
+
 pub(super) struct Connection {
+    pub(super) device: super::DisplayAdapter,
     context: OnceLock<Option<WgpuContext>>,
     disabled: AtomicBool,
 }
 
 impl Connection {
-    pub(super) fn new(vulkan: bool) -> Self {
+    pub(super) fn new(device: super::DisplayAdapter, import: bool) -> Self {
+        let share = device.is_some() && import;
         Self {
+            device,
             // Don't acquire or retain a display device for software playback,
             // stream previews, or when running against the system libmpv.
-            context: if vulkan {
+            context: if share {
                 OnceLock::new()
             } else {
                 OnceLock::from(None)
             },
-            disabled: AtomicBool::new(!vulkan),
+            disabled: AtomicBool::new(!share),
         }
     }
 
@@ -191,6 +199,12 @@ pub(in crate::player) struct Texture {
     pub(super) texture: WgpuDynamicTexture,
 }
 
+impl Texture {
+    pub(super) fn matches(&self, (width, height): (u32, u32)) -> bool {
+        self.size == size(DevicePixels(width as i32), DevicePixels(height as i32))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pool {
     pipeline: Option<Arc<Pipeline>>,
@@ -242,7 +256,7 @@ impl Pool {
         if width != 0
             && height != 0
             && !connection.disabled.load(Ordering::Relaxed)
-            && let Some(id) = decoder.device_id()
+            && let Some(id) = connection.device
             && let Some(Some(context)) = connection.context.get()
         {
             match self.share(decoder, context, id, width, height) {
@@ -369,8 +383,12 @@ mod tests {
 
     #[test]
     fn software_never_opens_a_display_connection() {
-        let connection = Connection::new(false);
-        connection.attach();
-        assert!(matches!(connection.context.get(), Some(None)));
+        for connection in [
+            Connection::new(None, true),
+            Connection::new(Some([7; 32]), false),
+        ] {
+            connection.attach();
+            assert!(matches!(connection.context.get(), Some(None)));
+        }
     }
 }

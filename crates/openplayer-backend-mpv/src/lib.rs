@@ -23,6 +23,18 @@ use openplayer_media::{ClockSample, Media, Track};
 
 pub const LOCAL_RECORDING_PREROLL: &str = "4MiB";
 
+/// Builds without Lua omit these two built-ins entirely. Continue to
+/// require every other isolation option and propagate other failures.
+pub fn disable_builtin_scripts(init: &libmpv2::MpvInitializer) -> libmpv2::Result<()> {
+    for option in ["osc", "ytdl"] {
+        match init.set_option(option, "no") {
+            Ok(()) | Err(libmpv2::Error::Raw(libmpv2::mpv_error::OptionNotFound)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 // FFmpeg 8 added missing frame markers to VC-1 packets before NVDEC submission
 // (FFmpeg/FFmpeg@00c50a29abdd). Older NVDEC can return corrupt frames as success,
 // so mpv's usual fallback on decoder errors never runs.
@@ -118,7 +130,6 @@ fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
             for option in [
                 "config",
                 "load-scripts",
-                "ytdl",
                 "autoload-files",
                 "sub-auto",
                 "audio-file-auto",
@@ -129,8 +140,7 @@ fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
             }
         }
         init.set_option("vo", "libmpv")?;
-        // Unix playback uses the software renderer. Both Windows start-up
-        // paths use D3D11, including the fallback without a fixed interop.
+        // Unix presentation applies the video rotation after rendering.
         #[cfg(unix)]
         init.set_option("video-rotate", "no")?;
         if let Some(backend) = interop {
@@ -170,7 +180,7 @@ fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
         init.set_option("hwdec", "no")?;
         init.set_option("keep-open", true)?;
         init.set_option("input-default-bindings", false)?;
-        init.set_option("osc", false)?;
+        disable_builtin_scripts(&init)?;
         Ok(())
     })?;
     #[cfg(target_os = "linux")]
@@ -186,13 +196,12 @@ fn primary(interop: Option<&str>, confined: bool) -> libmpv2::Result<Mpv> {
 /// direct decoding once its dedicated D3D11 render context is available.
 pub fn create_viewport(network: bool) -> libmpv2::Result<Mpv> {
     let mpv = Mpv::with_initializer(|init| {
+        disable_builtin_scripts(&init)?;
         for (key, value) in [
             ("vo", "libmpv"),
             ("config", "no"),
             ("terminal", "no"),
-            ("osc", "no"),
             ("load-scripts", "no"),
-            ("ytdl", "no"),
             ("autoload-files", "no"),
             // HLS must be able to fetch media segments. Network inputs keep
             // libmpv's safe origin rules and the protocol restriction below.

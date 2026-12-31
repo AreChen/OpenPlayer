@@ -30,14 +30,14 @@ impl Drop for Session {
     }
 }
 
-fn validate(stream: &IStream) -> Result<()> {
+fn validate(stream: &IStream) -> Result<u64> {
     let mut stat = STATSTG::default();
     let mut header = [0u8; 16];
     let mut count = 0;
     // No paths, playlist URLs or seek through an entire file to find a frame.
     unsafe {
         stream.Stat(&mut stat, STATFLAG_NONAME)?;
-        if !(128..=512 * 1024 * 1024 * 1024).contains(&stat.cbSize) {
+        if !(128..=openplayer_isolation::thumbnail::MAX_SIZE).contains(&stat.cbSize) {
             return Err(E_INVALIDARG.into());
         }
         stream.Seek(0, STREAM_SEEK_SET, None)?;
@@ -49,7 +49,7 @@ fn validate(stream: &IStream) -> Result<()> {
     if count != 16 || !is_video_header(&header) {
         return Err(E_INVALIDARG.into());
     }
-    Ok(())
+    Ok(stat.cbSize)
 }
 
 fn is_video_header(bytes: &[u8; 16]) -> bool {
@@ -60,10 +60,69 @@ fn is_video_header(bytes: &[u8; 16]) -> bool {
 }
 
 pub(super) fn thumbnail(stream: &IStream, edge: u32) -> Result<HBITMAP> {
+    let bytes = validate(stream)?;
+    // The common case stays in the Windows decoder. On systems missing
+    // the required codec, reuse the player's sandboxed software decoder.
+    match system_frame(stream, edge) {
+        Ok(frame) => frame.bitmap(),
+        Err(_) => isolated_frame(stream, bytes, edge)?.bitmap(),
+    }
+}
+
+fn isolated_frame(stream: &IStream, bytes: u64, edge: u32) -> Result<Frame> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows::{Win32::System::LibraryLoader::*, core::PCWSTR};
+    let mut name = vec![0u16; 32768];
+    let mut module = Default::default();
+    // SAFETY: the address is inside this live COM server. It stays loaded
+    // for this call, and FROM_ADDRESS treats the parameter as an address.
+    let n = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(isolated_frame as *const () as *const u16),
+            &mut module,
+        )?;
+        GetModuleFileNameW(Some(module), &mut name) as usize
+    };
+    if n == 0 || n >= name.len() {
+        return Err(E_FAIL.into());
+    }
+    let path = PathBuf::from(OsString::from_wide(&name[..n]));
+    let dir = path.parent().ok_or(E_FAIL)?;
+    if dir
+        .file_name()
+        .is_none_or(|s| !s.eq_ignore_ascii_case("thumbnails"))
+    {
+        return Err(E_FAIL.into());
+    }
+    let root = dir.parent().ok_or(E_FAIL)?;
+    let frame =
+        openplayer_isolation::thumbnail::capture(root, bytes, edge as usize, |offset, buffer| {
+            let mut n = 0;
+            // SAFETY: a synchronous bounded read on the calling COM apartment,
+            // with no caller-provided name, URL or path sent to the worker.
+            unsafe {
+                stream.Seek(offset as i64, STREAM_SEEK_SET, None).is_ok()
+                    && stream
+                        .Read(
+                            buffer.as_mut_ptr().cast(),
+                            buffer.len() as u32,
+                            Some(&mut n),
+                        )
+                        .is_ok()
+                    && n as usize == buffer.len()
+            }
+        })
+        .map_err(|_| E_FAIL)?;
+    Ok(Frame {
+        width: frame.width,
+        height: frame.height,
+        pixels: frame.pixels,
+    })
+}
+
+fn system_frame(stream: &IStream, edge: u32) -> Result<Frame> {
     let start = Instant::now();
-    validate(stream)?;
-    // Read only the first video track. Media Foundation owns the actual
-    // decoder. No player, executable launch, temporary file or extra codec DLL.
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
     let _session = Session;
     let reader = unsafe {
@@ -138,7 +197,7 @@ pub(super) fn thumbnail(stream: &IStream, edge: u32) -> Result<HBITMAP> {
             break;
         }
     }
-    best.ok_or(E_FAIL)?.bitmap()
+    best.ok_or_else(|| E_FAIL.into())
 }
 
 fn dimensions(size: u64) -> Result<(usize, usize)> {

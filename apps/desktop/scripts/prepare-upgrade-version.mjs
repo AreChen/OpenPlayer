@@ -31,6 +31,11 @@ execFileSync("cargo", ["update", "--workspace", "--offline"], {
   cwd: root,
   stdio: ["ignore", "ignore", "inherit"],
 });
+// The independently built Shell DLL reuses the workspace's sandbox launcher.
+execFileSync("cargo", ["update", "--workspace", "--offline"], {
+  cwd: new URL("tools/windows-thumbnail-provider/", root),
+  stdio: ["ignore", "ignore", "inherit"],
+});
 
 await writeFile(new URL(`docs/releases/v${target}.md`, root), `# OpenPlayer ${target}\n\nIsolated update fixture for ${tag}.\n`, { flag: "wx" });
 console.log(`v${target}`);

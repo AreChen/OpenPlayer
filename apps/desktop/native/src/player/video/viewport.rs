@@ -24,7 +24,7 @@ impl Viewport {
             let (render, updates) = RenderContext::new(mpv.clone(), &device)?;
             (device, immediate, mpv, Renderer::Local(render), updates)
         } else {
-            let ready = Renderer::start(adapter, true, true)?;
+            let ready = Renderer::start(adapter, true, true, Backend::D3d11)?;
             (
                 ready.device,
                 ready.context,

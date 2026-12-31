@@ -24,6 +24,8 @@ pub use resident::{ProcessMemory, process_memory};
 #[cfg(windows)]
 mod security;
 #[cfg(windows)]
+pub mod thumbnail;
+#[cfg(windows)]
 pub use notice::{Signal, Subscription};
 #[cfg(windows)]
 pub use security::{OutputFile, allow_gpu_directory, allow_gpu_image};
@@ -278,12 +280,13 @@ pub struct Worker {
 
 impl Worker {
     #[cfg(windows)]
-    fn launch(role: Role, harness: bool) -> Result<Self> {
+    fn launch(role: Role, harness: bool, shell_root: Option<&Path>) -> Result<Self> {
         let (input, child_out) = io::pipe()?;
         let (child_in, output) = io::pipe()?;
         let process = Arc::new(process::launch(
             role,
             harness,
+            shell_root,
             child_in.as_handle(),
             child_out.as_handle(),
         )?);
@@ -302,19 +305,25 @@ impl Worker {
     pub fn start(role: Role, harness: bool) -> Result<Self> {
         #[cfg(target_os = "macos")]
         let worker = macos::launch(role, harness)?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let worker = Self::launch(role, harness)?;
+        #[cfg(windows)]
+        let worker = Self::launch(role, harness, None)?;
         worker.process.supervise()?;
+        worker.handshake(role)?;
+        Ok(worker)
+    }
+
+    fn handshake(&self, role: Role) -> Result<()> {
         let expected = (role, access_mode());
-        worker.with_pipe(Duration::from_secs(10), |io| {
+        self.with_pipe(Duration::from_secs(10), |io| {
             io.send(&expected)?;
             ensure!(
                 io.recv::<(Role, AccessMode)>()? == expected,
                 "wrong media worker policy"
             );
             Ok(())
-        })?;
-        Ok(worker)
+        })
     }
 
     /// Serialize whole transactions. A framing error invalidates the connection.

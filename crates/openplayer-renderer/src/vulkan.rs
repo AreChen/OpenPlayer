@@ -6,7 +6,8 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 
 const TARGET_PARAM: sys::mpv_render_param_type = 0x4f50;
 const DEVICE_PARAM: sys::mpv_render_param_type = 0x4f51;
-const AUTO_PARAM: sys::mpv_render_param_type = 0x4f52;
+const CAPABILITIES_PARAM: sys::mpv_render_param_type = 0x4f53;
+const IMPORT_DMA_BUF: u32 = 1;
 pub type DeviceId = [u8; 32];
 
 // Private ABI shared with apps/desktop/scripts/linux/openplayer-vulkan.c.
@@ -34,14 +35,17 @@ pub struct Renderer {
     dimensions: (u32, u32),
     shared: bool,
     device: DeviceId,
+    dma_buf: bool,
 }
 
 impl Renderer {
     /// The caller must service `update` on every wake, including while
     /// playback is paused. Only the dedicated worker thread owns this object.
-    pub fn new(mpv: Arc<Mpv>, automatic: bool) -> Result<(Self, Receiver<()>)> {
+    pub fn new(mpv: Arc<Mpv>) -> Result<(Self, Receiver<()>)> {
         let mut device = [0; 32];
-        let mut automatic = i32::from(automatic);
+        // Older private runtimes leave this optional query untouched. Do
+        // not export a handle unless the renderer reports import support.
+        let mut caps = 0u32;
         let mut advanced = 1i32;
         let mut params = [
             sys::mpv_render_param {
@@ -55,7 +59,7 @@ impl Renderer {
                 &mut advanced,
             ),
             render_param(DEVICE_PARAM, &mut device),
-            render_param(AUTO_PARAM, &mut automatic),
+            render_param(CAPABILITIES_PARAM, &mut caps),
             param_end(),
         ];
         let (context, updates) = RenderContext::create(mpv, &mut params)?;
@@ -64,6 +68,7 @@ impl Renderer {
             dimensions: (0, 0),
             shared: false,
             device,
+            dma_buf: caps & IMPORT_DMA_BUF != 0,
         };
         // Prepare the offscreen target before opening any file. The first
         // driver submission and swap acknowledgement otherwise happen after
@@ -75,6 +80,10 @@ impl Renderer {
 
     pub fn device_id(&self) -> DeviceId {
         self.device
+    }
+
+    pub fn can_import_dma_buf(&self) -> bool {
+        self.dma_buf
     }
 
     pub fn update(&self) -> bool {
@@ -126,6 +135,7 @@ impl Renderer {
                 target.pixels = bytes.as_mut_ptr();
             }
             Destination::DmaBuf { slot, new_fd } => {
+                ensure!(self.dma_buf, "DMA-BUF import unsupported");
                 ensure!(slot < 2, "invalid DMA-BUF slot");
                 target.slot = u32::from(slot);
                 target.fd = new_fd.map_or(-1, |fd| fd.as_raw_fd());

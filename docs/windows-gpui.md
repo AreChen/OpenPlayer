@@ -1,6 +1,6 @@
 # OpenPlayer on Windows
 
-The Windows player uses native GPUI Fast windows. libmpv renders video through D3D11 and DirectComposition without a WebView dependency. GPUI Motion respects the Windows animations setting. The [primary surface](architecture/README.md) supports 10-bit output on compatible displays. Video enhancement uses an independent 8-bit SDR path. The two paths share a visual, so the player tracks its position separately from the primary swap-chain buffer size.
+The Windows player uses native GPUI Fast windows. libmpv uses D3D11 by default. The [optional Vulkan renderer](architecture/windows-vulkan.md) can also draw local video into a shared texture. Both use DirectComposition for presentation. GPUI Motion respects the Windows animations setting. The [primary surface](architecture/README.md) supports 10-bit output on compatible displays. Video enhancement uses an independent 8-bit SDR path. The two paths share a visual, so the player tracks its position separately from the primary swap-chain buffer size.
 
 With NR or frame generation active, the host hides native text subtitles before libmpv renders the enhancement input. It sends timed text and live translations to a transparent DirectComposition surface above the enhanced video and below GPUI controls. Its OSD-only libmpv context opens no media and decodes no video. The layer is removed when no longer needed. Normal playback uses the existing subtitle path.
 
@@ -24,10 +24,20 @@ cargo run --locked -p openplayer-desktop --bin openplayer-desktop -- "C:\Media\s
 
 Use `--adapter INDEX` to select a DXGI adapter. Set `OPENPLAYER_WINDOWS_SMOKE_PROFILE` to a name such as `regression` for isolated playback and preference data. See [native runtime metadata](native-deps/README.md) for the pinned binary and checksums.
 
-Install NSIS and run the package script from the repository root:
+Install NSIS 3 (x86 Unicode) and the MSVC x86 build tools. The player and its Shell providers are x64. Only the [native setup pages](../tools/windows-setup/) run in the 32-bit NSIS process. From the repository root, run
 
 ~~~powershell
+rtk proxy rustup target add i686-pc-windows-msvc
 ./apps/desktop/scripts/build-windows.ps1
+~~~
+
+The installer uses the original OpenPlayer SVG and one gradient across the window. The [setup renderer](../tools/windows-setup/src/paint.rs) draws a premultiplied alpha contour at the current scale. The ordinary GDI window region remains available if the display driver rejects layered windows. These components run only during setup.
+
+After building, run the following checks from PowerShell 7. The first checks all four corners from 75% to 200% scaling. The second drives all nine languages in an isolated wizard with no installation sections that write to the system. Pass `-Makensis <path-to-makensis.exe>` if NSIS is installed at a custom location.
+
+~~~powershell
+rtk proxy cargo test --locked --manifest-path tools/windows-setup/Cargo.toml --target i686-pc-windows-msvc --target-dir target/windows-setup
+./apps/desktop/scripts/test-windows-setup.ps1
 ~~~
 
 Windows setup stores libmpv as a separate Zstd level 22 payload. The standalone [packing tools](../tools/windows-mpv-pack/) build with their own lockfile and static CRT. The packer reuses a cached archive under `target/windows-mpv-pack` only after checking the decoded size and SHA-256 against the pinned DLL. Keep NSIS compression non-solid so setup can skip both the archive and the helper when the installed DLL matches. On a clean install or repair, the helper writes a temporary file beside the destination, verifies it and replaces the DLL before setup writes the player. The helper runs only during setup. The build also emits `OpenPlayer_<version>_x64-update-<libmpv-sha256>.exe` for in-app upgrades. Keep the complete installer and both SHA-256 files in each release. The updater accepts a smaller payload only when it matches the installed runtime and the release also has a complete package. A missing or invalid Lite download falls back to the complete installer. Lite setup requires `/UPDATE` and a registered installation. It rechecks the runtime before stopping the player and rejects a mismatch with exit code 23.
@@ -61,9 +71,11 @@ OpenPlayer registers the selected formats as supported types for the current use
 
 On supported Windows 11 builds OpenPlayer opens its [Default Apps page](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings). When only one type remains, it uses UI Automation to locate that row in the foreground Settings window. The row identifiers can change across Windows builds. If navigation is unavailable, select the format manually on the Windows page. [Windows requires user confirmation](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/default-apps-platform) and OpenPlayer never selects an app or confirms the dialog for you.
 
-File Explorer preview registration is independent of default apps. During interactive setup, select **File Explorer thumbnails** to use the [optional provider](../tools/windows-thumbnail-provider/) for MP4, M4V, MOV, MKV and WebM. It is off by default. Updates keep the selection. Run full setup again and clear the checkbox to restore the previous handlers. The installer leaves third-party providers alone.
+File Explorer preview registration is independent of default apps. During full interactive setup, select **Show video thumbnails in Explorer** to use the [optional provider](../tools/windows-thumbnail-provider/) for MP4, M4V, MOV, MKV and WebM. It is off by default. Updates keep the selection. Run full setup again and clear the checkbox to restore the previous handlers. The installer leaves third-party providers alone.
 
-Windows loads the small COM DLL on demand in the standard isolated thumbnail host. It reads a stream through Media Foundation without starting OpenPlayer. Results depend on installed Windows codecs. Explorer caches static images, so use a fresh filename to compare frame choices. OpenPlayer's media browser has its own cache and uses libmpv independently of this option. Hover for a short preview or move horizontally across the picture to scrub. Reduced motion disables both interactions.
+Windows loads the [COM DLL](../tools/windows-thumbnail-provider/) in the standard thumbnail host. Media Foundation tries first. On a decode failure the DLL can serve bounded stream reads to an isolated preview process from this installation. It does not open a player window. If Windows Media Foundation is missing, setup leaves the option unavailable. Windows ignores per-user COM registration for an administrator with UAC disabled. Setup then retires any old OpenPlayer thumbnail registration and leaves Windows or another provider in charge. It never changes UAC or writes a machine-wide class. See [Microsoft’s description of the merged Classes view](https://learn.microsoft.com/en-us/windows/win32/sysinfo/merged-view-of-hkey-classes-root).
+
+Explorer caches static images, so use a fresh filename to compare frame choices. OpenPlayer's media browser has its own cache and uses libmpv independently of this option. Hover for a short preview or move horizontally across the picture to scrub. Reduced motion disables both interactions.
 
 ## Search
 

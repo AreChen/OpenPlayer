@@ -13,6 +13,29 @@
 LangString ThumbnailInstallFailed ${LANG_ENGLISH} "Could not install the File Explorer thumbnail provider. Retry or run setup without this component."
 LangString ThumbnailInstallFailed ${LANG_SIMPCHINESE} "无法安装文件资源管理器缩略图组件。请重试或取消勾选此组件后重新安装。"
 
+# COM ignores user classes for elevated users when UAC is off. Pointing
+# the shell at an invisible per-user CLSID also masks the Windows provider.
+# Do not change UAC, request elevation or register user DLLs machine-wide.
+!macro OP_CHECK_THUMBNAIL_HOST
+  StrCpy $0 1
+!ifdef OP_THUMBNAIL_FIXTURE
+  ReadRegDWORD $1 HKCU "${OP_THUMBNAIL_FIXTURE}" "NoUserCOM"
+  ${If} $1 == 1
+    StrCpy $0 0
+  ${EndIf}
+!else
+  ReadRegDWORD $1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" "EnableLUA"
+  ${If} $1 == 0
+    UserInfo::GetAccountType
+    Pop $1
+    ${If} $1 == "Admin"
+      StrCpy $0 0
+    ${EndIf}
+  ${EndIf}
+!endif
+  ClearErrors
+!macroend
+
 !macro OP_SELECT_THUMBNAILS
   ReadRegDWORD $0 HKCU "${OP_THUMBNAILS}" "Enabled"
   ${If} $0 == 1
@@ -66,6 +89,11 @@ LangString ThumbnailInstallFailed ${LANG_SIMPCHINESE} "无法安装文件资源�
 !macroend
 
 Function InstallThumbnailProvider
+  !insertmacro OP_CHECK_THUMBNAIL_HOST
+  ${If} $0 == 0
+    Call RemoveThumbnailProvider
+    Return
+  ${EndIf}
   # An in-use DLL in the COM surrogate is never overwritten. Different builds
   # coexist until the old library is released, even at the same product version.
   SetOutPath "$INSTDIR\thumbnails"
@@ -83,6 +111,13 @@ stage:
   Call HashOpenPlayerFile
   StrCmp $6 "${THUMBNAIL_SHA256}" 0 failed
 register:
+  SetOutPath "$INSTDIR"
+!ifndef OP_THUMBNAIL_FIXTURE
+  # Prepare the same read/execute access as an ordinary sandboxed preview.
+  # A new executable needs this even if the cached COM DLL is unchanged.
+  # No ACL changes originate in Explorer. System codecs remain available on failure.
+  ExecWait '"$INSTDIR\openplayer-desktop.exe" --openplayer-prime-thumbnails' $0
+!endif
   # Use the default isolated IInitializeWithStream host.
   ClearErrors
   WriteRegStr HKCU "${OP_THUMBNAIL_CLASS}\InprocServer32" "ThreadingModel" "Apartment"

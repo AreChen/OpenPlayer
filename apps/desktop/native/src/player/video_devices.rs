@@ -7,6 +7,22 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows_sys::{Wdk::Graphics::Direct3D::*, Win32::Foundation::LUID};
 
+/// Check the already linked runtime without loading any additional DLL or
+/// initializing a driver on the UI thread. The worker checks interoperability.
+pub(super) fn has_vulkan_renderer() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        // SAFETY: libmpv is linked for the lifetime of this program. Only
+        // check the export for presence. We never call the returned pointer.
+        unsafe {
+            let dll = GetModuleHandleW(windows_sys::w!("libmpv-2.dll"));
+            !dll.is_null()
+                && GetProcAddress(dll, c"openplayer_vulkan_win32_v1".as_ptr().cast()).is_some()
+        }
+    })
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Adapter {
     pub key: String,

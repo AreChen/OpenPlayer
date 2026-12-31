@@ -104,7 +104,36 @@ fn named_item(media: &Media) -> NamedItem {
 }
 
 #[cfg(windows)]
+#[derive(Clone, PartialEq)]
+struct StartupSettings {
+    speed: f64,
+    muted: bool,
+    volume: f64,
+    fill: bool,
+    picture: super::picture::Picture,
+    subtitles: SubtitleStyle,
+}
+
+#[cfg(windows)]
+impl StartupSettings {
+    fn apply(&self, mpv: &Mpv) -> Result<()> {
+        mpv.set_property("speed", self.speed)?;
+        if let Err(err) = self.picture.apply_changes(mpv, Default::default()) {
+            eprintln!("Restore video adjustments: {err}");
+        }
+        mpv.set_property("mute", self.muted)?;
+        if self.subtitles != SubtitleStyle::default() {
+            self.subtitles.apply(mpv)?;
+        }
+        mpv.set_property("panscan", if self.fill { 1.0 } else { 0.0 })?;
+        mpv.set_property("volume", self.volume)?;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
 pub(super) struct StartupFile {
+    settings: StartupSettings,
     media: Media,
     hwdec: &'static str,
     generation: u64,
@@ -118,11 +147,13 @@ impl StartupFile {
         if !mpv.isolated() || !crate::media_paths::local_disk_path(path) || !path.is_file() {
             return Ok(false);
         }
-        // Only the isolated decoder starts early. The regular first-frame
-        // handoff still owns the clock, volume, and presentation.
+        // Configure before loadfile. Synchronous changes during decoder setup
+        // can block the same pipe that carries the first render request.
         mpv.set_property("pause", true)?;
         mpv.set_property("hwdec", self.hwdec)?;
+        self.settings.apply(mpv)?;
         backend::loadfile(mpv, &self.media, self.resume)?;
+        openplayer_renderer::Cadence::mark_startup("preload_sent");
         Ok(true)
     }
 }
@@ -268,6 +299,18 @@ impl Controller {
     }
 
     #[cfg(windows)]
+    fn startup_settings(&self) -> StartupSettings {
+        StartupSettings {
+            speed: self.playback.playback_speed,
+            muted: self.ui.muted,
+            volume: self.playback.volume,
+            fill: self.playback.video_fill,
+            picture: self.picture,
+            subtitles: self.subtitle_style.clone(),
+        }
+    }
+
+    #[cfg(windows)]
     pub(super) fn startup_file(&self, paths: &[PathBuf]) -> Option<StartupFile> {
         let [path] = paths else { return None };
         crate::media_paths::disk_letter(path)?;
@@ -278,9 +321,14 @@ impl Controller {
         let resume = if self.ui.incognito {
             0.
         } else {
-            HistoryWriter::cached_resume_position(&self.history, &source)?
+            HistoryWriter::cached_resume_position(&self.history, &source).or_else(|| {
+                // When the visible history is full, keep startup in parallel
+                // with the UI. accept_preload checks the final position again.
+                PlaybackStore::probe_resume(&self.store_path, &source)
+            })?
         };
         Some(StartupFile {
+            settings: self.startup_settings(),
             media: Media::local(source),
             hwdec: self.hardware_decode(),
             generation: self.media_generation.wrapping_add(1),
@@ -291,6 +339,7 @@ impl Controller {
     #[cfg(windows)]
     pub(super) fn accept_preload(&mut self, file: &StartupFile, mpv: &Arc<Mpv>) -> bool {
         if file.generation != self.media_generation
+            || file.settings != self.startup_settings()
             || file.hwdec != self.hardware_decode()
             || self.pending_resume != Some(file.resume)
             || self.current.as_ref() != Some(&file.media)
@@ -306,11 +355,26 @@ impl Controller {
     #[cfg(windows)]
     pub(super) fn prepare_first_frame(&mut self, mpv: &Mpv) -> Result<()> {
         if self.current.as_ref().is_some_and(|item| !item.network) {
-            mpv.set_property("pause", true)?;
+            // The validated preload already paused this exact core before
+            // loadfile. A second synchronous IPC can queue behind decoder init
+            // and stop the UI from attaching its presentation surface.
+            if !self
+                .preloaded
+                .as_ref()
+                .is_some_and(|ready| std::ptr::eq(ready.as_ptr(), mpv))
+            {
+                mpv.set_property("pause", true)?;
+            }
             self.first_frame_deadline =
                 (!self.resume_paused).then(|| Instant::now() + Duration::from_millis(550));
         }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn starting_file(&self) -> Option<&Path> {
+        self.first_frame_deadline?;
+        Some(Path::new(&self.current.as_ref()?.source))
     }
 
     fn release_first_frame(&mut self) -> Result<()> {
@@ -340,47 +404,40 @@ impl Controller {
             mpv.isolated() != media.network,
             "wrong media process for this source"
         );
-        mpv.set_property("speed", self.playback.playback_speed)?;
         #[cfg(windows)]
         let preloaded = self
             .preloaded
             .take()
             .is_some_and(|ready| ready.ptr_eq(&Arc::downgrade(&mpv)));
-        #[cfg(unix)]
-        let preloaded = false;
+        #[cfg(windows)]
         if !preloaded {
             mpv.set_property("hwdec", self.hardware_decode())?;
+            self.startup_settings().apply(&mpv)?;
+            backend::loadfile(&mpv, media, resume)?;
         }
-        // Linux cores already default to fast conversion. Only the precision
-        // override needs an extra worker round trip before the first frame.
-        #[cfg(target_os = "linux")]
-        if self.ui.high_precision_color
-            && let Err(error) = mpv.set_property("sws-fast", false)
+        #[cfg(unix)]
         {
-            eprintln!("Could not enable high-precision color conversion: {error}");
-        }
-        #[cfg(windows)]
-        if let Err(err) = self.picture.apply_changes(&mpv, Default::default()) {
-            eprintln!("Restore video adjustments: {err}");
-        }
-        mpv.set_property("mute", self.ui.muted)?;
-        if self.subtitle_style != SubtitleStyle::default() {
-            self.subtitle_style.apply(&mpv)?;
-        }
-        self.apply_video_layout(&mpv)?;
-        if preloaded {
-            mpv.set_property("volume", self.playback.volume)?;
-        } else {
+            mpv.set_property("speed", self.playback.playback_speed)?;
+            mpv.set_property("hwdec", self.hardware_decode())?;
+            // Linux cores already default to fast conversion. Only the precision
+            // override needs an extra worker round trip before the first frame.
+            #[cfg(target_os = "linux")]
+            if self.ui.high_precision_color
+                && let Err(error) = mpv.set_property("sws-fast", false)
+            {
+                eprintln!("Could not enable high-precision color conversion: {error}");
+            }
+            mpv.set_property("mute", self.ui.muted)?;
+            if self.subtitle_style != SubtitleStyle::default() {
+                self.subtitle_style.apply(&mpv)?;
+            }
+            self.apply_video_layout(&mpv)?;
             // A paused session handed over after changing media permissions
             // must stay silent even before the first FileLoaded event.
-            #[cfg(unix)]
             if self.resume_paused {
                 mpv.set_property("pause", true)?;
             }
             self.load_file(&mpv, media, resume)?;
-        }
-        #[cfg(unix)]
-        {
             self.rotation = Default::default();
         }
         self.mpv = Some(mpv);
@@ -1018,15 +1075,21 @@ impl Controller {
 
     fn restore_settings(&mut self) -> Result<()> {
         self.restore_preferences();
+        #[cfg(windows)]
+        openplayer_renderer::Cadence::mark_startup("preferences");
         self.version();
         self.load_local_labels();
+        #[cfg(windows)]
+        openplayer_renderer::Cadence::mark_startup("history_begin");
         if self.store_path.is_file() {
-            let store = self.store()?;
+            let store = PlaybackStore::open_read(&self.store_path).map_err(anyhow::Error::msg)?;
             self.playback = store.settings().map_err(anyhow::Error::msg)?;
             self.set_history(store.list().map_err(anyhow::Error::msg)?);
             self.stream_history =
                 Arc::new(store.network_stream_history().map_err(anyhow::Error::msg)?);
         }
+        #[cfg(windows)]
+        openplayer_renderer::Cadence::mark_startup("history_end");
         self.ui.volume = self.playback.volume / 100.;
         self.ui.speed = self.playback.playback_speed;
         self.ui.speed_label = format!("{}x", self.ui.speed);
@@ -1057,6 +1120,19 @@ impl Controller {
     #[cfg(windows)]
     pub(super) fn preferred_adapter(&self) -> Option<u32> {
         super::video_devices::resolve(self.ui.playback_gpu.as_deref())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn preferred_renderer(&self) -> openplayer_renderer::win32::Backend {
+        use openplayer_renderer::win32::Backend;
+        match std::env::var("OPENPLAYER_WINDOWS_RENDERER").as_deref() {
+            Ok("vulkan") => Backend::Vulkan,
+            Ok("d3d11") => Backend::D3d11,
+            _ if self.ui.vulkan_renderer && super::video_devices::has_vulkan_renderer() => {
+                Backend::Vulkan
+            }
+            _ => Backend::D3d11,
+        }
     }
 
     fn hardware_decode(&self) -> &'static str {
@@ -1105,6 +1181,9 @@ impl Controller {
             self.refresh_playback(&mpv, now)?;
         }
         if self.settings_due.is_some_and(|due| now >= due) {
+            // Opening a file often changes only the last folder. Creating or
+            // committing redb here otherwise stalls the first few video frames.
+            self.preferences.persist_directory();
             self.flush_settings();
         }
         Ok(())
@@ -1160,6 +1239,8 @@ impl Controller {
                 self.resume_paused = false;
                 self.ui.loading = false;
                 self.ui.loaded = true;
+                #[cfg(windows)]
+                openplayer_renderer::Cadence::mark_startup("loaded_observed");
                 tracks_changed = true;
             }
             if self.ui.loaded {
@@ -1322,14 +1403,21 @@ impl Controller {
     }
 
     fn load(&mut self, media: Media, resume: bool) -> Result<()> {
-        self.persist_history();
-        let resume = if resume && !media.network && !self.ui.incognito {
+        // Read before enqueueing the outgoing file, avoiding a writer join on
+        // every uncached switch. Reopening the same file uses its new position.
+        let saved = (resume && !media.network && !self.ui.incognito).then(|| {
             self.history_writer
                 .resume_position(&self.history, &media.source)
-                .map_err(anyhow::Error::msg)?
-        } else {
-            0.
+        });
+        self.persist_history();
+        let resume = match saved {
+            Some(previous) => HistoryWriter::cached_resume_position(&self.history, &media.source)
+                .map_or(previous, Ok)
+                .map_err(anyhow::Error::msg)?,
+            None => 0.,
         };
+        #[cfg(windows)]
+        openplayer_renderer::Cadence::mark_startup("resume_ready");
         self.load_at(media, resume)
     }
 
@@ -1714,7 +1802,9 @@ impl Controller {
     }
 
     fn flush_settings(&mut self) {
-        if let Err(error) = self.preferences.flush() {
+        if !self.preferences.pending.is_empty()
+            && let Err(error) = self.preferences.flush()
+        {
             eprintln!("OpenPlayer preferences: {error:#}");
         }
         let update = std::mem::take(&mut self.pending_settings);
@@ -1755,6 +1845,7 @@ impl Drop for Controller {
         }
         self.persist_history();
         self.history_writer.flush();
+        self.preferences.finish_directory();
         self.flush_settings();
     }
 }

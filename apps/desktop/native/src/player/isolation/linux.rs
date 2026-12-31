@@ -39,60 +39,51 @@ enum Start {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-enum Preference {
-    Automatic,
-    VaApi,
-    VulkanVideo,
-    Explicit(adapter::Selection),
+struct Preference {
+    selection: adapter::Selection,
+    video_first: bool,
+    display: Option<DeviceId>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(in crate::player) struct Negotiated {
+    id: DeviceId,
+    dma_buf: bool,
 }
 
 fn preference(
     value: Option<&str>,
     uuid: Option<&str>,
-    detect: impl FnOnce() -> bool,
+    display: Option<DeviceId>,
+    bundled: impl FnOnce() -> bool,
 ) -> Option<Preference> {
-    match value {
-        Some("vulkan") => Some(Preference::VaApi),
-        Some("vulkan-video") => Some(Preference::VulkanVideo),
-        Some("vulkan-amd") => {
-            adapter::Selection::new(adapter::Vendor::Amd, uuid).map(Preference::Explicit)
+    use adapter::Vendor;
+    let vendor = match value {
+        None | Some("auto") => {
+            if !bundled() {
+                return None;
+            }
+            None
         }
-        Some("vulkan-intel") => {
-            adapter::Selection::new(adapter::Vendor::Intel, uuid).map(Preference::Explicit)
-        }
-        Some("vulkan-nvidia") => {
-            adapter::Selection::new(adapter::Vendor::Nvidia, uuid).map(Preference::Explicit)
-        }
-        None if detect() => Some(Preference::Automatic),
-        _ => None,
-    }
+        Some("vulkan" | "vulkan-video") => None,
+        Some("vulkan-amd") => Some(Vendor::Amd),
+        Some("vulkan-intel") => Some(Vendor::Intel),
+        Some("vulkan-nvidia") => Some(Vendor::Nvidia),
+        _ => return None,
+    };
+    Some(Preference {
+        selection: adapter::Selection::new(vendor, uuid)?,
+        video_first: value == Some("vulkan-video"),
+        display,
+    })
 }
 
-fn bundled_amd_renderer() -> bool {
-    // The deb and plugin viewports must never probe the private AppImage API.
-    // Avoid loading another GPU stack on hybrid systems. The worker checks
-    // the actual driver before accepting the automatic path.
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    if !exe
-        .parent()
-        .is_some_and(|bin| bin.join("../lib/openplayer-vulkan-v1").is_file())
-    {
-        return false;
-    }
-    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-        return false;
-    };
-    let mut nodes = entries
-        .flatten()
-        .filter(|e| e.file_name().as_encoded_bytes().starts_with(b"renderD"));
-    let Some(node) = nodes.next() else {
-        return false;
-    };
-    nodes.next().is_none()
-        && std::fs::read_to_string(node.path().join("device/vendor"))
-            .is_ok_and(|v| v.trim() == "0x1002")
+fn bundled_renderer() -> bool {
+    // System libmpv has no private offscreen API. Leave the deb alone.
+    std::env::current_exe().is_ok_and(|exe| {
+        exe.parent()
+            .is_some_and(|bin| bin.join("../lib/openplayer-vulkan-v1").is_file())
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -115,19 +106,27 @@ pub(in crate::player) enum SoftwareRenderer {
         _updates: Subscription,
         render: UnixStream,
         surface: Option<(File, usize)>,
-        vulkan: Option<DeviceId>,
+        vulkan: Option<Negotiated>,
     },
 }
 
 impl SoftwareRenderer {
     pub(in crate::player) fn new(mpv: Arc<Mpv>) -> Result<(Self, Receiver<()>)> {
+        Self::new_on(mpv, None)
+    }
+
+    pub(in crate::player) fn new_on(
+        mpv: Arc<Mpv>,
+        display: Option<DeviceId>,
+    ) -> Result<(Self, Receiver<()>)> {
         if let Some(worker) = mpv.worker() {
             let init = |signal, channel| match preference(
                 std::env::var("OPENPLAYER_LINUX_VIDEO").ok().as_deref(),
                 std::env::var_os("OPENPLAYER_LINUX_VULKAN_UUID")
                     .as_deref()
                     .map(|s| s.to_str().unwrap_or_default()),
-                bundled_amd_renderer,
+                display,
+                bundled_renderer,
             ) {
                 Some(mode) => Start::Vulkan(signal, channel, mode),
                 None => Start::Playback(signal, channel),
@@ -146,7 +145,7 @@ impl SoftwareRenderer {
 
     fn connect(
         worker: Arc<Worker>,
-        init: fn(usize, usize) -> Start,
+        init: impl FnOnce(usize, usize) -> Start,
     ) -> Result<(Self, Receiver<()>)> {
         let (tx, rx) = mpsc::channel(1);
         let (notice, handle) = Subscription::new(&worker.process, move || {
@@ -160,7 +159,7 @@ impl SoftwareRenderer {
         render.set_read_timeout(timeout)?;
         let ticket = worker.process.duplicate_fd(peer.as_fd())?;
         let startup = init(handle, ticket);
-        let vulkan = worker.request::<Option<DeviceId>>(&startup)?;
+        let vulkan = worker.request::<Option<Negotiated>>(&startup)?;
         if matches!(startup, Start::Vulkan(..)) && vulkan.is_none() {
             eprintln!("OpenPlayer: Vulkan render API unavailable, using software video");
         }
@@ -178,9 +177,19 @@ impl SoftwareRenderer {
 
     pub(in crate::player) fn device_id(&self) -> Option<DeviceId> {
         match self {
-            Self::Remote { vulkan, .. } => *vulkan,
+            Self::Remote { vulkan, .. } => vulkan.map(|gpu| gpu.id),
             Self::Local(_) => None,
         }
+    }
+
+    pub(in crate::player) fn can_import_dma_buf(&self) -> bool {
+        matches!(
+            self,
+            Self::Remote {
+                vulkan: Some(Negotiated { dma_buf: true, .. }),
+                ..
+            }
+        )
     }
 
     pub(in crate::player) fn draw_shared(
@@ -193,7 +202,7 @@ impl SoftwareRenderer {
         let Self::Remote {
             worker,
             render,
-            vulkan: Some(_),
+            vulkan: Some(Negotiated { dma_buf: true, .. }),
             ..
         } = self
         else {
@@ -391,10 +400,10 @@ pub(super) fn serve(io: &mut Pipe) -> Result<()> {
         let _ = mpv.set_property("hwdec-threads", 2_i64);
     }
     io.send(&vulkan)?;
-    let decoder = match preference {
-        Some(Preference::VulkanVideo) => VulkanDecoder::Native,
-        Some(Preference::Explicit(selection)) => selection.decoder(),
-        _ => VulkanDecoder::VaApi,
+    let decoder = if preference.is_some_and(|mode| mode.video_first) {
+        VulkanDecoder::Native
+    } else {
+        VulkanDecoder::Automatic
     };
     let mut scaler = super::scaler::PlaybackScaler::default();
     while let Ok(Message::Control(request)) = io.recv::<Message<()>>() {
@@ -416,15 +425,12 @@ fn serve_render(
     mut socket: UnixStream,
     mpv: Arc<Mpv>,
     signal: Signal,
-    ready: std::sync::mpsc::SyncSender<Option<DeviceId>>,
+    ready: std::sync::mpsc::SyncSender<Option<Negotiated>>,
     size: Arc<AtomicU64>,
     preference: Option<Preference>,
 ) -> Result<()> {
     if let Some(mode) = preference {
-        let setup = match mode {
-            Preference::Explicit(selection) => selection.open(mpv.clone()),
-            _ => Vulkan::new(mpv.clone(), mode == Preference::Automatic),
-        };
+        let setup = mode.selection.open(mpv.clone(), mode.display);
         match setup {
             Ok((gpu, updates)) => return vulkan::serve(socket, gpu, updates, signal, ready),
             Err(err) => eprintln!("OpenPlayer: could not initialize Vulkan renderer: {err:#}"),
@@ -621,37 +627,36 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn automatic_vulkan_is_package_and_device_specific() {
-        assert_eq!(preference(None, None, || false), None);
-        assert_eq!(preference(None, None, || true), Some(Preference::Automatic));
-        for (key, expected) in [
-            ("software", None),
-            ("invalid", None),
-            ("vulkan", Some(Preference::VaApi)),
-            ("vulkan-video", Some(Preference::VulkanVideo)),
-        ] {
-            assert_eq!(preference(Some(key), None, || unreachable!()), expected);
+    fn automatic_vulkan_checks_the_package_and_never_requires_a_brand() {
+        let display = Some([1; 32]);
+        let auto = preference(None, None, display, || true).unwrap();
+        assert_eq!(preference(None, None, None, || false), None);
+        assert_eq!(auto.display, display);
+        assert!(!auto.video_first);
+        assert_eq!(auto.selection, adapter::Selection::new(None, None).unwrap());
+        for key in ["software", "invalid"] {
+            assert_eq!(preference(Some(key), None, None, || unreachable!()), None);
         }
         for (key, brand) in [
-            ("vulkan-amd", adapter::Vendor::Amd),
-            ("vulkan-intel", adapter::Vendor::Intel),
-            ("vulkan-nvidia", adapter::Vendor::Nvidia),
+            ("vulkan", None),
+            ("vulkan-video", None),
+            ("vulkan-amd", Some(adapter::Vendor::Amd)),
+            ("vulkan-intel", Some(adapter::Vendor::Intel)),
+            ("vulkan-nvidia", Some(adapter::Vendor::Nvidia)),
         ] {
-            let selection = adapter::Selection::new(brand, None).unwrap();
+            let uuid = Some("ab123456-1234-1234-1234-123456789abc");
+            let mode = preference(Some(key), uuid, display, || unreachable!()).unwrap();
             assert_eq!(
-                preference(Some(key), None, || unreachable!()),
-                Some(Preference::Explicit(selection))
+                mode.selection,
+                adapter::Selection::new(brand, uuid).unwrap()
             );
-            match brand {
-                adapter::Vendor::Amd | adapter::Vendor::Intel => {
-                    assert!(matches!(selection.decoder(), VulkanDecoder::VaApi));
-                }
-                adapter::Vendor::Nvidia => {
-                    assert!(matches!(selection.decoder(), VulkanDecoder::Nvdec));
-                }
-            }
-            assert_eq!(preference(Some(key), Some("bad"), || unreachable!()), None);
+            assert_eq!(mode.video_first, key == "vulkan-video");
+            assert_eq!(
+                preference(Some(key), Some("bad"), None, || unreachable!()),
+                None
+            );
         }
+        assert!(preference(None, Some("bad"), display, || true).is_none());
     }
 
     #[test]
@@ -797,12 +802,7 @@ mod tests {
     #[ignore = "requires the requested hardware decoder for H.264 and HEVC, bubblewrap, libx264 and 10-bit libx265"]
     fn vulkan_video_renegotiates_coded_size() -> Result<()> {
         ensure!(std::env::var("OPENPLAYER_TEST_BWRAP").as_deref() == Ok("1"));
-        let decoder = match std::env::var("OPENPLAYER_LINUX_VIDEO")?.as_str() {
-            "vulkan-video" => "vulkan",
-            "vulkan-amd" | "vulkan-intel" => "vaapi",
-            "vulkan-nvidia" => "nvdec",
-            _ => anyhow::bail!("explicit Vulkan video decoder required"),
-        };
+        let native = std::env::var("OPENPLAYER_LINUX_VIDEO").as_deref() == Ok("vulkan-video");
         assert_eq!(access_mode(), AccessMode::Sandbox);
         let dir = tempfile::tempdir()?;
         let segments = [
@@ -845,11 +845,15 @@ mod tests {
             for (size, color) in segments {
                 let blue = if color == "blue" { 190..=255 } else { 0..=60 };
                 wait_for_frame(&mut renderer, &mut updates, blue)?;
-                assert_eq!(
-                    mpv.get_property::<String>("hwdec-current")?,
-                    decoder,
-                    "{encoder} {size}"
+                let decoder = mpv.get_property::<String>("hwdec-current")?;
+                ensure!(
+                    !matches!(decoder.as_str(), "" | "no"),
+                    "{encoder} {size} lost hardware decoding"
                 );
+                if native {
+                    assert_eq!(decoder, "vulkan", "{encoder} {size}");
+                }
+                eprintln!("{encoder} {size}: {decoder}");
             }
         }
         Ok(())

@@ -25,7 +25,9 @@
     "auto": "自动选择",
     "missing": "显卡不可用 · 自动选择",
     "vulkan": "尝试 Vulkan Video 解码（实验）",
-    "vulkanDescription": "仅在硬解开启时生效。HEVC 先用 D3D11，其他格式先尝试 Vulkan，不支持时自动切换。Vulkan 解码显卡由 mpv 和驱动选择，复制画面到 D3D11 可能增加开销。"
+    "vulkanDescription": "允许硬解使用 Vulkan Video。使用 Vulkan 渲染时，会先尝试显卡支持的其他硬解方式。此设置不会切换渲染器。",
+    "renderer": "使用 Vulkan 渲染（实验）",
+    "rendererDescription": "重启后，本地视频使用所选显卡进行渲染。如果启动时无法共享画面，会自动改用 D3D11。网络播放不受影响。"
   },
   "iconNames": {
     "bookmark": "书签",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "渲染器",
     "hostMemory": "主程序内存",
     "workerMemory": "子进程内存",
     "dedicatedGpu": "专用显存",

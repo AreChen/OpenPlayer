@@ -25,7 +25,9 @@
     "auto": "Automática",
     "missing": "No disponible · Automática",
     "vulkan": "Probar Vulkan Video (experimental)",
-    "vulkanDescription": "Requiere decodificación por hardware. Para HEVC se prueba primero D3D11 y para otros formatos, Vulkan. Si no es compatible, se cambia automáticamente. mpv y el controlador eligen la GPU de Vulkan. Copiar fotogramas a D3D11 puede consumir más recursos."
+    "vulkanDescription": "Permite usar Vulkan Video para decodificar por hardware. El renderizador Vulkan prueba primero los decodificadores compatibles del sistema. Esta opción no cambia el renderizador.",
+    "renderer": "Renderizar con Vulkan (experimental)",
+    "rendererDescription": "Tras reiniciar, los vídeos locales usan la GPU seleccionada. Si al iniciar no se pueden compartir los fotogramas, se usa D3D11. No afecta a la reproducción en red."
   },
   "iconNames": {
     "bookmark": "Marcador",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "Renderizador",
     "hostMemory": "RAM de la app",
     "workerMemory": "RAM de procesos",
     "dedicatedGpu": "GPU dedicada",

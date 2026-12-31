@@ -105,12 +105,12 @@ impl RenderContext {
     /// is opened. Only the host's escaped subtitle events are sent here.
     pub fn subtitle_layer(device: &ID3D11Device) -> Result<(Self, Arc<Mpv>, Receiver<()>)> {
         let mpv = Arc::new(Mpv::with_initializer(|init| {
+            openplayer_backend_mpv::disable_builtin_scripts(&init)?;
             for (key, value) in [
                 ("config", "no"),
                 ("vo", "libmpv"),
                 ("audio", "no"),
                 ("idle", "yes"),
-                ("osc", "no"),
                 ("load-scripts", "no"),
                 ("osd-level", "0"),
                 ("background", "color"),

@@ -37,7 +37,7 @@ function cargoLockPackageVersion(source, packageName) {
 const workspaceToml = await readText("Cargo.toml");
 // Keep package metadata, About and the bundled GNU text consistent.
 const license = "GPL-3.0-only";
-for (const path of ["Cargo.toml", "tools/windows-mpv-pack/Cargo.toml", "tools/windows-plugin-preview/Cargo.toml", "tools/windows-thumbnail-provider/Cargo.toml"]) {
+for (const path of ["Cargo.toml", "tools/windows-mpv-pack/Cargo.toml", "tools/windows-plugin-preview/Cargo.toml", "tools/windows-thumbnail-provider/Cargo.toml", "tools/windows-setup/Cargo.toml"]) {
   if (matchVersion(await readText(path), /^license = "([^"]+)"$/m, path) !== license) {
     fail(`unexpected license in ${path}`);
   }
@@ -51,6 +51,29 @@ if (!notice.includes(license) || !notice.includes("MIT License") || !notice.incl
   fail("NOTICE must retain the OpenPlayer attribution and original MIT notice");
 }
 const cargoLock = await readText("Cargo.lock");
+if (cargoLockPackageVersion(await readText("tools/windows-thumbnail-provider/Cargo.lock"), "openplayer-isolation")
+    !== cargoLockPackageVersion(cargoLock, "openplayer-isolation")) {
+  fail("the Explorer provider must link the current preview worker protocol");
+}
+
+// Keep every visible label in the custom pages translated. NSIS otherwise
+// accepts a missing translation, leaving the user with a blank control.
+const setupPages = await readText("apps/desktop/scripts/openplayer-setup.nsh");
+const setupLabels = await readText("apps/desktop/scripts/openplayer-setup-locale.nsh");
+const setupLanguages = ["ENGLISH", "SIMPCHINESE", "TRADCHINESE", "JAPANESE",
+  "KOREAN", "SPANISH", "PORTUGUESEBR", "FRENCH", "GERMAN"];
+const labels = new Set(Array.from(setupPages.matchAll(/\$\((Setup\w+)\)/g), m => m[1]));
+const translated = new Set();
+for (const [, label, language] of setupLabels.matchAll(/^LangString (Setup\w+) \$\{LANG_(\w+)\} ".*\S.*"\r?$/gm)) {
+  const key = `${language}.${label}`;
+  if (translated.has(key)) fail("duplicate installer label " + key);
+  translated.add(key);
+}
+for (const lang of setupLanguages) {
+  for (const label of labels) {
+    if (!translated.has(`${lang}.${label}`)) fail(`missing installer label ${lang}.${label}`);
+  }
+}
 const macosDmgScript = await readText("apps/desktop/scripts/build-macos-dmg.sh");
 const semverPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 

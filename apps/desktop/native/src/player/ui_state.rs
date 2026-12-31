@@ -74,6 +74,8 @@ pub(crate) struct UiState {
     pub(super) playback_gpu: Option<String>,
     #[cfg(windows)]
     pub(super) vulkan_video: bool,
+    #[cfg(windows)]
+    pub(super) vulkan_renderer: bool,
     #[cfg(target_os = "linux")]
     pub(super) high_precision_color: bool,
     pub(super) opacity_custom: [bool; 2],

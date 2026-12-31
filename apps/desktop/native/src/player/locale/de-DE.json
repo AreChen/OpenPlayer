@@ -25,7 +25,9 @@
     "auto": "Automatisch",
     "missing": "Nicht verfügbar · Automatisch",
     "vulkan": "Vulkan Video ausprobieren (experimentell)",
-    "vulkanDescription": "Nur bei Hardwaredekodierung. Für HEVC hat D3D11 Vorrang, sonst Vulkan. Bei fehlender Unterstützung erfolgt ein automatischer Wechsel. mpv und Treiber wählen die Vulkan-GPU. Das Kopieren zu D3D11 kann die Last erhöhen."
+    "vulkanDescription": "Vulkan Video für die Hardwaredekodierung zulassen. Der Vulkan-Renderer versucht zuerst kompatible Plattformdecoder. Diese Einstellung wechselt den Renderer nicht.",
+    "renderer": "Vulkan-Rendering (experimentell)",
+    "rendererDescription": "Ab dem nächsten Start nutzt die Wiedergabe lokaler Videos die gewählte GPU. Schlägt die Bildfreigabe beim Start fehl, wird D3D11 verwendet. Streams bleiben unverändert."
   },
   "iconNames": {
     "bookmark": "Lesezeichen",
@@ -1177,6 +1179,7 @@
     }
   },
   "monitor": {
+    "renderer": "Renderer",
     "hostMemory": "App-RAM",
     "workerMemory": "Worker-RAM",
     "dedicatedGpu": "Dedizierter VRAM",
