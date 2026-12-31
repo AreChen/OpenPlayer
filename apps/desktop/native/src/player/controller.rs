@@ -5,6 +5,8 @@ mod restart;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(super) use restart::ResumePlayback;
 mod capture;
+mod key_seek;
+use key_seek::KeySeek;
 mod media;
 mod preferences;
 #[cfg(test)]
@@ -158,14 +160,38 @@ impl StartupFile {
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+struct Replacement {
+    events: backend::PlaybackEvents,
+    deadline: Option<Instant>,
+}
+
+#[cfg(windows)]
+impl Replacement {
+    fn waiting(&self, now: Instant) -> bool {
+        // EndFile and an old redraw may still refer to the outgoing file.
+        // StartFile resets any earlier restart in the accumulated batch.
+        self.deadline.is_some_and(|limit| now < limit)
+            && match &self.events.load {
+                None => true,
+                Some(Ok(())) => !self.events.restarted,
+                Some(Err(_)) => false,
+            }
+    }
+}
+
 pub(super) struct Controller {
     mpv: Option<Arc<Mpv>>,
     #[cfg(windows)]
     preloaded: Option<std::sync::Weak<Mpv>>,
+    #[cfg(windows)]
+    replacement: Option<Replacement>,
     #[cfg(unix)]
     rotation: backend::SoftwareRotation,
     pending_resume: Option<f64>,
     first_frame_deadline: Option<Instant>,
+    key_seek: Option<KeySeek>,
     resume_paused: bool,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     file_loops: Option<i64>,
@@ -228,10 +254,13 @@ impl Controller {
             mpv: None,
             #[cfg(windows)]
             preloaded: None,
+            #[cfg(windows)]
+            replacement: None,
             #[cfg(unix)]
             rotation: Default::default(),
             pending_resume: None,
             first_frame_deadline: None,
+            key_seek: None,
             resume_paused: false,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             file_loops: None,
@@ -375,6 +404,21 @@ impl Controller {
     pub(super) fn starting_file(&self) -> Option<&Path> {
         self.first_frame_deadline?;
         Some(Path::new(&self.current.as_ref()?.source))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn replacing_playing_file(&self) -> Option<&Path> {
+        self.replacement.as_ref()?;
+        Some(Path::new(&self.current.as_ref()?.source))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn defer_replacement_queries(&mut self) {
+        if let Some(pending) = self.replacement.as_mut() {
+            pending
+                .deadline
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
+        }
     }
 
     fn release_first_frame(&mut self) -> Result<()> {
@@ -574,6 +618,15 @@ impl Controller {
     }
 
     pub(super) fn execute(&mut self, command: PlaybackCommand) -> Result<()> {
+        if matches!(
+            command,
+            PlaybackCommand::TogglePlayback
+                | PlaybackCommand::SetPaused(_)
+                | PlaybackCommand::FrameForward
+                | PlaybackCommand::FrameBackward
+        ) {
+            self.finish_key_seek()?;
+        }
         match command {
             PlaybackCommand::Open(paths) => self.open_paths(paths, false)?,
             PlaybackCommand::Append(paths) => self.open_paths(paths, true)?,
@@ -1190,6 +1243,18 @@ impl Controller {
     }
 
     fn refresh_playback(&mut self, mpv: &Mpv, now: Instant) -> Result<()> {
+        #[cfg(windows)]
+        let events = if let Some(mut pending) = self.replacement.take() {
+            pending.events.poll(mpv);
+            if pending.waiting(now) {
+                self.replacement = Some(pending);
+                return Ok(());
+            }
+            pending.events
+        } else {
+            backend::poll_events(mpv)
+        };
+        #[cfg(not(windows))]
         let events = backend::poll_events(mpv);
         // The VO may be waiting for our next draw while the core seeks.
         // Don't synchronously read properties across that wait. The next
@@ -1275,7 +1340,36 @@ impl Controller {
                     self.session.cancel_seek();
                     self.reanchor_timeline();
                 }
+                if !events.file_ended
+                    && !tracks_changed
+                    && self
+                        .key_seek
+                        .is_some_and(|s| s.defer_clock(now, events.restarted))
+                {
+                    return Ok(());
+                }
                 let sample = backend::clock(mpv, events.eof);
+                // A paused, long-GOP seek can take longer than the normal
+                // optimistic clock window. Keep polling until the real
+                // position is available, bounded for missing restart events.
+                if sample.paused
+                    && sample.seeking
+                    && !sample.eof
+                    && self.key_seek.is_some_and(|s| s.awaiting_position(now))
+                {
+                    return Ok(());
+                }
+                // Observe the backend before PlaybackSession substitutes the
+                // requested position for a stale sample.
+                if events.restarted
+                    && !sample.seeking
+                    && !sample.buffering
+                    && !sample.eof
+                    && let Some(position) = sample.position
+                    && let Some(seek) = &mut self.key_seek
+                {
+                    seek.observe_restart(position);
+                }
                 let clock = self.session.clock(sample, now);
                 self.ui.duration = clock.duration;
                 self.ui.position = clock.position.unwrap_or(self.ui.position);
@@ -1434,7 +1528,18 @@ impl Controller {
         if let Some(mpv) = compatible {
             self.load_file(mpv, &media, resume)?;
         }
+        // A fresh core has its own startup clock. On a paused or ended core,
+        // the next file can produce only a redraw until FileLoaded unpauses it.
+        #[cfg(windows)]
+        let replacing = !prepare
+            && !media.network
+            && ((self.ui.loaded && self.ui.advancing && !self.session.ended())
+                || self.replacement.is_some());
         self.clear_media();
+        #[cfg(windows)]
+        if replacing {
+            self.replacement = Some(Replacement::default());
+        }
         if prepare {
             self.pending_resume = Some(resume);
         }
@@ -1461,6 +1566,10 @@ impl Controller {
     }
 
     fn clear_media(&mut self) {
+        #[cfg(windows)]
+        {
+            self.replacement = None;
+        }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             self.file_loops = None;
@@ -1495,6 +1604,7 @@ impl Controller {
     }
 
     fn reanchor_timeline(&mut self) {
+        self.key_seek = None;
         self.ui.timeline_generation = self.ui.timeline_generation.wrapping_add(1);
     }
 
@@ -1697,14 +1807,19 @@ impl Controller {
     }
 
     fn seek(&mut self, seconds: f64) -> Result<()> {
+        self.seek_to(seconds, key_seek::Mode::Exact).map(drop)
+    }
+
+    fn seek_to(&mut self, seconds: f64, mode: key_seek::Mode) -> Result<bool> {
         let Some(mpv) = self.mpv.clone() else {
-            return Ok(());
+            return Ok(false);
         };
         if !self.ui.loaded
             || !seconds.is_finite()
-            || !mpv.get_property::<bool>("seekable").unwrap_or(false)
+            || (mode == key_seek::Mode::Exact
+                && !mpv.get_property::<bool>("seekable").unwrap_or(false))
         {
-            return Ok(());
+            return Ok(false);
         }
         let position = if self.ui.duration > 0. {
             seconds.clamp(0., self.ui.duration)
@@ -1712,10 +1827,21 @@ impl Controller {
             seconds.max(0.)
         };
         self.stop_capture_recording();
-        mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
-        self.session.seek_requested(position, Instant::now());
+        if mode != key_seek::Mode::Coalesce {
+            let flags = if mode == key_seek::Mode::Preview {
+                "absolute+keyframes"
+            } else {
+                "absolute+exact"
+            };
+            mpv.command("seek", &[&position.to_string(), flags])?;
+        }
+        let now = Instant::now();
+        self.session.seek_requested(position, now);
+        self.ui.position = position;
+        self.ui.sampled_at = Some(now);
+        self.ui.advancing = false;
         self.reanchor_timeline();
-        Ok(())
+        Ok(true)
     }
 
     fn restart(&mut self) -> Result<()> {

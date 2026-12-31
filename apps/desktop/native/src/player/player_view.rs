@@ -102,6 +102,11 @@ const AUDIO_BAR_HEIGHTS: [f32; 12] = [24., 42., 31., 54., 72., 58., 79., 48., 32
 
 pub(super) use fields::EditTarget;
 
+struct ExternalDrag {
+    paths: ExternalPaths,
+    package_count: usize,
+}
+
 pub(super) struct PlayerView {
     monitor: bool,
     decode_stats: Option<monitor::DecodeStats>,
@@ -132,7 +137,7 @@ pub(super) struct PlayerView {
     pub(super) control: control::Control,
     plans: control::plans::Plans,
     plugins: plugins::PluginPanel,
-    package_drag: Option<Vec<std::path::PathBuf>>,
+    external_drag: Option<ExternalDrag>,
     mini: mini_player::MiniPlayer,
     #[cfg(windows)]
     pub(super) plugin_settings_scroll: gpui::ScrollHandle,
@@ -176,6 +181,8 @@ pub(super) struct PlayerView {
     volume_control: VolumeControl,
     reduced_motion: bool,
     sample_task: Option<Task<()>>,
+    key_seek_timer: Option<Task<()>>,
+    held_seek_key: Option<String>,
     sample_until: Instant,
     transport_tick: Option<Task<()>>,
     idle_task: Option<Task<()>>,
@@ -376,7 +383,7 @@ impl PlayerView {
             access_restart: Default::default(),
             controller,
             plugins: plugins::PluginPanel::default(),
-            package_drag: None,
+            external_drag: None,
             mini: Default::default(),
             #[cfg(windows)]
             plugin_settings_scroll: gpui::ScrollHandle::new(),
@@ -424,6 +431,8 @@ impl PlayerView {
             #[cfg(unix)]
             reduced_motion: cx.reduce_motion(),
             sample_task: None,
+            key_seek_timer: None,
+            held_seek_key: None,
             sample_until: now + SETTLE_TIME,
             transport_tick: None,
             idle_task: None,
@@ -669,6 +678,24 @@ impl PlayerView {
             .record(_window.window_handle() == self.window_handle);
         #[cfg(windows)]
         if self.waiting_for_picture() {
+            return;
+        }
+        // When a loaded core changes files, mpv can queue multiple redraws
+        // during VO teardown and reconfiguration. Synchronous path or track
+        // queries share the render pipe and would stall that VO for 200 ms
+        // apiece. Service the surface first; the transport timer polls metadata.
+        #[cfg(windows)]
+        if self.controller.replacing_playing_file().is_some()
+            && self.video_error.is_none()
+            && let Some(renderer) = &mut self.renderer
+            && renderer.submitted_video
+            && renderer.plain_video()
+            && !renderer.preview_hidden()
+            && _window.visibility().is_visible()
+        {
+            if let Err(error) = renderer.draw(_window) {
+                self.video_error = Some(error.to_string());
+            }
             return;
         }
         // Loading can complete well before the next transport sample.
@@ -917,7 +944,7 @@ impl PlayerView {
             }
         }
         let aspect_changed = self.ui.video_aspect_ratio != state.video_aspect_ratio;
-        let refresh_monitor = self.update_monitor(&state, transition);
+        let refresh_monitor = self.update_monitor(&state);
         self.playback_clock.update(&state);
         let view_events = self.guest_events(&state);
         if self.ui.incognito != state.incognito
@@ -1100,19 +1127,38 @@ impl PlayerView {
         cx.notify();
     }
 
+    fn poll_transport(&mut self) {
+        #[cfg(windows)]
+        if self
+            .controller
+            .replacing_playing_file()
+            .is_some_and(quick_open::previews::is_video_file)
+            && self.video_error.is_none()
+            && let Some(renderer) = &self.renderer
+            && renderer.submitted_video
+            && renderer.plain_video()
+            && !renderer.preview_hidden()
+        {
+            self.controller.defer_replacement_queries();
+        }
+        self.controller.poll();
+    }
+
     fn schedule_samples(&mut self, cx: &Context<Self>) {
         if self.sample_task.is_some() {
             return;
         }
+        let mut first_delay = self.controller.first_key_sample();
         let executor = cx.background_executor().clone();
         self.sample_task = Some(cx.spawn(async move |view, cx| {
             loop {
                 let sampled = Instant::now();
-                executor.timer(SAMPLE_INTERVAL).await;
+                let delay = first_delay.take().unwrap_or(SAMPLE_INTERVAL);
+                executor.timer(delay).await;
                 let result = view.update(cx, |view, cx| {
                     #[cfg(windows)]
                     openplayer_renderer::Cadence::mark_startup("sample_begin");
-                    view.controller.poll();
+                    view.poll_transport();
                     #[cfg(windows)]
                     openplayer_renderer::Cadence::mark_startup("sample_polled");
                     let state = view.controller.snapshot();
@@ -1121,8 +1167,7 @@ impl PlayerView {
                     openplayer_renderer::Cadence::mark_startup("sample_end");
                     openplayer_tasks::BACKGROUND.observe(
                         view.ui.advancing,
-                        sampled.elapsed().saturating_sub(SAMPLE_INTERVAL)
-                            > Duration::from_millis(32),
+                        sampled.elapsed().saturating_sub(delay) > Duration::from_millis(32),
                     );
                     let keep_sampling =
                         view.controller.needs_poll() || Instant::now() < view.sample_until;
@@ -1504,7 +1549,7 @@ impl PlayerView {
     }
 
     pub(super) fn after_command(&mut self, cx: &mut Context<Self>) {
-        self.controller.poll();
+        self.poll_transport();
         let state = self.controller.snapshot();
         self.apply(state, cx, true);
         if self.ui.settings.as_deref() == Some("plugins") && self.plugins.needs_discovery() {
@@ -1903,7 +1948,10 @@ impl Render for PlayerView {
         let modal = body_modal
             || self.picker_open
             || self.package_review_open()
-            || self.package_drag.is_some();
+            || self
+                .external_drag
+                .as_ref()
+                .is_some_and(|d| d.package_count > 0);
         let empty_overflow = self.playback_overflow_open()
             && !self
                 .playback_toolbar_layout(window.viewport_size().width)
@@ -2024,7 +2072,7 @@ impl Render for PlayerView {
                             )
                         {
                             let _ = file_exit.update(cx, |view, cx| {
-                                if view.package_drag.take().is_some() {
+                                if view.external_drag.take().is_some() {
                                     cx.notify();
                                 }
                             });
@@ -2077,11 +2125,12 @@ impl Render for PlayerView {
                         input::track_leave_after_click(_window);
                         let _ = release_view.update(cx, |view, cx| {
                             // GPUI turns an external drop into a left mouse-up.
-                            // Intercept it before the modal or the video stage can consume it.
-                            if let Some(paths) = view.package_drag.take() {
+                            // A deferred layer may occlude the root hitbox, so
+                            // don't rely on a bubbling on_drop for external files.
+                            if let Some(drag) = view.external_drag.take() {
                                 if cx.stop_active_drag(_window) {
                                     cx.stop_propagation();
-                                    view.preview_plugin_files(paths, cx);
+                                    view.drop_paths(&drag.paths, _window, cx);
                                     return;
                                 }
                                 cx.notify();
@@ -2120,18 +2169,26 @@ impl Render for PlayerView {
             .text_color(palette.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keyboard))
+            .on_key_up(cx.listener(Self::release_seek_key))
             .on_drag_move(
                 cx.listener(|v, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
-                    if v.package_drag.is_none() {
-                        let paths = &event.drag(cx).0;
-                        if paths.iter().any(|p| super::plugin_open::is_package(p)) {
-                            v.package_drag = Some(paths.to_vec());
+                    if v.external_drag.is_none() {
+                        let paths = event.drag(cx);
+                        let package_count = paths
+                            .paths()
+                            .iter()
+                            .filter(|p| super::plugin_open::is_package(p))
+                            .count();
+                        v.external_drag = Some(ExternalDrag {
+                            paths: paths.clone(),
+                            package_count,
+                        });
+                        if package_count > 0 {
                             cx.notify();
                         }
                     }
                 }),
             )
-            .on_drop(cx.listener(Self::drop_paths))
             .child(pointer_activity);
         let mut overlay = div().absolute().inset_0();
         #[cfg(unix)]

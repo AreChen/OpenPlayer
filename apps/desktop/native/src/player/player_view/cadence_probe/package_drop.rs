@@ -100,12 +100,11 @@ async fn click(main: AnyWindowHandle, cx: &mut AsyncApp, name: &'static str) -> 
     visible(cx, name, false).await
 }
 
-async fn drag(
+fn enter(
     main: AnyWindowHandle,
     cx: &mut AsyncApp,
     position: Position,
     files: &[PathBuf],
-    submit: bool,
 ) -> Result<()> {
     let paths = ExternalPaths(files.iter().cloned().collect());
     dispatch(
@@ -117,7 +116,17 @@ async fn drag(
         main,
         cx,
         PlatformInput::FileDrop(FileDropEvent::Pending { position }),
-    )?;
+    )
+}
+
+async fn drag(
+    main: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    position: Position,
+    files: &[PathBuf],
+    submit: bool,
+) -> Result<()> {
+    enter(main, cx, position, files)?;
     visible(cx, "hint", true).await?;
     ensure!(center("install").is_none(), "preview opened before drop");
     let event = if submit {
@@ -128,6 +137,108 @@ async fn drag(
     dispatch(main, cx, PlatformInput::FileDrop(event))?;
     visible(cx, "hint", false).await?;
     visible(cx, "install", submit).await
+}
+
+/// Run windows-effects.ps1 -Cases media-drop with a synthetic local video.
+pub(super) async fn media(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -> Result<()> {
+    let (main, position, generation, file) = window.update(cx, |v, w, _| {
+        let size = w.viewport_size();
+        (
+            w.window_handle(),
+            point(size.width / 2., size.height / 2.),
+            v.controller.media_generation(),
+            v.controller
+                .plugin_local_video()
+                .map(|(_, path)| PathBuf::from(path)),
+        )
+    })?;
+    let file = file.context("no local video")?;
+    let mut second =
+        PathBuf::from(std::env::var_os("APPDATA").context("profile")?).join("drop target");
+    second.set_extension(file.extension().context("missing video extension")?);
+    std::fs::copy(&file, &second)?;
+    // Only packages get an install hint. Leaving the player must discard
+    // either kind of drag, even with no mouse-up inside the player.
+    drag(
+        main,
+        cx,
+        position,
+        &[file.with_extension("opplugin")],
+        false,
+    )
+    .await?;
+    enter(main, cx, position, &[file])?;
+    dispatch(main, cx, PlatformInput::FileDrop(FileDropEvent::Exited))?;
+    ensure!(
+        window.update(cx, |v, _, _| v.external_drag.is_none()
+            && v.controller.media_generation() == generation)?,
+        "cancelled drag kept stale paths or changed playback"
+    );
+    enter(main, cx, position, std::slice::from_ref(&second))?;
+    let offset = std::env::var("OPENPLAYER_BENCH_DROP_OFFSET_MS")
+        .ok()
+        .map(|v| v.parse::<u64>())
+        .transpose()?
+        .unwrap_or_default();
+    wait(cx, 300 + offset.min(1000)).await;
+    ensure!(
+        sample(window, cx)?.ready
+            && center("hint").is_none()
+            && window.update(cx, |v, _, _| v.controller.media_generation() == generation)?,
+        "drag interrupted playback or showed the package hint"
+    );
+    let normal_open = std::env::var_os("OPENPLAYER_BENCH_OPEN_INSTEAD").is_some();
+    let requested = Instant::now();
+    if normal_open {
+        dispatch(main, cx, PlatformInput::FileDrop(FileDropEvent::Exited))?;
+        window.update(cx, |v, _, cx| {
+            v.playback(
+                openplayer_core::PlaybackCommand::Open(vec![second.to_string_lossy().into_owned()]),
+                cx,
+            )
+        })?;
+    } else {
+        dispatch(
+            main,
+            cx,
+            PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+        )?;
+    }
+    let start = Instant::now();
+    loop {
+        let state = sample(window, cx)?;
+        let (current, changed) = window.update(cx, |v, _, _| {
+            (
+                v.controller.media_generation(),
+                v.controller
+                    .plugin_local_video()
+                    .is_some_and(|(mpv, path)| {
+                        mpv.isolated()
+                            && std::path::Path::new(path).file_name() == second.file_name()
+                    }),
+            )
+        })?;
+        if current == generation + 1 && changed && state.ready && state.position > 0. {
+            let elapsed = start.elapsed();
+            wait(cx, 1000).await;
+            let mpv = window
+                .update(cx, |v, _, _| v.controller.plugin_media().map(|(m, _)| m))?
+                .context("no media after drop")?;
+            eprintln!(
+                "CADENCE end media-drop {generation} -> {current} open={normal_open} offset={offset} dispatch={:?} advancing={elapsed:?} hw={:?} vo={} decoder={}",
+                start.duration_since(requested),
+                mpv.get_property::<String>("hwdec-current"),
+                mpv.get_property::<i64>("frame-drop-count")?,
+                mpv.get_property::<i64>("decoder-frame-drop-count")?
+            );
+            return Ok(());
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(5),
+            "drop failed: generation {generation} -> {current}, changed={changed}, state={state:?}"
+        );
+        wait(cx, 40).await;
+    }
 }
 
 async fn check_registry(

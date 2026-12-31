@@ -62,6 +62,26 @@ impl DecodeStats {
     }
 }
 
+// Seeking changes both the timeline generation and the advancing flag. Neither
+// changes the stream or warrants another set of synchronous mpv property reads.
+fn stream_changed(previous: &UiState, state: &UiState) -> bool {
+    previous.loaded != state.loaded
+        || previous.queue_id() != state.queue_id()
+        || previous.software_decode != state.software_decode
+        || (!Arc::ptr_eq(&previous.tracks, &state.tracks) && previous.tracks != state.tracks)
+}
+
+#[cfg(windows)]
+fn presentation_row_count(ui: &UiState, height: f32, memory_rows: usize) -> usize {
+    // A seek briefly stalls the clock. Keep the last completed sample in place
+    // while the header says "Sampling", but hide the rows on a real pause.
+    if !ui.playing {
+        return 0;
+    }
+    let available = ((height - 263.) / 18.).max(0.) as usize;
+    available.saturating_sub(memory_rows)
+}
+
 impl PlayerView {
     pub(super) fn set_monitor(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.monitor != enabled {
@@ -77,11 +97,8 @@ impl PlayerView {
 
     // DirectComposition presents plain video independently. Request a UI
     // update at the sample cadence instead of forcing one for every frame.
-    pub(super) fn update_monitor(&mut self, state: &UiState, transition: bool) -> bool {
-        if self.decode_stats.is_some()
-            && (transition
-                || !Arc::ptr_eq(&state.tracks, &self.ui.tracks) && state.tracks != self.ui.tracks)
-        {
+    pub(super) fn update_monitor(&mut self, state: &UiState) -> bool {
+        if self.decode_stats.is_some() && stream_changed(&self.ui, state) {
             self.decode_stats = None;
         }
         state.loaded
@@ -234,20 +251,23 @@ impl PlayerView {
         if height >= 280.
             && let Some(renderer) = &self.renderer
         {
-            if let Some(source) = renderer.source_label() {
-                panel = panel.child(cell("monitor.color", source.into()));
-            }
-            if let Some(output) = renderer.output_label() {
-                panel = panel.child(cell("settings.picture.output", output.into()));
-            }
-            if ui.advancing
+            // mpv may reconfigure tracks during a seek. Reserve both lines
+            // while the renderer refreshes its color description.
+            let source = renderer.source_label();
+            panel = panel
+                .child(cell(
+                    "monitor.color",
+                    source.unwrap_or_else(|| "—".into()).into(),
+                ))
+                .child(cell(
+                    "settings.picture.output",
+                    renderer.output_label().unwrap_or("—").into(),
+                ));
+            let memory_rows = self.memory_monitor.as_ref().map_or(0, |m| m.rows.len());
+            let count = presentation_row_count(ui, height, memory_rows);
+            if count > 0
                 && let Some(rows) = renderer.monitor_rows()
             {
-                let memory_height = self
-                    .memory_monitor
-                    .as_ref()
-                    .map_or(0., |m| m.rows.len() as f32 * 18.);
-                let count = ((height - 263. - memory_height) / 18.).max(0.) as usize;
                 panel = panel.child(
                     div()
                         .border_t_1()
@@ -265,6 +285,35 @@ impl PlayerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeks_keep_the_current_sample_but_switching_streams_does_not() {
+        let previous = UiState {
+            loaded: true,
+            playing: true,
+            advancing: true,
+            queue_ids: Arc::from([11, 12]),
+            queue_index: Some(0),
+            ..Default::default()
+        };
+        let mut state = previous.clone();
+        for generation in 1..=12 {
+            state.timeline_generation = generation;
+            state.advancing = generation % 2 == 0;
+            assert!(!stream_changed(&previous, &state));
+            #[cfg(windows)]
+            assert_eq!(presentation_row_count(&state, 480., 2), 10);
+        }
+        state.playing = false;
+        state.advancing = false;
+        #[cfg(windows)]
+        assert_eq!(presentation_row_count(&state, 480., 2), 0);
+        state.queue_index = Some(1);
+        assert!(stream_changed(&previous, &state));
+        state.queue_index = Some(0);
+        state.software_decode = true;
+        assert!(stream_changed(&previous, &state));
+    }
 
     #[test]
     fn bitrate_units_use_decimal_bits_and_preserve_unknowns() {

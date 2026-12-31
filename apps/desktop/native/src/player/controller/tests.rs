@@ -103,6 +103,27 @@ fn mouse_and_idle_preferences_are_independent_of_keyboard_shortcuts() -> Result<
 
 #[cfg(windows)]
 #[test]
+fn replacement_requires_load_and_restart_but_never_hides_errors_or_timeout() {
+    let now = Instant::now();
+    let mut pending = Replacement::default();
+    assert!(!pending.waiting(now));
+    pending.deadline = Some(now + Duration::from_millis(300));
+    pending.events.file_ended = true;
+    pending.events.restarted = true;
+    assert!(pending.waiting(now));
+    pending.events.restarted = false;
+    pending.events.load = Some(Ok(()));
+    assert!(pending.waiting(now));
+    assert!(!pending.waiting(now + Duration::from_millis(300)));
+    pending.events.restarted = true;
+    assert!(!pending.waiting(now));
+    pending.events.restarted = false;
+    pending.events.load = Some(Err(libmpv2::Error::Raw(-1)));
+    assert!(!pending.waiting(now));
+}
+
+#[cfg(windows)]
+#[test]
 fn initial_video_clock_releases_on_present_timeout_or_audio_and_respects_pause() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let mut player = test_controller(profile.path())?;
@@ -717,6 +738,53 @@ fn local_video_loops_without_polling_and_only_reports_automatic_wraps() -> Resul
 }
 
 #[test]
+fn rapid_arrow_seeks_accumulate_and_settle_only_on_the_current_timeline() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let video = profile.path().join("arrows.y4m");
+    let mut data = b"YUV4MPEG2 W16 H16 F5:1 Ip A1:1 C420jpeg\n".to_vec();
+    for _ in 0..150 {
+        data.extend_from_slice(b"FRAME\n");
+        data.extend([80; 384]);
+    }
+    fs::write(&video, data)?;
+    let mut c = Controller::with_storage(profile.path().into(), vec![video]);
+    let mpv = Arc::new(headless()?);
+    c.attach_playback_core(mpv.clone())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !c.ui.loaded || c.ui.duration <= 0. {
+        c.refresh(Instant::now())?;
+        anyhow::ensure!(Instant::now() < deadline, "media load timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    c.execute(PlaybackCommand::SetPaused(true))?;
+    let at = Instant::now();
+    let start = c.ui.position;
+    assert!(!c.key_seek(5., at)?);
+    assert_eq!(c.ui.position, start + 5.);
+    assert!(c.key_seek(5., at + Duration::from_millis(40))?);
+    c.ui.position = 8.; // Simulate a preview frame before the target.
+    assert!(c.key_seek(5., at + Duration::from_millis(80))?);
+    assert!((c.ui.position - start - 15.).abs() < 0.001);
+    assert!(c.key_seek(-5., at + Duration::from_millis(120))?);
+    c.finish_key_seek()?;
+    assert!((c.ui.position - start - 10.).abs() < 0.001);
+    assert!(mpv.get_property::<bool>("pause")?);
+    let later = at + Duration::from_secs(1);
+    assert!(!c.key_seek(5., later)?);
+    assert!(c.key_seek(5., later + Duration::from_millis(40))?);
+    c.execute(PlaybackCommand::SeekTo(3.))?;
+    c.finish_key_seek()?;
+    assert_eq!(c.ui.position, 3.);
+    assert!(!c.key_seek(5., later)?);
+    assert!(c.key_seek(5., later + Duration::from_millis(40))?);
+    c.execute(PlaybackCommand::Stop)?;
+    c.finish_key_seek()?;
+    assert!(c.key_seek.is_none());
+    assert_eq!(c.ui.position, 0.);
+    Ok(())
+}
+
+#[test]
 fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     fn attach(controller: &mut Controller) -> Result<()> {
         let mpv = headless()?;
@@ -768,6 +836,8 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
         assert!(controller.needs_local_worker());
     }
     attach(&mut controller)?;
+    #[cfg(windows)]
+    assert!(controller.replacing_playing_file().is_none());
     wait_until(&mut controller, |c| c.ui.loaded && c.ui.duration > 0.)?;
     let before = controller.snapshot();
     assert!(!before.tracks.is_empty());
@@ -833,8 +903,22 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
     assert!(controller.snapshot().media.is_none());
     controller.execute(PlaybackCommand::Restart)?;
     attach(&mut controller)?;
+    #[cfg(windows)]
+    assert!(controller.replacing_playing_file().is_none());
     wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
     assert_eq!(controller.ui.queue_index, Some(1));
+    #[cfg(windows)]
+    {
+        controller.execute(PlaybackCommand::Previous)?;
+        assert!(controller.replacing_playing_file().is_some());
+        wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
+        assert!(controller.replacing_playing_file().is_none());
+        controller.execute(PlaybackCommand::SetPaused(true))?;
+        wait_until(&mut controller, |c| !c.ui.playing)?;
+        controller.execute(PlaybackCommand::Next)?;
+        assert!(controller.replacing_playing_file().is_none());
+        wait_until(&mut controller, |c| c.ui.loaded && c.ui.advancing)?;
+    }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         // A decoder exit must keep the host and its queue intact, and must

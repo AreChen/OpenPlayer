@@ -665,6 +665,7 @@ impl Controller {
                 }
             }
             "toggleDecode" => {
+                self.finish_key_seek()?;
                 let software = self.playback.hwdec_mode == "software";
                 if let Some(mpv) = &self.mpv {
                     mpv.set_property(
@@ -683,6 +684,7 @@ impl Controller {
             }
             "speed" => {
                 if let Some(value) = value.as_f64() {
+                    self.finish_key_seek()?;
                     let speed = value.clamp(0.25, 4.);
                     if let Some(mpv) = &self.mpv {
                         mpv.set_property("speed", speed)?;

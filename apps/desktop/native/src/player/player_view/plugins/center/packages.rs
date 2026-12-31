@@ -332,8 +332,10 @@ impl PlayerView {
             .items_center()
             .justify_center()
             .p_3();
-        if let Some(paths) = &self.package_drag {
-            let count = paths.iter().filter(|f| is_package(f)).count();
+        if let Some(drag) = &self.external_drag
+            && drag.package_count > 0
+        {
+            let count = drag.package_count;
             let hint = div()
                 .relative()
                 .flex()

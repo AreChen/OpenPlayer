@@ -18,6 +18,7 @@ mod color_bars;
 mod interaction;
 mod memory;
 pub(super) mod package_drop;
+mod seek;
 pub(super) mod settings;
 mod shelf_scroll;
 use crate::player::{
@@ -335,6 +336,12 @@ async fn exercise(
     if variant == "settings-video" {
         return settings::exercise(window, cx).await;
     }
+    if variant == "media-drop" {
+        return package_drop::media(window, cx).await;
+    }
+    if variant == "seek-latency" {
+        return seek::measure(window, cx).await;
+    }
     if variant == "package-drop" {
         return package_drop::exercise(window, cx).await;
     }
@@ -451,6 +458,86 @@ async fn exercise(
         eprintln!(
             "CADENCE end {variant} inactive=true elapsed={:.2}",
             after.position - before.position
+        );
+        return Ok(());
+    }
+    if variant == "seek-monitor" {
+        // Use a local clip at least 60 s long. Exercise the actual shortcut,
+        // including the gap between the last preview and precise positioning.
+        let main = window.update(cx, |v, w, cx| {
+            v.set_monitor(true, cx);
+            w.window_handle()
+        })?;
+        cx.background_executor()
+            .timer(Duration::from_millis(1700))
+            .await;
+        let before = sample(window, cx)?.position;
+        let mut stalled = 0;
+        for step in 0..60 {
+            if step < 30 && step % 3 == 0 {
+                main.update(cx, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse("right").unwrap(), cx)
+                })?;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(22))
+                .await;
+            window.update(cx, |v, _, _| -> Result<()> {
+                let rows = v.renderer.as_ref().and_then(|r| r.monitor_rows());
+                ensure!(
+                    v.monitor_visible()
+                        && v.ui.playing
+                        && v.decode_stats.is_some()
+                        && rows.is_some_and(|rows| rows
+                            .first()
+                            .is_some_and(|row| row[0].0 == "monitor.input")),
+                    "lost input row during seek at sample {step}"
+                );
+                stalled += u32::from(!v.ui.advancing);
+                Ok(())
+            })??;
+        }
+        let after = sample(window, cx)?;
+        ensure!(
+            after.ready && (49.5..54.).contains(&(after.position - before)),
+            "seek result: {before} -> {after:?}"
+        );
+        window.update(cx, |v, _, cx| {
+            v.playback(openplayer_core::PlaybackCommand::SetPaused(true), cx);
+        })?;
+        cx.background_executor()
+            .timer(Duration::from_millis(500))
+            .await;
+        let paused = sample(window, cx)?.position;
+        for (key, expected) in [("left", paused - 50.), ("right", paused)] {
+            for _ in 0..10 {
+                main.update(cx, |_, w, cx| {
+                    w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx)
+                })?;
+                cx.background_executor()
+                    .timer(Duration::from_millis(65))
+                    .await;
+            }
+            // Do not use the UI's optimistic position as proof of delivery.
+            cx.background_executor()
+                .timer(Duration::from_millis(1600))
+                .await;
+            window.update(cx, |v, _, _| -> Result<()> {
+                let (mpv, _) = v.controller.plugin_media().context("no media")?;
+                let actual = mpv.get_property::<f64>("time-pos")?;
+                eprintln!("CADENCE {key} paused: expected {expected}, got {actual}");
+                ensure!(
+                    mpv.get_property::<bool>("pause")?
+                        && !mpv.get_property::<bool>("seeking")?
+                        && (expected - actual).abs() < 0.1,
+                    "did not settle on precise paused position"
+                );
+                Ok(())
+            })??;
+        }
+        eprintln!(
+            "CADENCE end {variant}: position {before} -> {}, sampling {stalled}/60",
+            after.position
         );
         return Ok(());
     }

@@ -418,6 +418,16 @@ pub struct PlaybackEvents {
 }
 
 impl PlaybackEvents {
+    /// Append a bounded batch without discarding a load awaiting playback restart.
+    pub fn poll(&mut self, mpv: &Mpv) {
+        for _ in 0..48 {
+            let Some(event) = mpv.wait_event(0.) else {
+                break;
+            };
+            self.push(event);
+        }
+    }
+
     fn push(&mut self, event: libmpv2::Result<Event<'_>>) {
         match event {
             Ok(Event::StartFile) => {
@@ -448,12 +458,7 @@ impl PlaybackEvents {
 
 pub fn poll_events(mpv: &Mpv) -> PlaybackEvents {
     let mut batch = PlaybackEvents::default();
-    for _ in 0..48 {
-        let Some(event) = mpv.wait_event(0.) else {
-            break;
-        };
-        batch.push(event);
-    }
+    batch.poll(mpv);
     batch
 }
 
