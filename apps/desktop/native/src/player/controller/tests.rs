@@ -792,6 +792,8 @@ fn headless_session_switches_seeks_stops_and_reopens() -> Result<()> {
         let session = controller
             .restart_snapshot()
             .context("missing local session")?;
+        // Match the real handoff before the new controller opens the same profile.
+        controller.flush_for_restart();
         let mut restored = test_controller(profile.path())?;
         restored.resume_after_restart(session)?;
         attach(&mut restored)?;
