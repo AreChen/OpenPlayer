@@ -42,6 +42,9 @@ jobs:
         run: |
           ./apps/desktop/scripts/restore-windows-mpv.ps1
           (Resolve-Path vendor/native/mpv/windows-x64).Path >> $env:GITHUB_PATH
+      - name: Test Windows Explorer preview and multi-selection
+        if: runner.os == 'Windows'
+        run: cargo test --locked --release --manifest-path tools/windows-plugin-preview/Cargo.toml --target-dir target/windows-plugin-preview
       - name: Install macOS ARM64 libmpv
         if: runner.os == 'macOS'
         run: |

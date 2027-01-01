@@ -282,10 +282,18 @@ pub(super) fn test_selection() -> Result<()> {
             // have a shared default Open verb.
             assert_eq!(state.GetState(&items, true)?, ECS_ENABLED.0 as u32);
             let passed: IShellItemArray = target.GetSelection()?;
-            assert_eq!(
-                serde_json::from_slice::<Vec<PathBuf>>(&encode(&passed)?).unwrap(),
-                files
-            );
+            let paths = serde_json::from_slice::<Vec<PathBuf>>(&encode(&passed)?).unwrap();
+            // Explorer expands 8.3 aliases in TEMP. Check each selected target
+            // in order while still requiring absolute paths and exact names.
+            assert_eq!(paths.len(), files.len());
+            for (actual, expected) in paths.iter().zip(&files) {
+                assert!(actual.is_absolute());
+                assert_eq!(actual.file_name(), expected.file_name());
+                assert_eq!(
+                    actual.canonicalize().unwrap(),
+                    expected.canonicalize().unwrap()
+                );
+            }
             target.SetSelection(None)?;
             assert!(target.GetSelection::<IShellItemArray>().is_err());
         }
