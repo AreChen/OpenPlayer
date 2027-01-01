@@ -82,6 +82,7 @@ LangString OpenPlayerMpvError ${LANG_SIMPCHINESE} "无法解压或校验 libmpv�
 !include /CHARSET=UTF8 "openplayer-mcp.nsh"
 !include /CHARSET=UTF8 "openplayer-thumbnails.nsh"
 !include /CHARSET=UTF8 "openplayer-plugin-shell.nsh"
+!include /CHARSET=UTF8 "openplayer-explorer.nsh"
 !insertmacro OpenPlayerProcessFunctions "" 0x40000000
 !insertmacro OpenPlayerProcessFunctions "un." 0x40010000
 
@@ -165,43 +166,16 @@ FunctionEnd
 !macro RegisterMediaExtension EXT
   WriteRegStr HKCU "${CAPABILITIES}\FileAssociations" ".${EXT}" "${MEDIA_CLASS}"
   WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${MEDIA_CLASS}" ""
-  StrCpy $0 "Software\Classes\SystemFileAssociations\.${EXT}\shell\OpenPlayer.Play"
-  Call UpdatePlayVerb
+  StrCpy $0 "${OP_CLASSES}\SystemFileAssociations\.${EXT}\shell"
+  Call UpdateExplorerVerbs
 !macroend
 !macro UnregisterMediaExtension EXT
   DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${MEDIA_CLASS}"
   DeleteRegKey /ifempty HKCU "Software\Classes\.${EXT}\OpenWithProgids"
-  StrCpy $0 "Software\Classes\SystemFileAssociations\.${EXT}\shell\OpenPlayer.Play"
-  Call un.RemovePlayVerb
+  StrCpy $0 "${OP_CLASSES}\SystemFileAssociations\.${EXT}\shell"
+  Call un.RemoveExplorerVerbs
 !macroend
 !include "${MEDIA_ASSOCIATIONS}"
-
-# Only maintain an existing, opted-in command whose owner marker still
-# matches the command line. A separate or modified verb is left alone.
-Function UpdatePlayVerb
-  ReadRegStr $1 HKCU "$0" "OpenPlayerPath"
-  ${If} $1 != ""
-    ReadRegStr $2 HKCU "$0\command" ""
-    ${If} $2 == '"$1" "%1"'
-    ${AndIf} $1 != "$INSTDIR\openplayer-desktop.exe"
-      WriteRegStr HKCU "$0\command" "" '"$INSTDIR\openplayer-desktop.exe" "%1"'
-      WriteRegStr HKCU "$0" "Icon" '"$INSTDIR\openplayer-desktop.exe",0'
-      WriteRegStr HKCU "$0" "OpenPlayerPath" "$INSTDIR\openplayer-desktop.exe"
-    ${EndIf}
-  ${EndIf}
-  ClearErrors
-FunctionEnd
-
-Function un.RemovePlayVerb
-  ReadRegStr $1 HKCU "$0" "OpenPlayerPath"
-  ${If} $1 == "$INSTDIR\openplayer-desktop.exe"
-    ReadRegStr $2 HKCU "$0\command" ""
-    ${If} $2 == '"$1" "%1"'
-      DeleteRegKey HKCU "$0"
-    ${EndIf}
-  ${EndIf}
-  ClearErrors
-FunctionEnd
 
 Section "OpenPlayer" SEC_PLAYER
   SectionIn RO
@@ -237,14 +211,13 @@ Section "OpenPlayer" SEC_PLAYER
   WriteRegStr HKCU "Software\Classes\${MEDIA_CLASS}" "" "OpenPlayer media file"
   WriteRegStr HKCU "Software\Classes\${MEDIA_CLASS}\DefaultIcon" "" "$INSTDIR\openplayer-desktop.exe,0"
   WriteRegStr HKCU "Software\Classes\${MEDIA_CLASS}\shell" "" "open"
-  WriteRegStr HKCU "Software\Classes\${MEDIA_CLASS}\shell\open" "" "Open with OpenPlayer"
-  WriteRegStr HKCU "Software\Classes\${MEDIA_CLASS}\shell\open\command" "" '"$INSTDIR\openplayer-desktop.exe" "%1"'
   WriteRegStr HKCU "${CAPABILITIES}" "ApplicationName" "${REGISTERED_APP_NAME}"
   WriteRegStr HKCU "${CAPABILITIES}" "ApplicationDescription" "OpenPlayer Media Player"
   WriteRegStr HKCU "${CAPABILITIES}" "ApplicationIcon" "$INSTDIR\openplayer-desktop.exe,0"
   WriteRegStr HKCU "Software\RegisteredApplications" "${REGISTERED_APP_NAME}" "${CAPABILITIES}"
-  !insertmacro RegisterMediaExtensions
   Call InstallPluginPackage
+  Call InstallExplorerCommands
+  !insertmacro RegisterMediaExtensions
 SectionEnd
 
 Section /o "$(OpenPlayerThumbnails)" SEC_THUMBNAILS
@@ -292,6 +265,7 @@ Section "Uninstall"
   Call un.EnsureOpenPlayerStopped
   Call un.RemoveOpenPlayerMcp
   Call un.RemoveThumbnailProvider
+  Call un.RemoveExplorerCommands
   Call un.RemovePluginPackage
   Delete "$SMPROGRAMS\OpenPlayer.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

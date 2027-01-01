@@ -126,11 +126,8 @@ fn register_openplayer_handlers(
         &handler.icon,
     )?;
     write_reg_string("Software\\Classes\\OpenPlayer.Media\\shell", "", "open")?;
-    write_reg_string(
-        "Software\\Classes\\OpenPlayer.Media\\shell\\open",
-        "",
-        "Open with OpenPlayer",
-    )?;
+    // Leave the primary Open verb's localized label and DelegateExecute
+    // registration to setup. Do not reintroduce a second "Open with" item.
     write_reg_string(
         "Software\\Classes\\OpenPlayer.Media\\shell\\open\\command",
         "",

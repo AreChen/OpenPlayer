@@ -395,14 +395,23 @@ impl PlayerView {
                 .gap_3()
                 .child(self.default_app_settings(cx))
                 .when(crate::distribution::current().direct(), |section| {
-                    section
-                        .child(self.play_verb_settings(cx))
-                        .child(self.explorer_settings(cx))
+                    section.child(self.explorer_settings(cx))
                 }),
             #[cfg(windows)]
             Section::Picture => self.picture_settings(all, narrow, cx),
             Section::Toolbar => self.layout_settings(false, content_width, cx),
-            Section::Menu => self.layout_settings(true, content_width, cx),
+            Section::Menu => {
+                let page = div().flex().flex_col().gap_4();
+                #[cfg(windows)]
+                let page = page.when(crate::distribution::current().direct(), |page| {
+                    page.child(self.play_verb_settings(cx))
+                });
+                page.child(
+                    self.layout_settings(true, content_width, cx)
+                        .id("player-menu-editor")
+                        .anchor_scroll(self.search_anchor("settings.menu.playerTitle")),
+                )
+            }
             Section::Shortcuts => div()
                 .flex()
                 .flex_col()

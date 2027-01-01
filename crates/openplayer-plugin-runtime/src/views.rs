@@ -373,6 +373,11 @@ impl PluginRegistry {
             );
             request.locale = None;
         }
+        if let ViewEvent::MediaSelection { selection } = &request.event {
+            selection
+                .authorize(manifest, &request.action)
+                .map_err(anyhow::Error::msg)?;
+        }
         if let ViewEvent::BrowserOpen { path, folder } = &request.event {
             use openplayer_plugin_sdk::PanelSlot;
             let slot = if *folder {

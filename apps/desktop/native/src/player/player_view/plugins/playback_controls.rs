@@ -500,7 +500,7 @@ impl PlayerView {
         }
     }
 
-    pub(in crate::player::player_view) fn has_playback_control_popup(&self) -> bool {
+    pub(in crate::player) fn has_playback_control_popup(&self) -> bool {
         self.plugins.playback_control_popup.is_some()
     }
 
@@ -602,9 +602,8 @@ impl PlayerView {
     }
 
     fn show_plugin_popup(&mut self, popup: PlaybackControlPopup, cx: &mut Context<Self>) {
-        if self.ui.panel.is_some() || self.ui.playlist {
-            self.send("closePanels", Value::Null, cx);
-        }
+        self.dismiss_temporary_panels(cx);
+        self.cancel_click();
         self.plugins.message = None;
         self.plugins.playback_control_popup = Some(popup);
         // Replace a pending 33 ms progress update with the faster animation tick.

@@ -26,9 +26,9 @@ use super::{
     preferences::{
         ACCENT, DEFAULT_CHORDS, DEFAULT_TITLEBAR_OPACITY, DEFAULT_TRANSPORT_OPACITY,
         FAVORITE_DIRECTORIES, FAVORITE_MEDIA, HIDE_DELAY, INCOGNITO, LANGUAGE,
-        LAST_MEDIA_DIRECTORY, MEDIA_BROWSER_OPTIONS, MOUSE, NATIVE_PLAYBACK_CONTROLS,
-        PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD, SHORTCUTS, TIMELINE_PREVIEW, TITLEBAR_OPACITY,
-        TRANSPORT_OPACITY, default_chords,
+        LAST_MEDIA_DIRECTORY, MEDIA_BROWSER_OPTIONS, MONITOR_OPACITY, MOUSE,
+        NATIVE_PLAYBACK_CONTROLS, PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD, SHORTCUTS,
+        TIMELINE_PREVIEW, TITLEBAR_OPACITY, TRANSPORT_OPACITY, default_chords,
     },
 };
 use crate::player::{
@@ -36,8 +36,8 @@ use crate::player::{
     locale,
     toolbar::{NativePlaybackControl, PlaybackToolbarLayout},
     ui_state::{
-        ContextMenu, LabeledId, LoopMode, MediaPanel, MenuItem, MenuPosition, NamedItem, Shortcut,
-        Speed, StreamDialog, Theme, Version,
+        ContextMenu, DEFAULT_MONITOR_OPACITY, LabeledId, LoopMode, MediaPanel, MenuItem,
+        MenuPosition, NamedItem, Shortcut, Speed, StreamDialog, Theme, Version,
     },
 };
 
@@ -49,6 +49,12 @@ use super::preferences::{APPEARANCE, LAYOUT, MENU_ORDER, SETTINGS_WINDOW, TOOLBA
 use crate::player::theme::catalog;
 use crate::player::window_layout::placement::Layout;
 use crate::player::{settings::WindowPreferences, toolbar::Order};
+
+fn initial_monitor_opacity(panel: Option<f32>) -> f64 {
+    panel
+        .filter(|v| (0.0..=1.0).contains(v))
+        .map_or(DEFAULT_MONITOR_OPACITY, f64::from)
+}
 
 #[derive(Clone)]
 pub(in crate::player) enum LayoutSnapshot {
@@ -198,6 +204,9 @@ impl Controller {
         self.ui.timeline_preview = stored
             .get(TIMELINE_PREVIEW)
             .is_none_or(|value| value != "false");
+        self.ui.restore_queue = stored
+            .get(super::preferences::RESTORE_QUEUE)
+            .is_some_and(|value| value == "true");
         #[cfg(target_os = "linux")]
         {
             self.ui.high_precision_color = stored
@@ -294,6 +303,12 @@ impl Controller {
             .get(APPEARANCE)
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
+        // Before 4.5 only the panels had an independent user setting. Never
+        // inherit the transport bar here, even if it is fully transparent.
+        self.ui.monitor_opacity = opacity(
+            MONITOR_OPACITY,
+            initial_monitor_opacity(self.ui.choice.panel_opacity),
+        );
         self.refresh_appearance();
     }
 
@@ -422,6 +437,12 @@ impl Controller {
             return Err(anyhow!("Invalid theme settings"));
         }
         let selected = choice.selected != self.ui.choice.selected;
+        if choice.panel_opacity != self.ui.choice.panel_opacity {
+            // Freeze the pre-upgrade value on the first panel edit. Loading a
+            // profile alone should not create any pending database writes.
+            self.preferences
+                .set(MONITOR_OPACITY, Some(self.ui.monitor_opacity.to_string()));
+        }
         self.preferences
             .set(APPEARANCE, Some(serde_json::to_string(&choice)?));
         self.ui.choice = choice;
@@ -446,6 +467,13 @@ impl Controller {
         self.refresh_appearance();
         self.schedule_settings();
         Ok(())
+    }
+
+    fn set_monitor_opacity(&mut self, opacity: f64) {
+        self.ui.monitor_opacity = opacity.clamp(0., 1.);
+        self.preferences
+            .set(MONITOR_OPACITY, Some(self.ui.monitor_opacity.to_string()));
+        self.schedule_settings();
     }
 
     fn set_opacity(&mut self, key: &'static str, opacity: f64) {
@@ -579,6 +607,51 @@ impl Controller {
         Ok(())
     }
 
+    pub(in crate::player) fn remove_queue_items(&mut self, ids: &[u64]) -> Result<bool> {
+        if self.current.is_some() && self.ui.queue_id().is_some_and(|id| ids.contains(&id)) {
+            // Keep the old queue intact if the backend rejects the switch.
+            // A stopped queue can retain a cursor but must not auto-start.
+            if let Some(next) = self.queue.first_remaining(ids).cloned() {
+                let paused = self.ui.loaded && !self.ui.playing && !self.session.ended();
+                self.load(next, true)?;
+                self.resume_paused = paused;
+            } else {
+                self.execute(PlaybackCommand::Stop)?;
+            }
+        }
+        let changed = self.queue.remove_items(ids);
+        if changed {
+            self.refresh_queue_items();
+        }
+        Ok(changed)
+    }
+
+    pub(in crate::player) fn drop_queue_items(
+        &mut self,
+        ids: &[u64],
+        gap: usize,
+        upcoming: bool,
+    ) -> bool {
+        let repeat = upcoming.then(|| self.repeat());
+        if !self.queue.move_to_gap(ids, gap, repeat) {
+            return false;
+        }
+        if upcoming {
+            self.refresh_queue();
+        } else {
+            self.refresh_queue_items();
+        }
+        true
+    }
+
+    pub(super) fn move_queue_items(&mut self, ids: &[u64], target: u64) -> bool {
+        let changed = self.queue.move_items(ids, target);
+        if changed {
+            self.refresh_queue_items();
+        }
+        changed
+    }
+
     pub(super) fn action(&mut self, kind: &str, value: Value) -> Result<()> {
         match kind {
             "togglePlayback" => self.execute(PlaybackCommand::TogglePlayback)?,
@@ -597,20 +670,16 @@ impl Controller {
                 self.refresh_queue();
             }
             "queueRemove" => {
-                let index = serde_json::from_value(value)?;
+                let index: usize = serde_json::from_value(value)?;
+                // The existing plugin/MCP remove command cannot replace playback.
                 anyhow::ensure!(self.queue.remove(index), "Cannot remove this item");
                 self.refresh_queue_items();
             }
             "queueMove" => {
                 let [from, to]: [usize; 2] = serde_json::from_value(value)?;
-                let len = self.queue.entries().len();
-                anyhow::ensure!(from < len && to < len, "Invalid queue position");
-                if from != to {
-                    let mut order: Vec<_> = (0..len).collect();
-                    order.remove(from);
-                    order.insert(to, from);
-                    self.apply_permutation(&order)?;
-                }
+                let ids = self.queue.ids();
+                anyhow::ensure!(from < ids.len() && to < ids.len(), "Invalid queue position");
+                self.move_queue_items(&[ids[from]], ids[to]);
             }
             "historyItem" => {
                 if let Some(entry) = value
@@ -622,6 +691,8 @@ impl Controller {
             }
             "clearHistory" => {
                 let history = self.store()?.clear().map_err(anyhow::Error::msg)?;
+                self.preferences.set(super::preferences::LAST_QUEUE, None);
+                self.schedule_settings();
                 self.cleared_at = self.ui.loaded.then_some(self.ui.position);
                 self.set_history(history);
             }
@@ -860,6 +931,11 @@ impl Controller {
                 choice.panel_opacity = value.as_f64().map(|v| v as f32);
                 self.change_theme(choice)?;
             }
+            "monitorOpacity" => {
+                if let Some(opacity) = value.as_f64() {
+                    self.set_monitor_opacity(opacity);
+                }
+            }
             "titlebarOpacity" | "transportOpacity" => {
                 if let Some(opacity) = value.as_f64() {
                     let key = if kind == TITLEBAR_OPACITY {
@@ -885,6 +961,7 @@ impl Controller {
                 self.set_accent(None)?;
                 self.reset_opacity(true);
                 self.reset_opacity(false);
+                self.set_monitor_opacity(DEFAULT_MONITOR_OPACITY);
             }
             #[cfg(target_os = "linux")]
             HIGH_PRECISION_COLOR => {
@@ -937,11 +1014,25 @@ impl Controller {
                     self.schedule_settings();
                 }
             }
+            "restoreQueue" => {
+                if let Some(enabled) = value.as_bool() {
+                    self.ui.restore_queue = enabled;
+                    self.preferences
+                        .set(super::preferences::RESTORE_QUEUE, Some(enabled.to_string()));
+                    if !enabled {
+                        self.preferences.set(super::preferences::LAST_QUEUE, None);
+                    }
+                    self.schedule_settings();
+                }
+            }
             "incognito" | "quietKeyboard" | "timelinePreview" => {
                 if let Some(enabled) = value.as_bool() {
                     let key = if kind == "incognito" {
                         self.ui.incognito = enabled;
                         self.private_queue |= enabled && !self.queue.entries().is_empty();
+                        if enabled {
+                            self.named_queue = None;
+                        }
                         // Keep the current playback private until another load.
                         if enabled && self.current.is_some() {
                             self.session.make_private();
@@ -1060,6 +1151,11 @@ impl Controller {
             _ => {}
         }
         Ok(())
+    }
+
+    pub(in crate::player) fn dismiss_playback_panels(&mut self, keep_playlist: bool) {
+        self.ui.panel = None;
+        self.ui.playlist &= keep_playlist;
     }
 
     fn toggle_panel(&mut self, panel: MediaPanel) {

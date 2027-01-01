@@ -75,6 +75,8 @@ fn malformed_and_oversized_input_is_not_previewed() {
 }
 #[test]
 fn read_only_com_preview_can_resize_unload_and_release_the_stream() -> Result<()> {
+    // Serialize COM lifetime assertions across the three classes in this DLL.
+    selection::test_selection()?;
     let archive = match std::env::var_os("OPENPLAYER_PLUGIN_PREVIEW_TEST") {
         Some(path) => std::fs::read(path).unwrap(),
         None => package("plugin.opplugin.json", DATA.as_bytes()),

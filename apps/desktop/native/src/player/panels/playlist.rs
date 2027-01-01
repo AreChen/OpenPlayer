@@ -1,20 +1,26 @@
 //! Keep queue editing local to the view. Only the controller owns play order.
+mod reorder;
+
 use super::{PlayerView, panel_bottom, time};
 use crate::player::{
+    media_selection::MediaSelection,
     player_view::{
         MediaDetails,
         controls::{DropdownEdge, dropdown, dropdown_max_height},
     },
     queue_sort::{QueueSort, QueueSortLabel},
     theme::{Palette, icon},
-    widgets::{command, heading, icon_button, row, scrollbar, text_button, tooltip},
+    ui_state::UiState,
+    widgets::{command, icon_button, row, scrollbar, text_button, tooltip},
     window_layout::COMPACT_WIDTH,
 };
 use gpui::{
     Context, CursorStyle, Div, MouseButton, Pixels, Render, SharedString, Stateful, Window, div,
     prelude::*, px, uniform_list,
 };
+use openplayer_plugin_sdk::{MediaMenuOrigin, MediaMenuSelection};
 use serde_json::{Value, json};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
@@ -22,6 +28,22 @@ enum Tab {
     All,
     Next,
     History,
+}
+
+impl Tab {
+    fn indices(self, ui: &UiState) -> impl Iterator<Item = usize> + '_ {
+        let end = match self {
+            Tab::All => ui.queue_ids.len(),
+            Tab::Next => ui.upcoming.len(),
+            Tab::History => 0,
+        };
+        (0..end).map(move |i| if self == Tab::Next { ui.upcoming[i] } else { i })
+    }
+
+    fn ids(self, ui: &UiState) -> impl Iterator<Item = u64> + '_ {
+        self.indices(ui)
+            .filter_map(|i| ui.queue_ids.get(i).copied())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,21 +54,72 @@ enum Popup {
 
 #[derive(Default)]
 pub(in crate::player) struct PlaylistUi {
+    pub(in crate::player) pinned: bool,
+    pub(in crate::player) drop_target: std::rc::Rc<std::cell::Cell<Option<gpui::HitboxId>>>,
     tab: Tab,
+    scroll: gpui::UniformListScrollHandle,
+    reorder: reorder::Reorder,
+    selection: MediaSelection<u64>,
+    favorite_action: Option<bool>,
+    plugin_selection: Option<Rc<MediaMenuSelection>>,
     popup: Option<Popup>,
     descending: bool,
     sort_scroll: gpui::ScrollHandle,
 }
 
 impl PlaylistUi {
+    pub(in crate::player) fn show_saved_queue(&mut self) {
+        self.tab = Tab::All;
+        self.selection.clear();
+        self.close_popup();
+        self.scroll = Default::default();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::player) fn selection_probe(&self) -> (gpui::ScrollHandle, usize, bool) {
+        (
+            self.scroll.0.borrow().base_handle.clone(),
+            self.selection.len(),
+            self.popup.is_some(),
+        )
+    }
+
+    pub(in crate::player) fn reconcile(&mut self, previous: &UiState, state: &UiState) {
+        if !state.playlist || state.incognito != previous.incognito {
+            self.pinned = false;
+            self.selection.clear();
+        } else if state.queue_revision != previous.queue_revision {
+            self.selection.retain_visible(self.tab.ids(state));
+        }
+        if !state.playlist
+            || state.incognito != previous.incognito
+            || state.context.is_some()
+            || previous.queue_revision != state.queue_revision
+        {
+            self.reorder = Default::default();
+            self.close_popup();
+        }
+    }
+
     pub(in crate::player) fn close_popup(&mut self) -> bool {
+        self.plugin_selection = None;
         self.popup.take().is_some()
+    }
+
+    pub(in crate::player) fn current_media_menu(&self, snapshot: &Rc<MediaMenuSelection>) -> bool {
+        matches!(self.popup, Some(Popup::Actions(_)))
+            && self
+                .plugin_selection
+                .as_ref()
+                .is_some_and(|active| Rc::ptr_eq(active, snapshot))
     }
 }
 
 #[derive(Clone)]
 struct QueueDrag {
     id: u64,
+    tab: Tab,
+    revision: u64,
     label: SharedString,
     palette: Palette,
 }
@@ -71,6 +144,115 @@ impl Render for QueueDrag {
 const BUTTON: Pixels = px(28.);
 
 impl PlayerView {
+    fn selected_queue_paths(&self) -> impl Iterator<Item = &std::path::Path> + '_ {
+        self.playlist_ui
+            .tab
+            .indices(&self.ui)
+            .filter(|&i| self.playlist_ui.selection.contains(self.ui.queue_ids[i]))
+            .filter_map(|i| self.controller.playlist_path(false, i))
+    }
+
+    fn open_queue_actions(&mut self, id: u64) {
+        if !self.playlist_ui.selection.contains(id) {
+            self.playlist_ui.selection.select(id);
+        }
+        // Resolve favorites once when opening the menu, not on every video frame.
+        self.playlist_ui.favorite_action = {
+            let mut paths = self.selected_queue_paths().peekable();
+            paths
+                .peek()
+                .is_some()
+                .then(|| !paths.all(|p| self.controller.is_media_favorite(p)))
+        };
+        self.playlist_ui.plugin_selection = if self.has_media_menu() {
+            Self::capture_media_menu(
+                MediaMenuOrigin::Playlist,
+                self.playlist_ui.selection.len(),
+                self.selected_queue_paths(),
+            )
+        } else {
+            None
+        };
+        self.playlist_ui.popup = Some(Popup::Actions(id));
+    }
+
+    fn remove_queue_selection(&mut self, cx: &mut Context<Self>) {
+        self.playlist_ui.close_popup();
+        let ids = self
+            .playlist_ui
+            .selection
+            .ordered(self.playlist_ui.tab.ids(&self.ui))
+            .collect::<Vec<_>>();
+        match self.controller.remove_queue_items(&ids) {
+            Ok(true) => self.playlist_ui.selection.clear(),
+            Ok(false) => {}
+            Err(error) => self.controller.report_error(error),
+        }
+        self.after_command(cx);
+    }
+
+    pub(in crate::player) fn playlist_selection_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tab = self.playlist_ui.tab;
+        if !self.ui.playlist
+            || self.ui.panel.is_some()
+            || self.has_playback_control_popup()
+            || self.ui.context.is_some()
+            || self.ui.stream.is_some()
+            || self.playlist_ui.popup.is_some()
+            || tab == Tab::History
+            || event.keystroke.modifiers.alt
+        {
+            return false;
+        }
+        let modifiers = event.keystroke.modifiers;
+        let extend = modifiers.control || modifiers.platform;
+        let selection = &mut self.playlist_ui.selection;
+        match event.keystroke.key.as_str() {
+            "a" if extend && !modifiers.shift => selection.select_all(tab.ids(&self.ui)),
+            "escape" if selection.len() > 1 => selection.clear(),
+            "delete" if !extend && !modifiers.shift && !selection.is_empty() => {
+                if !event.is_held {
+                    self.remove_queue_selection(cx);
+                }
+            }
+            key @ ("up" | "down") if modifiers.shift => {
+                let focus = selection.focus().or_else(|| {
+                    self.ui
+                        .queue_index
+                        .and_then(|i| self.ui.queue_ids.get(i).copied())
+                });
+                let mut visible = tab.ids(&self.ui);
+                let Some(first) = visible.next() else {
+                    return false;
+                };
+                let current = focus
+                    .and_then(|id| tab.ids(&self.ui).position(|x| x == id))
+                    .unwrap_or(0);
+                if selection.focus().is_none() {
+                    selection.select(tab.ids(&self.ui).nth(current).unwrap_or(first));
+                }
+                let target = if key == "up" {
+                    current.saturating_sub(1)
+                } else {
+                    current + 1
+                };
+                if let Some(id) = tab.ids(&self.ui).nth(target) {
+                    selection.extend_to(id, tab.ids(&self.ui), extend);
+                    self.playlist_ui
+                        .scroll
+                        .scroll_to_item(target, gpui::ScrollStrategy::Nearest);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn playlist(&self, window: &Window, slide: f32, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
         let p = self.palette;
@@ -94,18 +276,26 @@ impl PlayerView {
         let top = px(52.).min((viewport.height - bottom - px(150.)).max(px(8.)));
         let list = div().flex_1().min_h_0().w_full();
         let list = if count > 0 {
-            list.child(
-                uniform_list(
-                    list_id,
-                    count,
-                    cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .filter_map(|index| view.playlist_row(tab, index, height, cx))
-                            .collect()
-                    }),
+            list.on_drag_move(cx.listener(Self::preview_queue_move))
+                .on_drop(cx.listener(Self::drop_queue_move))
+                .child(
+                    uniform_list(
+                        list_id,
+                        count,
+                        cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
+                            view.playlist_ui.reorder.expire(cx.has_active_drag());
+                            let frame = view.queue_move_frame(window, cx);
+                            range
+                                .filter_map(|index| {
+                                    let item = view.playlist_row(tab, index, height, cx)?;
+                                    Some(frame.row(item, index, view.palette))
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&self.playlist_ui.scroll)
+                    .size_full(),
                 )
-                .size_full(),
-            )
         } else if tab == Tab::All {
             list.child(command(
                 row("add-to-empty-playlist", p, false).child(ui.label("media.addFiles")),
@@ -143,6 +333,11 @@ impl PlayerView {
                         .cursor_pointer()
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.playlist_ui.close_popup();
+                            if view.playlist_ui.tab != target {
+                                view.playlist_ui.reorder = Default::default();
+                                view.playlist_ui.selection.clear();
+                                view.playlist_ui.scroll = gpui::UniformListScrollHandle::new();
+                            }
                             view.playlist_ui.tab = target;
                             cx.notify();
                         })),
@@ -161,8 +356,11 @@ impl PlayerView {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(self.playlist_header(count, height, cx))
-            .child(tabs);
+            .child(self.playlist_header(count, height, cx));
+        if let Some(manager) = self.saved_manager(cx) {
+            return panel.child(manager);
+        }
+        panel = panel.child(tabs);
         if tab == Tab::Next && matches!(ui.loop_mode.as_str(), "one" | "off") && count > 0 {
             panel = panel.child(
                 div()
@@ -175,7 +373,10 @@ impl PlayerView {
                     .child(ui.label("loop.manual")),
             );
         }
-        panel.child(list)
+        panel
+            .child(list)
+            .children(self.saved_footer(cx))
+            .child(self.playlist_drop_overlay(window))
     }
 
     fn playlist_header(&self, count: usize, height: Pixels, cx: &Context<Self>) -> Div {
@@ -194,12 +395,18 @@ impl PlayerView {
                 cx,
             )
         };
-        let mut header = div().flex().items_center().flex_none().gap_1().child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(heading(ui.label("media.playlist"), p)),
-        );
+        let mut header = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap_1()
+            .child(self.saved_title(cx));
+        if self.saved_picker_open() {
+            return header.child(div().flex_1()).child(
+                text_button("saved-close", ui.label("common.cancel"), p, false)
+                    .on_click(cx.listener(|v, _, w, cx| v.close_saved_picker(w, cx))),
+            );
+        }
         if self.queue_sort_pending() {
             let (done, total) = self.queue_sort_progress().unwrap_or((0, ui.queue.len()));
             header = header
@@ -218,12 +425,13 @@ impl PlayerView {
                 );
         } else {
             header = header
-                .child(
-                    div()
-                        .text_color(p.muted)
-                        .text_size(px(12.))
-                        .child(count.to_string()),
-                )
+                .child(div().text_color(p.muted).text_size(px(12.)).child(
+                    if self.playlist_ui.selection.len() > 1 {
+                        format!("{} / {count}", self.playlist_ui.selection.len())
+                    } else {
+                        count.to_string()
+                    },
+                ))
                 .child(div().flex_1());
             if self.playlist_ui.tab == Tab::History {
                 if count > 0 {
@@ -271,13 +479,32 @@ impl PlayerView {
                     ));
             }
         }
-        header.child(button(
-            "hide-playlist",
-            "close",
-            "controls.hidePlaylist",
-            "togglePlaylist",
-            true,
-        ))
+        let hint = ui.label(if self.playlist_ui.pinned {
+            "playlist.unpin"
+        } else {
+            "playlist.pin"
+        });
+        header
+            .child(command(
+                tooltip(
+                    icon_button("pin-playlist", "pin", p, self.playlist_ui.pinned)
+                        .aria_label(hint.clone())
+                        .size(BUTTON),
+                    hint,
+                    p,
+                ),
+                "togglePlaylistPin",
+                Value::Null,
+                true,
+                cx,
+            ))
+            .child(button(
+                "hide-playlist",
+                "close",
+                "controls.hidePlaylist",
+                "togglePlaylist",
+                true,
+            ))
     }
 
     fn queue_popup_button(
@@ -296,7 +523,12 @@ impl PlayerView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, _, _, cx| {
-                    view.playlist_ui.popup = (!open).then_some(popup);
+                    if !open && let Popup::Actions(id) = popup {
+                        view.open_queue_actions(id);
+                    } else {
+                        view.playlist_ui.close_popup();
+                        view.playlist_ui.popup = (!open).then_some(popup);
+                    }
                     if !open && popup == Popup::Sort {
                         view.playlist_ui.sort_scroll.set_offset(Default::default());
                     }
@@ -328,8 +560,11 @@ impl PlayerView {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|view, _, window, cx| {
                 if view.playlist_ui.close_popup() {
+                    // Capture runs before the video surface sees this press.
+                    // Don't let a pinned list's menu dismissal toggle playback.
+                    window.prevent_default();
                     cx.notify();
                 }
             }))
@@ -471,26 +706,32 @@ impl PlayerView {
         let id = *ui.queue_ids.get(physical)?;
         let entry = ui.queue.get(physical)?;
         let active = ui.queue_index == Some(physical);
-        let draggable = tab == Tab::All && ui.queue.len() > 1;
-        let show_menu = !active || draggable;
+        let draggable = if tab == Tab::Next {
+            ui.upcoming.len()
+        } else {
+            ui.queue.len()
+        } > 1;
+        let selected = self.playlist_ui.selection.contains(id);
         let name: SharedString = entry.name.clone().into();
         let duration = (active && ui.loaded).then_some(ui.duration);
-        let mut item = row(("playlist-item", id), p, active)
-            .w_full()
-            .h(px(36.))
-            .pl_1()
-            .pr_0()
-            .gap_1()
-            .when(show_menu, |el| {
-                el.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, _, _, cx| {
-                        view.playlist_ui.popup = Some(Popup::Actions(id));
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-            });
+        let item = row(
+            ("playlist-item", id),
+            p,
+            selected || (active && self.playlist_ui.selection.is_empty()),
+        )
+        .w_full()
+        .h(px(36.))
+        .pl_1()
+        .pr_0()
+        .gap_1()
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, _, _, cx| {
+                view.open_queue_actions(id);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
         let number = div()
             .id("queue-index")
             .flex_none()
@@ -502,53 +743,72 @@ impl PlayerView {
             .justify_center()
             .h_full()
             .child((index + 1).to_string());
-        if draggable {
-            let drag = QueueDrag {
-                id,
-                label: name.clone(),
-                palette: p,
-            };
-            item = item
-                .child(
-                    tooltip(number, ui.label("playlist.drag"), p)
-                        .cursor(CursorStyle::OpenHand)
-                        .on_drag(drag, |data, _, _, cx| cx.new(|_| data.clone())),
-                )
-                .drag_over::<QueueDrag>(move |style, data, _, _| {
-                    if data.id == id {
-                        style
-                    } else {
-                        style.bg(p.accent_soft).border_color(p.accent_border)
-                    }
-                })
-                .on_drop(cx.listener(move |view, data: &QueueDrag, _, cx| {
-                    if id != data.id
-                        && let (Some(from), Some(to)) =
-                            (view.queue_position(data.id), view.queue_position(id))
-                    {
-                        view.send("queueMove", json!([from, to]), cx);
-                    }
-                }));
-        } else {
-            item = item.child(number);
-        }
+        let drag = draggable.then(|| QueueDrag {
+            id,
+            tab,
+            revision: ui.queue_revision,
+            label: if selected && self.playlist_ui.selection.len() > 1 {
+                format!("{} × {}", self.playlist_ui.selection.len(), name).into()
+            } else {
+                name.clone()
+            },
+            palette: p,
+        });
+        let number = number.when_some(drag.clone(), |number, drag| {
+            tooltip(number, ui.label("playlist.drag"), p)
+                .cursor(CursorStyle::OpenHand)
+                .on_drag(drag, |data, _, _, cx| cx.new(|_| data.clone()))
+        });
         Some(
-            item.child(
-                title(name, duration, physical)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(i) = view.queue_position(id) {
-                            view.send("queueItem", json!(i), cx);
-                        }
-                    })),
-            )
-            .when(show_menu, |el| {
-                let popup = Popup::Actions(id);
-                let trigger = self.queue_popup_button(popup, "more", "iconNames.more", cx);
-                let menu = (self.playlist_ui.popup == Some(popup))
-                    .then(|| self.queue_actions(physical, id, tab, height, cx));
-                el.child(dropdown(trigger, BUTTON, DropdownEdge::Right, menu))
-            }),
+            item.child(number)
+                .child(
+                    title(name, duration, physical)
+                        .cursor_pointer()
+                        // Keep the pending click and the drag on one GPUI element.
+                        // Crossing the drag threshold cancels that click.
+                        .when_some(drag, |item, drag| {
+                            item.on_drag(drag, |data, _, _, cx| cx.new(|_| data.clone()))
+                        })
+                        .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
+                            if !event.standard_click() {
+                                return;
+                            }
+                            let Some(i) = view.queue_position(id) else {
+                                return;
+                            };
+                            let modifiers = event.modifiers();
+                            let additive = modifiers.control || modifiers.platform;
+                            let selection = &mut view.playlist_ui.selection;
+                            if modifiers.shift {
+                                if selection.focus().is_none()
+                                    && let Some(current) = view.ui.queue_index
+                                    && tab == Tab::All
+                                {
+                                    selection.select(view.ui.queue_ids[current]);
+                                }
+                                selection.extend_to(id, tab.ids(&view.ui), additive);
+                            } else if additive {
+                                selection.toggle(id);
+                            } else {
+                                let play = selection.len() <= 1 || event.click_count() > 1;
+                                selection.select(id);
+                                if play {
+                                    view.send("queueItem", json!(i), cx);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(selected && self.playlist_ui.selection.len() > 1, |el| {
+                    el.child(icon("check", p.accent, 14.))
+                })
+                .map(|el| {
+                    let popup = Popup::Actions(id);
+                    let trigger = self.queue_popup_button(popup, "more", "iconNames.more", cx);
+                    let menu = (self.playlist_ui.popup == Some(popup))
+                        .then(|| self.queue_actions(physical, id, tab, height, cx));
+                    el.child(dropdown(trigger, BUTTON, DropdownEdge::Right, menu))
+                }),
         )
     }
 
@@ -571,27 +831,67 @@ impl PlayerView {
     ) -> Stateful<Div> {
         let p = self.palette;
         let other = self.ui.queue_index != Some(index);
+        let single = self.playlist_ui.selection.len() <= 1;
         let entries = [
-            ("playlist.playNext", "queueNext", "queuePlayNext", other, 0),
+            (
+                "playlist.playNext",
+                "queueNext",
+                "queuePlayNext",
+                other && single,
+                0,
+            ),
             (
                 "layout.up",
                 "chevronUp",
                 "queueMove",
-                tab == Tab::All && index > 0,
+                single && tab == Tab::All && index > 0,
                 -1,
             ),
             (
                 "layout.down",
                 "chevronDown",
                 "queueMove",
-                tab == Tab::All && index + 1 < self.ui.queue.len(),
+                single && tab == Tab::All && index + 1 < self.ui.queue.len(),
                 1,
             ),
-            ("playlist.remove", "queueRemove", "queueRemove", other, 0),
+            (
+                if single {
+                    "playlist.remove"
+                } else {
+                    "playlist.removeSelected"
+                },
+                "queueRemove",
+                "queueRemove",
+                true,
+                0,
+            ),
         ];
         self.queue_popup(height, cx)
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
+            .when_some(self.playlist_ui.favorite_action, |el, favorite| {
+                let label = if favorite {
+                    "media.quickOpen.favoriteMedia"
+                } else {
+                    "media.quickOpen.unfavoriteMedia"
+                };
+                el.child(
+                    row("queue-favorite", p, false)
+                        .text_size(px(13.))
+                        .cursor_pointer()
+                        .child(icon("bookmark", p.accent, 15.))
+                        .child(self.ui.label(label))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.playlist_ui.close_popup();
+                            let paths = view
+                                .selected_queue_paths()
+                                .map(std::path::Path::to_owned)
+                                .collect();
+                            view.controller.set_media_favorites(paths, favorite);
+                            cx.notify();
+                        })),
+                )
+            })
             .children(entries.into_iter().filter(|entry| entry.3).map(
                 |(label, glyph, command, _, offset)| {
                     row(label, p, false)
@@ -605,7 +905,9 @@ impl PlayerView {
                             let Some(from) = view.queue_position(id) else {
                                 return;
                             };
-                            if command == "queueMove" {
+                            if command == "queueRemove" {
+                                view.remove_queue_selection(cx);
+                            } else if command == "queueMove" {
                                 if let Some(to) = from.checked_add_signed(offset)
                                     && to < view.ui.queue.len()
                                 {
@@ -617,5 +919,9 @@ impl PlayerView {
                         }))
                 },
             ))
+            .when_some(
+                self.playlist_ui.plugin_selection.as_ref(),
+                |el, selection| el.children(self.media_menu_rows(selection, true, cx)),
+            )
     }
 }

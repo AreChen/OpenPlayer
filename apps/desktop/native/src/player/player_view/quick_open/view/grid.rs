@@ -1,3 +1,6 @@
+mod marquee;
+pub(in crate::player::player_view::quick_open) use marquee::Marquee;
+
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
@@ -7,8 +10,10 @@ use gpui::{
 };
 
 use super::super::{
-    DirectoryEntries, Entry, EntryKind, PlayerView, motion::ListingFrame, previews,
+    DirectoryEntries, Entry, EntryClick, EntryKind, PlayerView, motion::ListingFrame, previews,
 };
+#[cfg(all(test, windows))]
+use crate::player::player_view::cadence_probe::package_drop::marker;
 use crate::player::{
     browser_options::Category,
     player_view::{MediaDetails, media_details::duration_label, media_properties::file_size},
@@ -40,14 +45,22 @@ fn list_check(palette: Palette, selected: bool) -> Div {
         })
 }
 
-fn list_row(row: Stateful<Div>, palette: Palette, selected: bool) -> Stateful<Div> {
+fn list_row(
+    row: Stateful<Div>,
+    palette: Palette,
+    selected: bool,
+    interactive: bool,
+) -> Stateful<Div> {
     let row = row
         .items_center()
         .gap(px(10.))
         .pl(px(6.))
         .pr(px(6.))
-        .rounded(px(9.))
-        .active(move |s| s.bg(palette.pressed));
+        .rounded(px(9.));
+    if !interactive {
+        return row.bg(palette.control);
+    }
+    let row = row.active(move |s| s.bg(palette.pressed));
     if selected {
         row.bg(palette.selected_control())
             .hover(move |s| s.bg(palette.selected.unwrap_or(palette.accent_muted)))
@@ -83,42 +96,44 @@ impl PlayerView {
             DirectoryEntries::Ready(entries) if !entries.is_empty() => {
                 let content_width = width - CONTENT_PADDING * 2.;
                 let list = picker.list_view;
-                let columns = if list { 1 } else { grid_columns(width) };
+                let columns = picker.columns;
                 let card_width = (content_width - CARD_GAP * (columns - 1) as f32) / columns as f32;
                 let preview_height = if list {
                     ROW_THUMBNAIL
                 } else {
                     (card_width * 0.57).clamp(68., 120.)
                 };
-                root.child(
-                    uniform_list(
-                        if list { "quick-list" } else { "quick-grid" },
-                        entries.len().div_ceil(columns),
-                        cx.processor(move |view, range, _, cx| {
-                            view.quick_grid_rows(range, columns, preview_height, listing, cx)
-                        }),
+                let contents = root
+                    .child(
+                        uniform_list(
+                            if list { "quick-list" } else { "quick-grid" },
+                            entries.len().div_ceil(columns),
+                            cx.processor(move |view, range, _, cx| {
+                                view.quick_grid_rows(range, columns, preview_height, listing, cx)
+                            }),
+                        )
+                        .with_decoration(VisiblePreviews {
+                            columns,
+                            view: cx.weak_entity(),
+                        })
+                        .track_scroll(&picker.scroll)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pt(px(CONTENT_PADDING))
+                        .px(px(CONTENT_PADDING))
+                        .pb(px(CONTENT_PADDING - if list { ROW_GAP } else { CARD_GAP })),
                     )
-                    .with_decoration(VisiblePreviews {
-                        columns,
-                        view: cx.weak_entity(),
-                    })
-                    .track_scroll(&picker.scroll)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pt(px(CONTENT_PADDING))
-                    .px(px(CONTENT_PADDING))
-                    .pb(px(CONTENT_PADDING - if list { ROW_GAP } else { CARD_GAP })),
-                )
-                .child(
-                    crate::player::widgets::scrollbar(
-                        "quick-grid-scrollbar",
-                        picker.scroll.0.borrow().base_handle.clone(),
-                        self.palette,
-                    )
-                    .top(px(14.))
-                    .bottom(px(12.)),
-                )
+                    .child(
+                        crate::player::widgets::scrollbar(
+                            "quick-grid-scrollbar",
+                            picker.scroll.0.borrow().base_handle.clone(),
+                            self.palette,
+                        )
+                        .top(px(14.))
+                        .bottom(px(12.)),
+                    );
+                self.quick_marquee(contents, cx)
             }
             status => {
                 let search_progress = picker
@@ -201,7 +216,7 @@ impl PlayerView {
                     self.quick_card(
                         index,
                         entry,
-                        picker.selected.contains(&index),
+                        picker.selected.contains(index),
                         preview_height,
                         cx,
                     )
@@ -245,15 +260,64 @@ impl PlayerView {
                     |parent| parent.to_string_lossy().into_owned().into(),
                 )
         });
-        let previewable = entry.kind == EntryKind::Video && previews::supports_preview(&entry.path);
+        let previewable = !entry.unavailable
+            && entry.kind == EntryKind::Video
+            && previews::supports_preview(&entry.path);
         let show_bookmark = entry.kind.is_media()
             && !picker.show_media_favorites
             && self.quick_media_is_favorite(&entry.path);
-        let context_path = entry.path.clone();
         let search_path = location.as_ref().map(|_| entry.path.clone());
         let is_directory = entry.kind == EntryKind::Folder;
         let entry_kind = entry.kind;
-        let kind = if is_directory {
+        let selectable = picker.filter.selectable(entry);
+        let interactive = is_directory || selectable || entry.unavailable;
+        // Mount the hit target only in selection mode, never on hover.
+        let show_checkbox = selectable && !picker.selected.is_empty();
+        let checkbox = || {
+            let path = search_path.clone();
+            let check = div()
+                .id("select")
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_else(
+                    list,
+                    |el| el.w(px(32.)).h_full(),
+                    |el| {
+                        el.absolute()
+                            .top_1()
+                            .right_1()
+                            .size(px(26.))
+                            .rounded(px(6.))
+                            .bg(palette.control)
+                    },
+                )
+                .child(list_check(palette, selected));
+            #[cfg(all(test, windows))]
+            let check = check.when(index == 2, |el| el.child(marker("browser-check")));
+            check
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                // Do not arm the card's click while the checkbox owns the
+                // press. Its release stops bubbling before the card handles it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                    // Rapid toggles on the checkbox must never open the file.
+                    cx.stop_propagation();
+                    if !event.standard_click() {
+                        return;
+                    }
+                    view.click_quick_entry(
+                        index,
+                        path.as_deref(),
+                        EntryClick::new(event.modifiers(), true, false),
+                        cx,
+                    );
+                }))
+        };
+        let kind = if entry.unavailable {
+            self.ui.label("media.quickOpen.unavailable")
+        } else if is_directory {
             self.ui.label("media.quickOpen.folder")
         } else {
             entry
@@ -293,8 +357,14 @@ impl PlayerView {
                     .into_any_element()
             } else {
                 icon(
-                    entry_kind.glyph(),
-                    if is_directory {
+                    if entry.unavailable {
+                        "info"
+                    } else {
+                        entry_kind.glyph()
+                    },
+                    if entry.unavailable {
+                        palette.warning
+                    } else if is_directory {
                         palette.accent
                     } else {
                         palette.faint
@@ -353,27 +423,18 @@ impl PlayerView {
                         ),
                 )
             })
-            .when(selected && !list, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_2()
-                        .right_2()
-                        .size(px(20.))
-                        .rounded(px(6.))
-                        .bg(palette.accent)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("check", palette.on_accent, 13.)),
-                )
-            });
+            .when(!list && show_checkbox, |el| el.child(checkbox()));
         let title = div()
             .truncate()
             .text_ellipsis_middle()
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
             .child(entry.name.clone());
+        let details_color = if entry.unavailable {
+            palette.warning
+        } else {
+            palette.muted
+        };
         let details = if list {
             let mut info = kind.to_string();
             for part in [duration, entry.size.map(file_size)].into_iter().flatten() {
@@ -393,7 +454,7 @@ impl PlayerView {
                         .items_center()
                         .gap_2()
                         .text_size(px(11.))
-                        .text_color(palette.muted)
+                        .text_color(details_color)
                         .child(div().truncate().child(info))
                         .when_some(location, |el, path| {
                             el.child(
@@ -422,7 +483,7 @@ impl PlayerView {
                         .justify_between()
                         .min_w_0()
                         .text_size(px(11.))
-                        .text_color(palette.muted)
+                        .text_color(details_color)
                         .child(div().truncate().child(kind))
                         .when(show_bookmark, |el| {
                             el.child(icon("bookmark", palette.accent, 12.))
@@ -449,51 +510,60 @@ impl PlayerView {
             .flex()
             .when_else(
                 list,
-                |el| list_row(el, palette, selected),
+                |el| list_row(el, palette, selected, interactive),
                 |el| {
-                    button_feedback(
-                        el.flex_col()
-                            .rounded(px(11.))
-                            .border_1()
-                            .border_color(if selected {
-                                palette.accent_border
-                            } else {
-                                palette.line
-                            })
-                            .bg(if selected {
-                                palette.accent_soft
-                            } else {
-                                palette.control
-                            }),
-                        palette,
-                    )
+                    el.flex_col()
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(if selected {
+                            palette.accent_border
+                        } else {
+                            palette.line
+                        })
+                        .bg(if selected {
+                            palette.accent_soft
+                        } else {
+                            palette.control
+                        })
+                        .when(interactive, |el| button_feedback(el, palette))
                 },
             )
-            .when(entry_kind != EntryKind::Other, |el| el.cursor_pointer())
+            .when(interactive, |el| el.cursor_pointer())
             .child(preview)
             .child(details)
             .when(list && show_bookmark, |el| {
                 el.child(icon("bookmark", palette.accent, 14.))
             })
-            .when(list && entry_kind.is_media(), |el| {
-                let path = search_path.clone();
-                el.child(
-                    div()
-                        .id("select")
-                        .flex_none()
-                        .w(px(32.))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(list_check(palette, selected))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            // Rapid toggles on the checkbox must never open the file.
-                            cx.stop_propagation();
-                            view.click_quick_entry(index, path.as_deref(), false, cx);
-                        })),
-                )
-            })
+            .when(list && show_checkbox, |el| el.child(checkbox()));
+        #[cfg(all(test, windows))]
+        let card = card.when(index == 1 && entry_kind.is_media(), |el| {
+            el.child(marker(if list {
+                "browser-list-file"
+            } else {
+                "browser-grid-file"
+            }))
+        });
+        #[cfg(all(test, windows))]
+        let card = card.when(entry.unavailable, |el| {
+            el.child(marker("browser-unavailable"))
+        });
+        let card = self.with_media_details(
+            card,
+            MediaDetails {
+                name: entry.name.clone(),
+                path: (entry_kind.is_media() && !entry.unavailable).then(|| entry.path.clone()),
+                duration_ms,
+                size: entry.size,
+            },
+            cx,
+        );
+        // Files in the folder picker describe the import. They have no
+        // selection, activation, context menu or hover playback actions.
+        if !interactive && entry_kind.is_media() {
+            return card;
+        }
+        let context_path = entry.path.clone();
+        let card = card
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -507,21 +577,29 @@ impl PlayerView {
                 }),
             )
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-                view.click_quick_entry(index, search_path.as_deref(), event.click_count() > 1, cx);
+                // A secondary release must never collapse the selection
+                // after its press has opened the context menu.
+                if !event.standard_click() {
+                    return;
+                }
+                view.click_quick_entry(
+                    index,
+                    search_path.as_deref(),
+                    EntryClick::new(event.modifiers(), false, event.click_count() > 1),
+                    cx,
+                );
             }));
-        let card = self.with_media_details(
-            card,
-            MediaDetails {
-                name: entry.name.clone(),
-                path: entry_kind.is_media().then(|| entry.path.clone()),
-                duration_ms,
-                size: entry.size,
-            },
-            cx,
-        );
         if previewable {
             let path = entry.path.clone();
             card.on_hover(cx.listener(move |view, entered: &bool, window, cx| {
+                if *entered
+                    && view
+                        .quick_open
+                        .as_ref()
+                        .is_some_and(|p| p.marquee.is_some())
+                {
+                    return;
+                }
                 view.quick_preview_hover(&path, *entered, f32::from(window.mouse_position().x), cx);
             }))
         } else {

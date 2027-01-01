@@ -24,6 +24,8 @@ Windows 正式安装版通过资源管理器启动独立窗口。助手退出后
 
 ### 性能监视器
 
+从 4.5.0 起，`player_state.monitorOpacity` 返回监视器的背景不透明度。向 `setting_set` 传入 `{"key":"monitorOpacity","value":0.85}` 可还原默认值。该设置只调整监视器背景，文字、播放栏和其他面板的不透明度保持不变。
+
 Windows、macOS 和 Linux 上的 `player_monitor` 与 **Ctrl+Shift+P** 控制同一个面板。传入目标窗口的 `instanceId` 和 `"visible":true` 显示面板，传入 `"visible":false` 隐藏。重复请求不会反转开关。省略 `visible` 可查询开关状态 `enabled` 和实际显示状态 `visible`。多路播放墙和展开的插件工作区会暂时隐藏面板。`player_state.monitorVisible` 也能查询实际显示状态。
 
 无需打开面板，就能通过 `player_diagnostics` 读取 `videoBitrateBps` 和 `audioBitrateBps`。两项均为 libmpv 根据近期媒体包估算的码率，单位是比特每秒。视频码率的更新频率取决于关键帧间隔。暂无数据时返回 `null`，面板显示 **—**。面板合计显示呈现和解码丢帧，MCP 分别以 `droppedFrames` 和 `decoderDroppedFrames` 返回。Windows 还会在数据可用时显示 D3D11 输出和呈现指标。

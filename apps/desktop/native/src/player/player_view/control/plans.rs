@@ -48,8 +48,8 @@ fn schedule_time(ms: i64) -> Option<String> {
 }
 
 pub(in crate::player::player_view) struct Plans {
-    engine: Option<Engine>,
-    summary: Value,
+    pub(in crate::player::player_view) engine: Option<Engine>,
+    pub(in crate::player::player_view) summary: Value,
     pending: Option<Value>,
     error: Option<String>,
     timer: Option<Task<()>>,
@@ -159,7 +159,7 @@ impl PlayerView {
                 media::run(&policy, &name, args, &|| cancel.load(Ordering::Acquire))
             })
         } else if tool == "playlist.play" {
-            Task::ready(self.play_saved(args, cx))
+            Task::ready(self.play_saved(args, false, cx))
         } else if quit {
             Task::ready(Ok(json!({"ok":true})))
         } else {
@@ -207,14 +207,19 @@ impl PlayerView {
         })
         .detach();
     }
-    fn play_saved(&mut self, args: Value, cx: &mut Context<Self>) -> Reply {
+    fn play_saved(&mut self, args: Value, remote: bool, cx: &mut Context<Self>) -> Reply {
         let data = self
             .plans
             .engine
             .as_mut()
             .ok_or("Automation unavailable")?
             .command("playlist.get", args)?;
-        self.control_command("queue_open", json!({"paths":data["items"]}), cx)
+        let reply =
+            self.open_control_paths(&data["items"], false, if remote { 256 } else { 1024 }, cx)?;
+        if let Some(name) = data["name"].as_str() {
+            self.attach_title(name.to_owned());
+        }
+        Ok(reply)
     }
     pub(super) fn plan_call(
         &mut self,
@@ -227,7 +232,7 @@ impl PlayerView {
             return Err("Expected arguments".into());
         }
         if action == "playlist.play" {
-            return self.play_saved(args, cx);
+            return self.play_saved(args, remote, cx);
         }
         let scope = if matches!(action, "waiting" | "provide" | "confirm" | "wake") {
             use sha2::{Digest, Sha256};
@@ -247,7 +252,7 @@ impl PlayerView {
         if action == "playlist.save" {
             let items = args["items"]
                 .as_array()
-                .filter(|a| a.len() <= 256)
+                .filter(|a| a.len() <= if remote { 256 } else { 1024 })
                 .ok_or("Invalid playlist")?;
             for item in items {
                 self.control
@@ -269,6 +274,7 @@ impl PlayerView {
             self.send("settingsSection", json!("automation"), cx);
             return Ok(json!({"status":"pendingConfirmation"}));
         }
+        let playlist_name = args["name"].as_str().map(str::to_owned);
         let result = if matches!(action, "confirm" | "wake") {
             let mut plan = self.plans.pending.clone().ok_or("No pending plan")?;
             plan["confirmed"] = json!(true);
@@ -279,6 +285,19 @@ impl PlayerView {
         } else {
             engine.command_in_scope(action, args, &scope)?
         };
+        if let Some(name) = playlist_name {
+            if !remote && action == "playlist.save" {
+                self.attach_title(name);
+            } else if matches!(action, "playlist.delete" | "playlist.save")
+                && self
+                    .controller
+                    .named_queue
+                    .as_ref()
+                    .is_some_and(|q| q.title == name)
+            {
+                self.controller.named_queue = None;
+            }
+        }
         if action == "playlist.get" && remote {
             for item in result["items"].as_array().into_iter().flatten() {
                 self.control

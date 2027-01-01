@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+snap-store = ["dep:libc"]
+
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -16,7 +19,7 @@ tempfile = "3"
 nix = { version = "0.32", features = ["socket", "uio"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 rustix = { version = "1", features = ["fs", "net", "stdio"] }
 tempfile = "3"
 

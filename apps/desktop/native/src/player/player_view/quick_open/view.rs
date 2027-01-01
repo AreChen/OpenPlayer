@@ -16,6 +16,7 @@ use crate::player::{
 };
 
 pub(super) use entry_menu::QuickEntryContext;
+pub(super) use grid::Marquee;
 pub(super) use toolbar::ToolbarMenu;
 
 impl PlayerView {
@@ -50,14 +51,14 @@ impl PlayerView {
             picker
                 .toolbar_entrance
                 .sample(picker.toolbar_menu.as_ref(), now, reduced);
-        let animating = search_frame.is_animating()
+        let animating = picker.advance_marquee(now)
+            || search_frame.is_animating()
             || picker.listing_motion.is_animating()
             || context_motion.is_animating()
             || toolbar_motion.is_animating();
         if !cfg!(windows) && animating && window.visibility().is_visible() {
             window.request_animation_frame();
         }
-        let picker = self.quick_open.as_ref().expect("browser is open");
         let palette = self.palette;
         let size = window.viewport_size();
         let compact = size.width < COMPACT_WIDTH;
@@ -65,6 +66,12 @@ impl PlayerView {
         let height = (size.height - px(40.)).min(px(770.));
         let sidebar_width = if compact { 109. } else { 184. };
         let content_width = f32::from(width) - sidebar_width;
+        picker.columns = if picker.list_view {
+            1
+        } else {
+            grid::grid_columns(content_width)
+        };
+        let picker = self.quick_open.as_ref().expect("browser is open");
         let title = match picker.mode {
             QuickOpenMode::Open => "media.quickOpen.title",
             QuickOpenMode::AppendFiles => "media.quickOpen.appendFiles",
@@ -193,6 +200,9 @@ impl PlayerView {
             })
             .when(picker.toolbar_menu.is_some(), |el| {
                 el.child(self.quick_toolbar_dismiss(cx))
+            })
+            .when_some(picker.repair.as_ref(), |el, repair| {
+                el.child(self.favorite_repair_dialog(repair, window, cx))
             });
         (Some(browser), animating)
     }
@@ -322,25 +332,30 @@ impl PlayerView {
                                     .replace("{count}", &found.to_string()),
                             );
                         }
-                        el.child(
-                            text_button(
-                                "quick-subfolders",
-                                self.ui.label("queueSort.recursive"),
-                                palette,
-                                picker.include_subfolders,
-                            )
-                            .when(picker.include_subfolders, |b| {
-                                b.child(icon("check", palette.accent, 14.))
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(picker) = &mut view.quick_open {
-                                    picker.include_subfolders = !picker.include_subfolders;
-                                }
-                                view.save_quick_listing_options(cx);
-                                cx.notify();
-                            })),
+                        let toggle = text_button(
+                            "quick-subfolders",
+                            self.ui.label("queueSort.recursive"),
+                            palette,
+                            picker.include_subfolders,
                         )
+                        .when(picker.include_subfolders, |b| {
+                            b.child(icon("check", palette.accent, 14.))
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(picker) = &mut view.quick_open {
+                                picker.include_subfolders = !picker.include_subfolders;
+                            }
+                            view.save_quick_listing_options(cx);
+                            cx.notify();
+                        }));
+                        #[cfg(all(test, windows))]
+                        let toggle = toggle.child(
+                            crate::player::player_view::cadence_probe::package_drop::marker(
+                                "browser-recursive",
+                            ),
+                        );
+                        el.child(toggle)
                     })
                     .when(
                         !folder_mode && !loading && folder_readable && scanning.is_none(),

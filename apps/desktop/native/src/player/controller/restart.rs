@@ -1,10 +1,11 @@
-//! One-shot playback handoff. Never serialize a URL, provider token or access
-//! setting, and do not create a file containing private playback state.
+//! One-shot playback handoff and optional non-private startup snapshot.
+//! The live handoff can carry a private session. Disk persistence cannot.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 const LIMIT: u64 = 1024 * 1024;
+mod startup;
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]

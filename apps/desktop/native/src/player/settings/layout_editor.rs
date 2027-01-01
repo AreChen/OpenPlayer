@@ -5,11 +5,13 @@ use crate::player::{
     toolbar::{ControlPosition, NativePlaybackControl, Order, PlaybackToolbarLayout},
     widgets::{disabled, icon_button_box},
 };
-use gpui::{CursorStyle, KeyDownEvent};
+use gpui::{CursorStyle, KeyDownEvent, Role};
 
 #[derive(Default)]
 pub(in crate::player) struct State {
     open: Option<bool>,
+    #[cfg(windows)]
+    pub(super) explorer_open: bool,
     narrow: bool,
 }
 
@@ -309,6 +311,40 @@ impl PlayerView {
         }
     }
 
+    pub(super) fn layout_heading(
+        &self,
+        id: &'static str,
+        title: SharedString,
+        expanded: bool,
+        cx: &Context<Self>,
+        on_change: impl Fn(&mut State, bool) + 'static,
+    ) -> Div {
+        let p = self.palette;
+        let action = self.ui.label(if expanded {
+            "layout.done"
+        } else {
+            "layout.customize"
+        });
+        let edit = text_button(id, action.clone(), p, !expanded)
+            .role(Role::Button)
+            .aria_label(format!("{action} · {title}"))
+            .cursor_pointer()
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.search_jump = None;
+                on_change(&mut v.layout_editor, !expanded);
+                v.preferences.dirty.set(true);
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(heading(title, p))
+            .child(tab_stop(edit, p))
+    }
+
     pub(super) fn layout_settings(
         &self,
         menu: bool,
@@ -319,7 +355,7 @@ impl PlayerView {
         let ui = &self.ui;
         let (title, description, reset) = if menu {
             (
-                "settings.nav.menu",
+                "settings.menu.playerTitle",
                 "settings.menu.description",
                 "resetMenu",
             )
@@ -341,37 +377,19 @@ impl PlayerView {
             })
             || self.search_anchor(title).is_some()
             || (!menu && self.search_anchor("settings.toolbar.native").is_some());
-        let edit = text_button(
-            "layout-edit",
-            ui.label(if expanded {
-                "layout.done"
-            } else {
-                "layout.customize"
-            }),
-            p,
-            !expanded,
-        )
-        .cursor_pointer()
-        .on_click(cx.listener(move |v, _, _, cx| {
-            v.search_jump = None;
-            v.layout_editor.open = (!expanded).then_some(menu);
-            v.preferences.dirty.set(true);
-            cx.notify();
-        }));
         let mut page = div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(heading(ui.label(title), p))
-                    .child(tab_stop(edit, p)),
-            )
+            .child(self.layout_heading(
+                "layout-edit",
+                ui.label(title),
+                expanded,
+                cx,
+                move |state, open| {
+                    state.open = open.then_some(menu);
+                },
+            ))
             .child(
                 div()
                     .text_size(px(13.))
@@ -412,6 +430,35 @@ impl PlayerView {
         page
     }
 
+    fn layout_preview_icon(
+        &self,
+        key: &str,
+        glyph: SharedString,
+        label: SharedString,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        tooltip(
+            div()
+                .id(item_id("layout-preview", key))
+                .size(px(26.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(
+                    glyph,
+                    if key == "togglePlayback" {
+                        p.accent
+                    } else {
+                        p.text
+                    },
+                    15.,
+                )),
+            label,
+            p,
+        )
+    }
+
     fn layout_preview(
         &self,
         menu: bool,
@@ -430,28 +477,6 @@ impl PlayerView {
             content_width
         };
         let layout = (!menu).then(|| self.playback_toolbar_layout(width));
-        let preview_icon = |key: &str, glyph: SharedString, label: SharedString| {
-            tooltip(
-                div()
-                    .id(item_id("layout-preview", key))
-                    .size(px(26.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(
-                        glyph,
-                        if key == "togglePlayback" {
-                            p.accent
-                        } else {
-                            p.text
-                        },
-                        15.,
-                    )),
-                label,
-                p,
-            )
-        };
         let mut panel = div().flex().flex_col().gap_1().w(width).max_w_full();
         let mut strip = div().flex().flex_wrap().items_center().gap_1();
         let mut first = true;
@@ -462,7 +487,7 @@ impl PlayerView {
                     items
                         .iter()
                         .find(|i| i.key == c.action())
-                        .map(|i| preview_icon(&i.key, i.glyph.clone(), i.label.clone()))
+                        .map(|i| self.layout_preview_icon(&i.key, i.glyph.clone(), i.label.clone()))
                 };
                 panel = panel.child(
                     div()
@@ -491,10 +516,10 @@ impl PlayerView {
             strip = strip.children(
                 items
                     .into_iter()
-                    .map(|i| preview_icon(&i.key, i.glyph.clone(), i.label.clone())),
+                    .map(|i| self.layout_preview_icon(&i.key, i.glyph.clone(), i.label.clone())),
             );
             if section.group == Group::Bar(ControlPosition::BeforePlay) {
-                strip = strip.child(preview_icon(
+                strip = strip.child(self.layout_preview_icon(
                     "togglePlayback",
                     "play".into(),
                     self.ui.label("controls.play"),
@@ -505,7 +530,7 @@ impl PlayerView {
             }
         }
         if layout.is_some_and(|l| l.has_overflow) {
-            strip = strip.child(preview_icon(
+            strip = strip.child(self.layout_preview_icon(
                 "more",
                 "more".into(),
                 self.ui.label("controls.morePlaybackControls"),
@@ -570,13 +595,7 @@ impl PlayerView {
         panel
     }
 
-    fn layout_toggle(
-        &self,
-        group: Group,
-        c: &Choice,
-        remove: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn layout_visibility_button(&self, c: &Choice, remove: bool) -> (Stateful<Div>, String) {
         let p = self.palette;
         let label = self.ui.label(if !c.enabled {
             "plugins.disabled"
@@ -603,17 +622,147 @@ impl PlayerView {
                 .child(div().min_w_0().truncate().child(c.label.clone()))
         };
         let tip = format!("{} · {}", label, c.label);
+        (
+            tab_stop(button.role(Role::Button).aria_label(tip.clone()), p),
+            tip,
+        )
+    }
+
+    fn layout_toggle(
+        &self,
+        group: Group,
+        c: &Choice,
+        remove: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (button, tip) = self.layout_visibility_button(c, remove);
         let enabled = c.enabled
             && (!matches!(group, Group::MenuPlugins | Group::BarPlugins)
                 || !self.layout_plugins_busy());
         let toggle = command(
-            tab_stop(button.aria_label(tip.clone()), p),
+            button,
             group.toggle(),
             json!(c.plugin.as_ref().unwrap_or(&c.key)),
             enabled,
             cx,
         );
-        tooltip(toggle, tip, p)
+        tooltip(toggle, tip, self.palette)
+    }
+
+    fn layout_line(&self, c: &Choice, movable: bool) -> (Stateful<Div>, Stateful<Div>) {
+        let p = self.palette;
+        let line = div()
+            .id(item_id("layout-row", &c.key))
+            .anchor_scroll(c.anchor.clone())
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_h(px(32.))
+            .rounded(px(p.radius))
+            .text_size(px(13.))
+            .border_1()
+            .border_color(gpui::transparent_black());
+        let title = div()
+            .id(item_id("layout-title", &c.key))
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(movable, |d| d.child(div().text_color(p.faint).child("≡")))
+            .child(icon(c.glyph.clone(), p.accent, 15.))
+            .child(div().min_w_0().truncate().child(c.label.clone()));
+        (line, tooltip(title, c.label.clone(), p))
+    }
+
+    // Explorer owns the order. Reuse the editor's preview and visibility controls
+    // without invoking any playback action or offering drag handles.
+    #[cfg(windows)]
+    pub(super) fn explorer_layout(
+        &self,
+        visible: [bool; 2],
+        expanded: bool,
+        writable: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        use crate::shell_preview::ExplorerVerb;
+        let p = self.palette;
+        let mut preview = card(p).gap_1();
+        let mut editor = card(p).gap_1();
+        let mut hidden = div().flex().flex_wrap().gap_1();
+        for (kind, key, glyph) in [
+            (ExplorerVerb::Play, "verbLabel", "play"),
+            (ExplorerVerb::Append, "verbAppendLabel", "list"),
+        ] {
+            let item = Choice {
+                key: key.into(),
+                label: self.ui.label(&format!("settings.shellPreview.{key}")),
+                glyph: glyph.into(),
+                plugin: None,
+                shown: visible[kind as usize],
+                enabled: true,
+                default: false,
+                anchor: None,
+            };
+            if item.shown {
+                preview = preview.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(13.))
+                        .child(self.layout_preview_icon(
+                            key,
+                            item.glyph.clone(),
+                            item.label.clone(),
+                        ))
+                        .child(div().min_w_0().child(item.label.clone())),
+                );
+            }
+            if !expanded {
+                continue;
+            }
+            let (button, tip) = self.layout_visibility_button(&item, item.shown);
+            let show = !item.shown;
+            let button = if writable {
+                button
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.set_play_verb(kind, show, cx);
+                    }))
+            } else {
+                disabled(button)
+            };
+            let button = tooltip(button, tip, p);
+            if item.shown {
+                let (line, title) = self.layout_line(&item, false);
+                editor = editor.child(line.child(title).child(button));
+            } else {
+                hidden = hidden.child(button);
+            }
+        }
+        if !visible.contains(&true) {
+            preview = preview.child(
+                div()
+                    .text_color(p.muted)
+                    .text_size(px(13.))
+                    .child(self.ui.label("settings.shellPreview.verbEmpty")),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(preview)
+            .when(expanded, |body| {
+                body.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child(self.ui.label("settings.shellPreview.verbHint")),
+                )
+                .child(editor.when(visible.contains(&false), |panel| panel.child(hidden)))
+            })
     }
 
     fn layout_row(
@@ -630,28 +779,7 @@ impl PlayerView {
             && group != Group::Bar(ControlPosition::Timeline)
             && (!matches!(group, Group::MenuPlugins | Group::BarPlugins)
                 || !self.layout_plugins_busy());
-        let mut line = div()
-            .id(item_id("layout-row", &key))
-            .anchor_scroll(c.anchor.clone())
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_h(px(32.))
-            .rounded(px(p.radius))
-            .text_size(px(13.))
-            .border_1()
-            .border_color(gpui::transparent_black());
-        let title = div()
-            .id(item_id("layout-title", &key))
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .items_center()
-            .gap_2()
-            .when(movable, |d| d.child(div().text_color(p.faint).child("≡")))
-            .child(icon(c.glyph.clone(), p.accent, 15.))
-            .child(div().min_w_0().truncate().child(c.label.clone()));
-        let title = tooltip(title, c.label.clone(), p);
+        let (mut line, title) = self.layout_line(c, movable);
         if movable {
             let drag = Drag {
                 group,

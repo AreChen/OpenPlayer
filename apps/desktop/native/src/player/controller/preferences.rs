@@ -35,6 +35,9 @@ pub(super) const VULKAN_RENDERER: &str = "windowsVulkanRenderer";
 pub(super) const HIGH_PRECISION_COLOR: &str = "highPrecisionColor";
 pub(super) const TITLEBAR_OPACITY: &str = "titlebarOpacity";
 pub(super) const TRANSPORT_OPACITY: &str = "transportOpacity";
+pub(super) const MONITOR_OPACITY: &str = "monitorOpacity";
+pub(super) const RESTORE_QUEUE: &str = "restoreQueue";
+pub(super) const LAST_QUEUE: &str = "lastLocalQueue";
 pub(super) const SHORTCUTS: &str = "nativeShortcutBindings";
 pub(super) const FAVORITE_DIRECTORIES: &str = "mediaFavoriteDirectories";
 pub(super) const FAVORITE_MEDIA: &str = "mediaFavoriteFiles";
@@ -185,6 +188,11 @@ impl Preferences {
         }
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) fn last_queue(&self) -> anyhow::Result<Option<String>> {
+        Ok(openplayer_storage::settings(&self.path, [LAST_QUEUE])?.remove(LAST_QUEUE))
+    }
+
     pub(super) fn read(&self) -> anyhow::Result<BTreeMap<&'static str, String>> {
         openplayer_storage::settings(
             &self.path,
@@ -202,6 +210,7 @@ impl Preferences {
                 MOUSE,
                 HIDE_DELAY,
                 TIMELINE_PREVIEW,
+                RESTORE_QUEUE,
                 #[cfg(windows)]
                 PLAYBACK_GPU,
                 #[cfg(windows)]
@@ -212,6 +221,7 @@ impl Preferences {
                 HIGH_PRECISION_COLOR,
                 TITLEBAR_OPACITY,
                 TRANSPORT_OPACITY,
+                MONITOR_OPACITY,
                 SHORTCUTS,
                 FAVORITE_DIRECTORIES,
                 FAVORITE_MEDIA,

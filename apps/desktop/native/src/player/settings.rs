@@ -97,7 +97,7 @@ impl PlayerView {
         for (section, keys) in [
             ("appearance", &["freePick"][..]),
             ("toolbar", &["native", "plugins"]),
-            ("menu", &["description", "plugins"]),
+            ("menu", &["plugins"]),
             (
                 "about",
                 &[
@@ -118,31 +118,39 @@ impl PlayerView {
             }
         }
         #[cfg(windows)]
-        for (name, alias, keywords) in [
+        for (section, name, aliases, keywords) in [
             (
+                ASSOCIATIONS,
                 "defaultPlayerTitle",
-                "defaultApps",
+                &["defaultApps"][..],
                 "Windows 格式 打开方式 默认应用 default apps file type open with",
             ),
             (
+                "menu",
                 "verbTitle",
-                "verbLabel",
-                "右键菜单 资源管理器 context menu explorer",
+                &["verbLabel", "verbAppendLabel"],
+                "右键菜单 资源管理器 添加到播放列表 context menu explorer add to playlist",
             ),
-            ("title", "register", "Windows 缩略图 缩略图预览 thumbnails"),
-        ] {
-            let key = format!("settings.shellPreview.{name}");
-            let alias = format!("settings.shellPreview.{alias}");
-            add(
+            (
                 ASSOCIATIONS,
-                &key,
-                self.ui.label(&key).to_string(),
-                &format!(
-                    "{keywords} {} {}",
-                    label("zh-CN", &alias),
-                    label("en-US", &alias)
-                ),
-            );
+                "title",
+                &["register"],
+                "Windows 缩略图 缩略图预览 thumbnails",
+            ),
+        ] {
+            if name != "defaultPlayerTitle" && !crate::distribution::current().direct() {
+                continue;
+            }
+            let key = format!("settings.shellPreview.{name}");
+            let mut extra = keywords.to_string();
+            for alias in aliases {
+                let alias = format!("settings.shellPreview.{alias}");
+                for lang in [self.ui.language.as_str(), "zh-CN", "en-US"] {
+                    extra.push(' ');
+                    extra.push_str(label(lang, &alias));
+                }
+            }
+            add(section, &key, self.ui.label(&key).to_string(), &extra);
         }
         for (section, extra) in [
             (
@@ -175,7 +183,7 @@ impl PlayerView {
                 &key,
                 format!(
                     "{} · {}",
-                    self.ui.label("settings.nav.menu"),
+                    self.ui.label("settings.menu.playerTitle"),
                     self.ui.label(&key)
                 ),
                 item.action,

@@ -400,8 +400,7 @@ impl PlayerView {
         selected: Option<Harness>,
         cx: &mut Context<Self>,
     ) {
-        // External clients cannot follow a versioned MSIX path or execute the
-        // Flatpak's private /app binary. Never overwrite another channel's entry.
+        // External clients cannot follow a versioned MSIX path.
         if !crate::distribution::current().direct() {
             return;
         }

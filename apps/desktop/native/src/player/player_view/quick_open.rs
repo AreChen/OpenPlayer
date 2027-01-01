@@ -5,22 +5,22 @@ mod folder;
 mod listing;
 mod locations;
 mod motion;
-#[cfg(target_os = "linux")]
-mod portal;
 mod preview_state;
 pub(super) mod previews;
+mod repair;
 mod search;
 mod sources;
 mod view;
 
 use std::{
-    collections::BTreeSet,
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
 };
 
-use gpui::{Context, Entity, KeyDownEvent, Task, UniformListScrollHandle, Window};
+use gpui::{
+    Context, Entity, KeyDownEvent, Modifiers, ScrollStrategy, Task, UniformListScrollHandle, Window,
+};
 use gpui_ce_motion::MotionState;
 use openplayer_core::PlaybackCommand;
 use serde_json::json;
@@ -30,6 +30,7 @@ use crate::{
     media_paths::is_supported_media_path,
     player::{
         browser_options::{BrowserOptions, Sort},
+        media_selection::MediaSelection,
         motion::Entrance,
     },
 };
@@ -59,11 +60,14 @@ pub(super) struct QuickOpen {
     include_subfolders: bool,
     folder_scan: Option<folder::Scan>,
     show_media_favorites: bool,
+    repair: Option<repair::Repair>,
     context: Option<view::QuickEntryContext>,
     toolbar_menu: Option<view::ToolbarMenu>,
     context_entrance: Entrance<view::QuickEntryContext>,
     toolbar_entrance: Entrance<view::ToolbarMenu>,
-    selected: BTreeSet<usize>,
+    selected: MediaSelection<usize>,
+    columns: usize,
+    marquee: Option<view::Marquee>,
     scroll: UniformListScrollHandle,
     history: Vec<PathBuf>,
     history_index: usize,
@@ -90,10 +94,63 @@ impl QuickOpen {
     }
 
     fn visible_entries(&self) -> &DirectoryEntries {
-        self.search
-            .as_ref()
+        Self::current_entries(&self.entries, self.search.as_ref())
+    }
+
+    fn current_entries<'a>(
+        directory: &'a DirectoryEntries,
+        search: Option<&'a QuickSearch>,
+    ) -> &'a DirectoryEntries {
+        search
             .and_then(|search| search.results.as_ref())
-            .unwrap_or(&self.entries)
+            .unwrap_or(directory)
+    }
+
+    fn selection_parts(&mut self) -> Option<(&Listing, &mut MediaSelection<usize>)> {
+        let DirectoryEntries::Ready(entries) =
+            Self::current_entries(&self.entries, self.search.as_ref())
+        else {
+            return None;
+        };
+        Some((entries, &mut self.selected))
+    }
+
+    fn selection_key(&mut self, key: &str, modifiers: Modifiers) -> bool {
+        if self.mode == QuickOpenMode::AppendFolder || self.navigation.is_some() || modifiers.alt {
+            return false;
+        }
+        let columns = self.columns;
+        if key == "escape" && self.marquee.take().is_some() {
+            self.selected.clear();
+            return true;
+        }
+        let Some((entries, selected)) = self.selection_parts() else {
+            return false;
+        };
+        let command = modifiers.control || modifiers.platform;
+        match key {
+            "a" if command && !modifiers.shift => selected.select_all(entries.media_indices()),
+            "escape" if !selected.is_empty() => selected.clear(),
+            "up" | "down" | "left" | "right" if !command || modifiers.shift => {
+                let step = if matches!(key, "up" | "down") {
+                    columns
+                } else {
+                    1
+                };
+                let forward = matches!(key, "right" | "down");
+                if let Some(index) = entries.media_step(selected.focus(), forward, step) {
+                    if modifiers.shift {
+                        selected.extend_to(index, entries.media_indices(), command);
+                    } else {
+                        selected.select(index);
+                    }
+                    self.scroll
+                        .scroll_to_item(index / columns, ScrollStrategy::Nearest);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn showing_search_results(&self) -> bool {
@@ -103,10 +160,12 @@ impl QuickOpen {
     }
 
     fn reset_listing(&mut self, cx: &mut Context<PlayerView>) {
+        self.repair = None;
         self.context = None;
         self.toolbar_menu = None;
         self.previews.clear_visible(cx);
         self.selected.clear();
+        self.marquee = None;
         self.scroll = UniformListScrollHandle::new();
     }
 
@@ -132,6 +191,29 @@ enum DirectoryEntries {
     Loading,
     Ready(Listing),
     Unreadable,
+}
+
+#[derive(Clone, Copy)]
+enum EntryClick {
+    Activate,
+    Select,
+    Toggle,
+    Extend { additive: bool },
+}
+
+impl EntryClick {
+    fn new(modifiers: Modifiers, checkbox: bool, double: bool) -> Self {
+        let command = modifiers.control || modifiers.platform;
+        if modifiers.shift {
+            Self::Extend { additive: command }
+        } else if command || checkbox {
+            Self::Toggle
+        } else if double {
+            Self::Activate
+        } else {
+            Self::Select
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -165,7 +247,6 @@ impl PlayerView {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
         let locations = home_directory()
-            .filter(|_| !locations::use_portal())
             .map(|path| vec![(QuickLocation::Home, path)])
             .unwrap_or_default();
         let work = cx.background_executor().spawn(async { system_locations() });
@@ -190,11 +271,14 @@ impl PlayerView {
             include_subfolders: options.include_subfolders,
             folder_scan: None,
             show_media_favorites: false,
+            repair: None,
             context: None,
             toolbar_menu: None,
             context_entrance: Entrance::default(),
             toolbar_entrance: Entrance::default(),
-            selected: BTreeSet::new(),
+            selected: MediaSelection::default(),
+            columns: 1,
+            marquee: None,
             scroll: UniformListScrollHandle::new(),
             history: vec![directory.clone()],
             history_index: 0,
@@ -223,11 +307,17 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.is_held {
-            return;
-        }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
+        if event.is_held && (modifiers.alt || !matches!(key, "up" | "down" | "left" | "right")) {
+            return;
+        }
+        if self.quick_open.as_ref().is_some_and(|p| p.repair.is_some()) {
+            if key == "escape" && !self.picker_open {
+                self.close_favorite_repair(cx);
+            }
+            return;
+        }
         if self.quick_open.as_ref().is_some_and(|p| p.remote.is_some()) {
             match key {
                 "escape" | "backspace" => self.quick_source_back(cx),
@@ -237,11 +327,14 @@ impl PlayerView {
             }
             return;
         }
-        if key == "escape"
-            && let Some(picker) = &mut self.quick_open
-            && (picker.context.take().is_some() || picker.toolbar_menu.take().is_some())
+        if let Some(picker) = &mut self.quick_open
+            && (picker.context.is_some() || picker.toolbar_menu.is_some())
         {
-            cx.notify();
+            if key == "escape" {
+                picker.context = None;
+                picker.toolbar_menu = None;
+                cx.notify();
+            }
             return;
         }
         if browser_shortcut(event) {
@@ -276,20 +369,28 @@ impl PlayerView {
             .quick_open
             .as_ref()
             .and_then(|picker| picker.search.as_ref())
+            && search.input.read(cx).is_focused(window)
         {
-            if key == "escape" {
-                self.close_quick_search(cx);
-                return;
-            }
-            if search.input.read(cx).is_focused(window) {
-                if key == "enter" {
+            match key {
+                "escape" => self.close_quick_search(cx),
+                "enter" => {
                     self.restore_quick_focus = true;
                     cx.notify();
                 }
-                return;
+                _ => {}
             }
+            return;
+        }
+        if let Some(picker) = &mut self.quick_open
+            && picker.selection_key(key, modifiers)
+        {
+            cx.notify();
+            return;
         }
         match key {
+            "escape" if self.quick_open.as_ref().is_some_and(|p| p.search.is_some()) => {
+                self.close_quick_search(cx)
+            }
             "escape" => self.close_quick_open(cx),
             "enter" => self.open_quick_selection(cx),
             "left" if modifiers.alt => self.quick_open_back(cx),
@@ -302,6 +403,13 @@ impl PlayerView {
                 {
                     self.quick_open_directory(parent.to_path_buf(), cx);
                 }
+            }
+            "f5" if self
+                .quick_open
+                .as_ref()
+                .is_some_and(|p| p.show_media_favorites) =>
+            {
+                self.show_quick_media_favorites(cx);
             }
             "f5" => {
                 if let Some(picker) = &self.quick_open {
@@ -388,14 +496,7 @@ impl PlayerView {
             let sort = picker.sort;
             let filter = picker.filter;
             let work = cx.background_executor().spawn(async move {
-                let entries = paths
-                    .into_iter()
-                    .map(|path| {
-                        let kind = file_kind(&path);
-                        let metadata = fs::metadata(&path).ok();
-                        Entry::new(path, kind, metadata)
-                    })
-                    .collect();
+                let entries = paths.into_iter().map(Entry::favorite).collect();
                 Listing::new(entries, sort, filter)
             });
             picker.navigation = Some(cx.spawn(async move |view, cx| {
@@ -467,8 +568,13 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn toggle_quick_media_favorite(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.controller.toggle_favorite_media(path);
+    fn set_quick_media_favorites(
+        &mut self,
+        paths: Vec<PathBuf>,
+        favorite: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.controller.set_media_favorites(paths, favorite);
         if self
             .quick_open
             .as_ref()
@@ -484,10 +590,6 @@ impl PlayerView {
         if let Some(path) = path.to_str() {
             self.send("revealBrowserFile", json!(path), cx);
         }
-    }
-
-    fn play_quick_entry(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.accept_quick_paths(QuickOpenMode::Open, vec![path], cx);
     }
 
     fn focus_quick_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,6 +646,7 @@ impl PlayerView {
             return;
         };
         picker.folder_scan = None;
+        picker.repair = None;
         if !matches!(navigation, Navigation::Refresh) && picker.search.take().is_some() {
             picker.reset_listing(cx);
             self.restore_quick_focus |= picker.address.is_none();
@@ -641,13 +744,14 @@ impl PlayerView {
         &mut self,
         index: usize,
         search_path: Option<&Path>,
-        double_click: bool,
+        click: EntryClick,
         cx: &mut Context<Self>,
     ) {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
-        let DirectoryEntries::Ready(entries) = picker.visible_entries() else {
+        let filter = picker.filter;
+        let Some((entries, selected)) = picker.selection_parts() else {
             return;
         };
         // A final sort can land between painting the card and delivering its click.
@@ -662,20 +766,31 @@ impl PlayerView {
         let Some(entry) = entries.get(index) else {
             return;
         };
-        if entry.kind == EntryKind::Folder {
+        if entry.unavailable {
+            if matches!(click, EntryClick::Activate | EntryClick::Select) {
+                let path = entry.path.clone();
+                self.show_favorite_repair(path, cx);
+            }
+        } else if entry.kind == EntryKind::Folder
+            && matches!(click, EntryClick::Activate | EntryClick::Select)
+        {
             let path = entry.path.clone();
             self.quick_open_directory(path, cx);
-        } else if entry.kind.is_media() {
-            if double_click {
-                let (mode, path) = (picker.mode, entry.path.clone());
-                self.accept_quick_paths(mode, vec![path], cx);
-            } else {
-                if !picker.selected.remove(&index) {
-                    picker.selected.insert(index);
+        } else if filter.selectable(entry) {
+            match click {
+                EntryClick::Activate => {
+                    let path = entry.path.clone();
+                    self.accept_quick_paths(filter.mode, vec![path], cx);
+                    return;
                 }
-                self.restore_quick_focus = true;
-                cx.notify();
+                EntryClick::Select => selected.select(index),
+                EntryClick::Toggle => selected.toggle(index),
+                EntryClick::Extend { additive } => {
+                    selected.extend_to(index, entries.media_indices(), additive)
+                }
             }
+            self.restore_quick_focus = true;
+            cx.notify();
         }
     }
 
@@ -693,14 +808,15 @@ impl PlayerView {
             self.start_folder_scan(cx);
             return;
         }
-        let paths: Vec<_> = picker
-            .selected
-            .iter()
-            .filter_map(|&index| entries.get(index))
-            .map(|entry| entry.path.to_string_lossy().into_owned())
+        let paths: Vec<_> = entries
+            .selected_paths(&picker.selected)
+            .map(|path| path.to_string_lossy().into_owned())
             .collect();
+        self.open_quick_files(paths, picker.mode != QuickOpenMode::Open, cx);
+    }
+
+    fn open_quick_files(&mut self, paths: Vec<String>, append: bool, cx: &mut Context<Self>) {
         if !paths.is_empty() {
-            let append = picker.mode != QuickOpenMode::Open;
             self.close_quick_open(cx);
             self.open_files(super::FileRequest::from_selection(paths), append, cx);
         }
@@ -710,7 +826,9 @@ impl PlayerView {
         let Some(picker) = &self.quick_open else {
             return false;
         };
-        self.accept_quick_paths(picker.mode, paths.to_vec(), cx);
+        if picker.repair.is_none() {
+            self.accept_quick_paths(picker.mode, paths.to_vec(), cx);
+        }
         true
     }
 
@@ -735,6 +853,12 @@ impl PlayerView {
 
     pub(super) fn reset_quick_previews(&mut self, cx: &mut Context<Self>) {
         if let Some(picker) = &mut self.quick_open {
+            // A privacy transition must also invalidate pending batch actions.
+            picker.context = None;
+            picker.context_entrance = Entrance::default();
+            picker.repair = None;
+            picker.marquee = None;
+            picker.selected.clear();
             picker.previews.release(cx);
         }
     }
@@ -778,7 +902,7 @@ fn scan_directory(
     filter: Filter,
     root: Option<&Path>,
 ) -> io::Result<Listing> {
-    let cache = root.and_then(|root| cache::DirectoryCache::open(root, directory, sort, filter));
+    let cache = root.and_then(|root| cache::DirectoryCache::open(root, directory, sort));
     if let Some(listing) = cache
         .as_ref()
         .and_then(|cache| cache.read(directory, sort, filter))
@@ -795,10 +919,8 @@ fn scan_directory(
             let is_directory = file_type.is_dir() || (file_type.is_symlink() && path.is_dir());
             let kind = if is_directory {
                 EntryKind::Folder
-            } else if filter.mode != QuickOpenMode::AppendFolder {
-                file_kind(&path)
             } else {
-                return None;
+                file_kind(&path)
             };
             Some(Entry::new(path, kind, entry.metadata().ok()))
         })
@@ -812,6 +934,31 @@ fn scan_directory(
 
 fn is_dot_named(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
+}
+
+#[cfg(all(test, windows))]
+impl QuickOpen {
+    pub(super) fn prepare_selection_probe(&mut self, list: bool) {
+        self.filter = Filter::new(self.mode, BrowserOptions::default());
+        self.sort = Sort::default();
+        self.list_view = list;
+    }
+
+    pub(super) fn probe_selection_state(&self) -> Option<(gpui::ScrollHandle, Vec<usize>)> {
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        (self.navigation.is_none() && scroll.bounds_for_item(0).is_some())
+            .then(|| (scroll, self.selected.indices().collect()))
+    }
+
+    pub(super) fn probe_import_options(&self, expected: &Path) -> Option<bool> {
+        (self.mode == QuickOpenMode::AppendFolder
+            && self.directory == expected
+            && self.navigation.is_none()
+            && self.context.is_none()
+            && self.folder_scan.is_none()
+            && self.selected.is_empty())
+        .then_some(self.include_subfolders)
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -829,7 +976,7 @@ pub(super) async fn probe_open_video(
             .timer(std::time::Duration::from_millis(50))
             .await;
         if window.update(cx, |v, _, cx| {
-            v.click_quick_entry(0, Some(&media), true, cx);
+            v.click_quick_entry(0, Some(&media), EntryClick::Activate, cx);
             v.quick_open.is_none()
         })? {
             return Ok(());
@@ -1022,8 +1169,8 @@ async fn probe_streaming_search(
                     anyhow::ensure!(
                         picker
                             .selected
-                            .iter()
-                            .any(|&i| entries.get(i).is_some_and(|e| &e.path == path)),
+                            .indices()
+                            .any(|i| entries.get(i).is_some_and(|e| &e.path == path)),
                         "Selection changed"
                     );
                     eprintln!(
@@ -1041,7 +1188,7 @@ async fn probe_streaming_search(
                     start.elapsed(),
                     progress.is_some()
                 );
-                v.click_quick_entry(0, Some(&path), false, cx);
+                v.click_quick_entry(0, Some(&path), EntryClick::Select, cx);
                 first = Some(path);
             }
             Ok(false)

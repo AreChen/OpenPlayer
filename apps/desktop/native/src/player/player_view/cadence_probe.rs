@@ -14,11 +14,13 @@ use openplayer_plugin_sdk::FrameGenerationFactor;
 use serde_json::{Value, json};
 
 use super::PlayerView;
+mod browser_selection;
 mod color_bars;
 mod interaction;
 mod memory;
 mod monitor;
 pub(super) mod package_drop;
+mod panels;
 mod seek;
 pub(super) mod settings;
 mod shelf_scroll;

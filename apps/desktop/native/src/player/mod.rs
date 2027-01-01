@@ -10,12 +10,15 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 mod browser_options;
 mod capture;
 mod controller;
+#[cfg(windows)]
+mod explorer_open;
 mod frame_read;
 mod interaction;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod isolation;
 mod locale;
 mod media_info;
+mod media_selection;
 mod menu;
 mod motion;
 mod panels;
@@ -56,7 +59,11 @@ const WINDOW_TITLE: &str = "OpenPlayer";
 
 #[derive(Default)]
 struct Options {
+    // Only a direct launch with no arguments may resume the previous queue.
+    plain_launch: bool,
     media: Vec<PathBuf>,
+    #[cfg(windows)]
+    explorer: Option<explorer_open::Action>,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     resume: Option<controller::ResumePlayback>,
     packages: Vec<PathBuf>,
@@ -69,6 +76,22 @@ struct Options {
 
 impl Options {
     fn parse() -> Result<Option<Self>> {
+        #[cfg(windows)]
+        if let Some(action) = std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(explorer_open::Action::parse)
+        {
+            let media = explorer_open::read_selection(
+                std::env::args_os().skip(2),
+                std::io::stdin().lock(),
+            )?;
+            return Ok(Some(Self {
+                media,
+                explorer: Some(action),
+                ..Self::default()
+            }));
+        }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if std::env::args_os().nth(1).as_deref()
             == Some(std::ffi::OsStr::new("--resume-local-session"))
@@ -99,6 +122,17 @@ impl Options {
     }
 
     fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Self>> {
+        let Some(first) = args.next() else {
+            return Ok(Some(Self {
+                plain_launch: true,
+                ..Self::default()
+            }));
+        };
+        if first == "--automation-wake" {
+            anyhow::ensure!(args.next().is_none(), "Unexpected wake arguments");
+            return Ok(Some(Self::default()));
+        }
+        let mut args = std::iter::once(first).chain(args);
         let mut options = Self::default();
         while let Some(arg) = args.next() {
             match arg.to_str() {
@@ -258,18 +292,21 @@ fn run_player() -> Result<()> {
     if options.mcp_profile.is_some() && _presence.is_none() {
         return Ok(());
     }
-    // Only a package-only invocation can be satisfied by another window.
-    // A normal media launch must still get its own playback queue.
+    // Only packages and Explorer's explicit Append can target another
+    // window. Opening a group creates one independent playback queue.
     let forward =
         options.media.is_empty() && options.mcp_profile.is_none() && options.update_smoke.is_none();
-    let (_preview_server, preview_calls) = match plugin_open::route(
-        &controller::plugin_open_profile(),
-        if forward {
-            options.packages.as_slice()
+    let profile = controller::plugin_open_profile();
+    let route = || plugin_open::route(&profile, if forward { &options.packages } else { &[] });
+    #[cfg(windows)]
+    let route = || {
+        if options.explorer == Some(explorer_open::Action::Append) {
+            plugin_open::route_append(&profile, &options.media)
         } else {
-            &[]
-        },
-    ) {
+            route()
+        }
+    };
+    let (_preview_server, preview_calls) = match route() {
         Ok(None) => return Ok(()),
         Ok(Some((server, calls))) => (Some(server), Some(calls)),
         Err(_) => (None, None), // No IPC available: still open the local preview.
@@ -289,6 +326,10 @@ fn run_player() -> Result<()> {
         openplayer_renderer::Cadence::mark_startup("policy_ready");
         if let Some(session) = options.resume {
             controller.resume_after_restart(session)?;
+        } else if options.plain_launch
+            && let Err(error) = controller.restore_last_queue()
+        {
+            eprintln!("OpenPlayer queue restore: {error}");
         }
         let resuming = controller.awaiting_playback_core();
         (controller, resuming)
@@ -318,13 +359,16 @@ fn run_player() -> Result<()> {
     let preparation = (resuming || !options.media.is_empty())
         .then(|| video::PreparedVideo::start(options.adapter, stream.is_none()));
     let startup_files = (stream.is_none() && !options.media.is_empty()).then(|| {
-        player_view::FileRequest::start(
-            options
-                .media
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect(),
-        )
+        let paths = options
+            .media
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        #[cfg(windows)]
+        if options.explorer.is_some() {
+            return player_view::FileRequest::from_selection(paths);
+        }
+        player_view::FileRequest::start(paths)
     });
     let platform = gpui_platform::current_platform(false);
     #[cfg(windows)]
@@ -370,7 +414,7 @@ fn run_player() -> Result<()> {
                 window_decorations: Some(gpui::WindowDecorations::Client),
                 // Match the desktop entry exported by the active installation.
                 #[cfg(target_os = "linux")]
-                app_id: Some(crate::distribution::desktop_id()),
+                app_id: Some("dev.openplayer.app".into()),
                 #[cfg(target_os = "linux")]
                 window_background: gpui::WindowBackgroundAppearance::Transparent,
                 #[cfg(target_os = "macos")]
@@ -509,6 +553,19 @@ fn hwnd(window: &Window) -> Result<isize> {
     match handle.as_raw() {
         RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get()),
         _ => bail!("OpenPlayer requires a Win32 window handle"),
+    }
+}
+
+#[test]
+fn only_a_direct_launch_can_restore_the_previous_queue() {
+    let parse = |args: &[&str]| Options::parse_args(args.iter().map(std::ffi::OsString::from));
+    assert!(parse(&[]).unwrap().unwrap().plain_launch);
+    let wake = parse(&["--automation-wake"]).unwrap().unwrap();
+    assert!(!wake.plain_launch && wake.media.is_empty());
+    for arg in ["clip.mp4", "--market", "example.opplugin"] {
+        assert!(!parse(&[arg]).unwrap().unwrap().plain_launch);
+        assert!(parse(&["--automation-wake", arg]).is_err());
+        assert!(parse(&[arg, "--automation-wake"]).is_err());
     }
 }
 

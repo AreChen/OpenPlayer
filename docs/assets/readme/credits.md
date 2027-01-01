@@ -2,6 +2,12 @@
 
 The [OpenPlayer banner](openplayer-cinema.webp) uses an original fictional character from *City of Glass*. The built-in imagegen tool generated the film still, then adapted it to a 3:1 composition with the OpenPlayer wordmark. The banner is artwork.
 
+## Short film
+
+[Make It Yours](openplayer-film.mp4) is a 38-second animation. The opening keys and controls use OpenPlayer's icon paths. The moving gallery uses 50 original stills generated with ImageGen. A procedural star system, glass surfaces and particles connect the timeline, local media sandbox and plugins. The film ends with the original OpenPlayer SVG and “Built to be open. Yours to define.” Sound generated the original instrumental score and closing impact, which we mixed with custom sound effects.
+
+The film and its [poster](openplayer-film.webp) use layers captured from the Windows 4.5.0 test build with a separate demo profile. The title bar, playback controls and playlist appear over a rendered scene. The timeline movement, previews, sandbox and plugin interactions are animated illustrations.
+
 ## Player captures
 
 - [Playback and playlist](openplayer-playlist.webp) shows OpenPlayer 4.3.0 on Windows x64 with the English interface and a separate demo profile. The player rendered the controls, filenames, playlist and timeline. The clip uses the original *Above the Clouds* still.

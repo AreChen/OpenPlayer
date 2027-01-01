@@ -8,6 +8,8 @@ use gpui::SharedString;
 use openplayer_media::Track;
 use serde_json::Value;
 
+pub(super) const DEFAULT_MONITOR_OPACITY: f64 = 0.85;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UiState {
     pub(super) labels: Arc<Value>,
@@ -70,6 +72,7 @@ pub(crate) struct UiState {
     pub(super) mouse: super::interaction::MouseBindings,
     pub(super) hide_delay: u64,
     pub(super) timeline_preview: bool,
+    pub(super) restore_queue: bool,
     #[cfg(windows)]
     pub(super) playback_gpu: Option<String>,
     #[cfg(windows)]
@@ -81,6 +84,7 @@ pub(crate) struct UiState {
     pub(super) opacity_custom: [bool; 2],
     pub(super) titlebar_opacity: f64,
     pub(super) transport_opacity: f64,
+    pub(super) monitor_opacity: f64,
     pub(super) shortcut_bindings: Arc<BTreeMap<String, String>>,
     pub(super) shortcut_rows: Arc<[Shortcut]>,
     pub(super) recording_shortcut: Option<String>,

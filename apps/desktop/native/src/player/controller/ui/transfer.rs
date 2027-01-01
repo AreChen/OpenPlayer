@@ -20,6 +20,7 @@ pub(in crate::player) struct Portable {
     theme: Option<String>,
     accent: Option<String>,
     panel_opacity: Option<f32>,
+    monitor_opacity: Option<f64>,
     titlebar_opacity: Option<f64>,
     transport_opacity: Option<f64>,
     shortcuts: BTreeMap<String, Option<String>>,
@@ -79,6 +80,7 @@ impl Portable {
         );
         for value in [
             self.panel_opacity.map(f64::from),
+            self.monitor_opacity,
             self.titlebar_opacity,
             self.transport_opacity,
         ]
@@ -119,6 +121,7 @@ impl Controller {
             theme: builtin(selected).then(|| selected.clone()),
             accent: ui.accent_override.clone(),
             panel_opacity: ui.choice.panel_opacity,
+            monitor_opacity: Some(ui.monitor_opacity),
             titlebar_opacity: ui.opacity_custom[0].then_some(ui.titlebar_opacity),
             transport_opacity: ui.opacity_custom[1].then_some(ui.transport_opacity),
             shortcuts: portable_actions()
@@ -145,6 +148,9 @@ impl Controller {
             choice.selected = theme;
         }
         choice.panel_opacity = settings.panel_opacity;
+        let monitor = settings
+            .monitor_opacity
+            .unwrap_or_else(|| initial_monitor_opacity(choice.panel_opacity));
         let title = settings.titlebar_opacity;
         let transport = settings.transport_opacity;
         self.preferences.commit_transfer(BTreeMap::from([
@@ -153,6 +159,7 @@ impl Controller {
             (ACCENT, settings.accent.clone()),
             (TITLEBAR_OPACITY, title.map(|v| v.to_string())),
             (TRANSPORT_OPACITY, transport.map(|v| v.to_string())),
+            (MONITOR_OPACITY, Some(monitor.to_string())),
             (SHORTCUTS, Some(encode_chords(&bindings)?)),
         ]))?;
         self.ui.language = settings.language;
@@ -161,6 +168,7 @@ impl Controller {
         self.ui.opacity_custom = [title.is_some(), transport.is_some()];
         self.ui.titlebar_opacity = title.unwrap_or(DEFAULT_TITLEBAR_OPACITY);
         self.ui.transport_opacity = transport.unwrap_or(DEFAULT_TRANSPORT_OPACITY);
+        self.ui.monitor_opacity = monitor;
         self.ui.accent_override = settings.accent;
         self.ui.shortcut_bindings = Arc::new(bindings);
         self.ui.recording_shortcut = None;
@@ -185,6 +193,39 @@ mod tests {
     }
 
     #[test]
+    fn monitor_opacity_is_independent_after_upgrade_reset_and_import() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut app = fresh(dir.path())?;
+        assert_eq!(app.ui.monitor_opacity, DEFAULT_MONITOR_OPACITY);
+        let mut legacy = app.ui.choice.clone();
+        legacy.panel_opacity = Some(0.625);
+        app.preferences
+            .set(APPEARANCE, Some(serde_json::to_string(&legacy)?));
+        app.preferences.set(TRANSPORT_OPACITY, Some("0.05".into()));
+        app.preferences.flush()?;
+        drop(app);
+        let mut app = Controller::with_storage(dir.path().into(), vec![]);
+        assert_eq!(app.ui.monitor_opacity, 0.625);
+        app.action("panelOpacity", Value::from(0.5))?;
+        app.action("transportOpacity", Value::from(0.0))?;
+        app.preferences.flush()?;
+        drop(app);
+        let mut app = Controller::with_storage(dir.path().into(), vec![]);
+        assert_eq!(app.ui.monitor_opacity, 0.625);
+        app.action("monitorOpacity", Value::from(0.91))?;
+        assert_eq!(app.ui.monitor_opacity, 0.91);
+        assert_eq!(app.ui.choice.panel_opacity, Some(0.5));
+        assert_eq!(app.ui.transport_opacity, 0.);
+        let mut old = serde_json::to_value(app.portable())?;
+        old.as_object_mut().unwrap().remove("monitorOpacity");
+        app.import_portable(serde_json::from_value(old)?)?;
+        assert_eq!(app.ui.monitor_opacity, 0.5);
+        app.action("resetAppearance", Value::Null)?;
+        assert_eq!(app.ui.monitor_opacity, DEFAULT_MONITOR_OPACITY);
+        Ok(())
+    }
+
+    #[test]
     fn portable_transfer_preserves_unrelated_data_across_restarts() -> Result<()> {
         let a = tempfile::tempdir()?;
         let b = tempfile::tempdir()?;
@@ -194,6 +235,7 @@ mod tests {
         source.ui.choice.selected = catalog::LIGHT.into();
         source.ui.choice.icons = Some("private.icon.theme".into());
         source.ui.choice.panel_opacity = Some(0.65);
+        source.ui.monitor_opacity = 0.92;
         source.ui.titlebar_opacity = 0.3;
         source.ui.opacity_custom[0] = true;
         let bindings = Arc::make_mut(&mut source.ui.shortcut_bindings);
@@ -235,6 +277,7 @@ mod tests {
         assert_eq!(loaded.ui.language, "zh-Hant");
         assert_eq!(loaded.ui.choice.selected, catalog::LIGHT);
         assert_eq!(loaded.ui.choice.panel_opacity, Some(0.65));
+        assert_eq!(loaded.ui.monitor_opacity, 0.92);
         assert_eq!(loaded.ui.titlebar_opacity, 0.3);
         assert!(loaded.ui.incognito);
         assert!(!loaded.ui.shortcut_bindings.contains_key("openMedia"));
@@ -259,6 +302,7 @@ mod tests {
             ("mediaAccess", serde_json::json!("full")),
             ("theme", serde_json::json!("../../outside")),
             ("titlebarOpacity", serde_json::json!(1.1)),
+            ("monitorOpacity", serde_json::json!(-0.1)),
             ("language", serde_json::json!("bad")),
             ("openPlayerPreferences", serde_json::json!(2)),
             ("shortcuts", serde_json::json!({"openMedia":"Z"})),

@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer 官网 · 暮色中的《玻璃之城》" width="100%"></a>
+  <a href="https://player.playones.com/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/openplayer-cinema.webp"><img src="docs/assets/readme/openplayer-cinema.gif" alt="OpenPlayer 官网 · 暮色中的《玻璃之城》" width="100%"></picture></a>
 </p>
 
 <p align="center">
-  <strong>OpenPlayer 是一款适用于 Windows、macOS 和 Linux 的开源视频和音频播放器。</strong>
+  <strong>OpenPlayer 是一款高性能、AI 原生的开源播放器，注重安全与可扩展性，支持 Windows、Mac 和 Linux。</strong>
 </p>
 
 <p align="center">
@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
   <a href="https://player.playones.com/"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-292436?style=for-the-badge&amp;logo=homepage&amp;logoColor=white" alt="官网"></a>
   <a href="https://github.com/AreChen/openplayer-plugins"><img src="https://img.shields.io/badge/%E6%8F%92%E4%BB%B6-292436?style=for-the-badge&amp;logo=webassembly&amp;logoColor=white" alt="插件"></a>
   <a href="docs/architecture/README.md"><img src="https://img.shields.io/badge/%E6%96%87%E6%A1%A3-292436?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="文档"></a>
@@ -34,21 +35,21 @@
   <a href="docs/readme/de-DE.md"><img src="https://img.shields.io/badge/Deutsch-494458?style=flat" alt="Deutsch" height="24"></a>
 </p>
 
-## 核心功能
+## 为什么做 OpenPlayer？
 
-| 功能 | 使用场景 |
-| --- | --- |
-| **原生播放** | 播放 MP4、MKV、WebM 视频，加载外挂字幕，在进度条上预览画面或逐帧查看细节。使用 libmpv 播放内核和 Rust、GPUI Fast 构建的原生界面。 |
-| **沙盒播放** | 从 4.0 起，Windows、macOS 和 Linux 默认在受限进程中预览和播放本地媒体。 |
-| **画质增强** | Windows 支持 HDR 输出。在兼容设备上，还可以用 LSFG4 或 XeFG 插帧，用 DLSS NR 增强画质。 |
-| **媒体管理** | 安装媒体库插件后，浏览本地文件夹、Jellyfin、OpenList 和 WebDAV，从上次停下的位置继续观看。 |
-| **插件扩展** | 按需安装 IPTV、录制和片段导出等插件，也可以用 Rust 和 WebAssembly 开发自己的工具。 |
-| **AI 控制** | 通过 MCP 连接助手，检索字幕、整理播放列表，或分别控制多个播放窗口。 |
-| **多路播放** | 同屏播放最多 16 路视频和直播。单击画面切换声音，双击放大或还原。 |
+最初，我们只是好奇播放器是怎么工作的。边学边试，我们渐渐想做出一款自己每天都愿意用的播放器。
 
-## 界面预览
+**少等一会儿。** 没听清一句台词，往回拖五秒，就想马上听到。为此，我们一直在琢磨怎么让视频打开更快、快进更跟手、播放更流畅。
 
-![OpenPlayer 播放《云端之上》，右侧展开播放列表，底部显示进度条](docs/assets/readme/openplayer-playlist.webp)
+**多一层保护。** 哪怕只看一张缩略图，播放器也得先读视频。从 4.0 起，本地播放和预览默认交给权限受限的独立进程。即使读视频时出了问题，也能尽量保护电脑里的其他文件。这并不能保证视频本身安全。
+
+**用起来合你的心意。** 喜欢简单，装好就能用。想加点什么，可以装插件，也可以请 AI 帮你做一个。我们还在摸索，欢迎[说说你的想法](https://github.com/AreChen/OpenPlayer/issues)，也欢迎[一起动手](CONTRIBUTING.md)。
+
+## 看看 OpenPlayer
+
+[![OpenPlayer 正在播放《光年》，右侧展开了播放列表](docs/assets/readme/openplayer-film.webp)](docs/assets/readme/openplayer-film.mp4)
+
+[▶ 观看 OpenPlayer 介绍短片 · 38 秒](docs/assets/readme/openplayer-film.mp4)
 
 <details>
 <summary>展开查看资源浏览器与视频预览</summary>
@@ -56,39 +57,6 @@
 ![展开查看资源浏览器与视频预览](docs/assets/readme/media-browser.webp)
 
 </details>
-
-## 为什么连缩略图也要隔离？
-
-打开一个文件夹时，解码器可能已经在读取视频生成缩略图。OpenPlayer 只把相应媒体的只读访问权交给受限进程，减少解码器出错时能触及的资源，也无需等整段视频扫描完才能播放。沙盒不能证明文件安全，网络播放和插件自身也不在这层保护范围内。
-
-Windows 通过 D3D11 共享画面纹理。Mac 和 Linux 将渲染与播放控制分开，减少慢命令造成的画面等待。Linux 同机测试中，4.0.0 播放同一段 1080p30 视频的 CPU 占用比 3.10.5 降低约 49%。实际效果取决于硬件和驱动。
-
-[查看沙盒边界、性能实测与升级说明](docs/releases/v4.0.0.md)
-
-## 下载
-
-<p align="center">
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载最新版"></a>
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
-</p>
-
-**现在可用 · GitHub 直接下载**
-
-在发布页的 **Assets** 中，按文件名后缀选择安装包。
-
-- **Windows x64** · `x64-setup.exe`
-- **macOS** · Apple Silicon `arm64.dmg`
-- **Linux x64** · `amd64.deb` · `amd64.AppImage`
-
-从 3.x 升级请下载完整安装包。Linux 需要 bubblewrap 0.8 或更高版本，AppImage 也需要。
-
-macOS 安装包使用临时签名，尚未经过 Apple 公证。
-
-在 **设置 → 关于** 检查更新。Windows 会在本机 libmpv 校验值匹配时自动选择「轻量更新」。macOS 和 Linux 下载完整包。
-
-**筹备中 · Windows 微软商店和 Linux Flathub**
-
-两个商店版本均未上架。上架后，Windows 商店版计划由 Microsoft Store 更新，Linux Flatpak 版可通过软件中心更新。GitHub 直接下载会继续保留。[查看分发计划](docs/architecture/roadmap-4.4.zh-CN.md)
 
 ## 插件生态
 

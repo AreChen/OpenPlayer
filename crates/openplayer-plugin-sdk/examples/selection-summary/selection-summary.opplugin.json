@@ -1,0 +1,16 @@
+{
+  "apiVersion": 3,
+  "minimumHostVersion": "4.5.0",
+  "id": "example.selection.summary",
+  "version": "1.0.0",
+  "name": {"en": "Selection summary", "zhCn": "选中文件摘要"},
+  "runtime": "wasm",
+  "permissions": ["nativeView", "mediaSelection"],
+  "panelContributions": [{"slot": "mediaMenu", "actions": ["summary"]}],
+  "actions": [{
+    "id": "summary",
+    "label": {"en": "Count selected files by type", "zhCn": "按类型统计所选文件"},
+    "command": {"type": "openView", "view": {"minimumHostVersion": "4.5.0"}}
+  }],
+  "ai": {"supported": false}
+}

@@ -403,6 +403,15 @@ impl PlayerView {
         if self.plugins.busy || !self.is_plugin_enabled(&registry, &plugin) {
             return;
         }
+        let selection_epoch = matches!(
+            event,
+            openplayer_plugin_sdk::ViewEvent::MediaSelection { .. }
+                | openplayer_plugin_sdk::ViewEvent::BrowserOpen { .. }
+        )
+        .then(|| self.control.approval_epoch());
+        if selection_epoch.is_some() && self.controller.control_blocked() {
+            return;
+        }
         self.plugins.message = None;
         if origin == ActionOrigin::Tracks {
             self.plugins.track_notice = None;
@@ -448,6 +457,10 @@ impl PlayerView {
                     .as_ref()
                     .is_some_and(|r| Arc::ptr_eq(r, &invoked_registry))
                     || !view.is_plugin_enabled(&invoked_registry, &invoked_plugin)
+                    || selection_epoch.as_ref().is_some_and(|revoked| {
+                        view.controller.control_blocked()
+                            || revoked.load(std::sync::atomic::Ordering::Acquire)
+                    })
                 {
                     cx.notify();
                     return;
@@ -456,6 +469,16 @@ impl PlayerView {
                     let Some((action, effect)) = effect else {
                         anyhow::bail!("plugin has no command for this playback state")
                     };
+                    if let openplayer_plugin_sdk::ViewEvent::MediaSelection { selection } = &event {
+                        // A selector may redirect an action. Never convert a selection
+                        // into an arbitrary host command or send paths to another view.
+                        let Some(manifest) = invoked_registry.plugin(&invoked_plugin) else {
+                            return Ok(());
+                        };
+                        selection
+                            .authorize(manifest, &action)
+                            .map_err(anyhow::Error::msg)?;
+                    }
                     if origin == ActionOrigin::Startup
                         && (view.ui.loaded
                             || view.ui.media.is_some()

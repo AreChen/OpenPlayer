@@ -31,7 +31,7 @@ pub(in crate::player::player_view) fn marker(name: &'static str) -> impl gpui::I
     .inset_0()
 }
 
-fn center(name: &str) -> Option<Position> {
+pub(super) fn center(name: &str) -> Option<Position> {
     PAINTED.with_borrow(|map| {
         let bounds = map.get(name)?.upgrade()?;
         (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then(|| bounds.center())
@@ -167,7 +167,7 @@ pub(super) async fn media(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -
         false,
     )
     .await?;
-    enter(main, cx, position, &[file])?;
+    enter(main, cx, position, std::slice::from_ref(&file))?;
     dispatch(main, cx, PlatformInput::FileDrop(FileDropEvent::Exited))?;
     ensure!(
         window.update(cx, |v, _, _| v.external_drag.is_none()
@@ -231,7 +231,7 @@ pub(super) async fn media(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -
                 mpv.get_property::<i64>("frame-drop-count")?,
                 mpv.get_property::<i64>("decoder-frame-drop-count")?
             );
-            return Ok(());
+            break;
         }
         ensure!(
             start.elapsed() < Duration::from_secs(5),
@@ -239,6 +239,123 @@ pub(super) async fn media(window: WindowHandle<PlayerView>, cx: &mut AsyncApp) -
         );
         wait(cx, 40).await;
     }
+    command(window, cx, "assignMouse", json!(["single", "playPause"]))?;
+    command(window, cx, "assignMouse", json!(["double", "fullscreen"]))?;
+    playlist(window, cx, main, file, second).await?;
+    super::panels::exercise(window, cx).await?;
+    super::browser_selection::exercise(window, cx).await
+}
+
+async fn playlist(
+    window: WindowHandle<PlayerView>,
+    cx: &mut AsyncApp,
+    main: AnyWindowHandle,
+    file: PathBuf,
+    playing: PathBuf,
+) -> Result<()> {
+    let identity = |cx: &mut AsyncApp| {
+        window.update(cx, |v, _, _| {
+            (v.controller.media_generation(), v.ui.queue_id())
+        })
+    };
+    let original = identity(cx)?;
+    command(window, cx, "togglePlaylist", Value::Null)?;
+    visible(cx, "playlist", true).await?;
+    let position = center("playlist").context("playlist disappeared")?;
+    let before = sample(window, cx)?.position;
+    let z = playing.with_file_name("z.mp4");
+    let a = playing.with_file_name("a.mkv");
+    std::fs::write(&z, [])?;
+    std::fs::write(&a, [])?;
+    let expected = [playing, file, z, a];
+    for (pinned, paths, count) in [
+        (false, vec![expected[1].clone()], 2),
+        (
+            true,
+            vec![
+                expected[2].clone(),
+                expected[0].clone(),
+                expected[3].clone(),
+                expected[2].clone(),
+            ],
+            4,
+        ),
+    ] {
+        if pinned {
+            command(window, cx, "togglePlaylistPin", Value::Null)?;
+        }
+        enter(main, cx, position, &paths)?;
+        visible(cx, "append-hint", true).await?;
+        // The release may land somewhere other than the last drag move.
+        dispatch(
+            main,
+            cx,
+            PlatformInput::FileDrop(FileDropEvent::Pending {
+                position: point(px(4.), position.y),
+            }),
+        )?;
+        visible(cx, "append-hint", false).await?;
+        dispatch(
+            main,
+            cx,
+            PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+        )?;
+        let start = Instant::now();
+        while window.update(cx, |v, _, _| v.pending_files.is_some())? {
+            ensure!(
+                start.elapsed() < Duration::from_secs(5),
+                "append did not finish"
+            );
+            wait(cx, 20).await;
+        }
+        let state = sample(window, cx)?;
+        ensure!(
+            identity(cx)? == original && state.ready && state.position >= before,
+            "playlist drop interrupted playback: {state:?}"
+        );
+        ensure!(
+            window.update(cx, |v, _, _| {
+                v.ui.playlist
+                    && v.playlist_ui.pinned == pinned
+                    && v.ui.queue.len() == count
+                    && expected[..count].iter().enumerate().all(|(index, path)| {
+                        v.controller
+                            .playlist_path(false, index)
+                            .and_then(std::path::Path::file_name)
+                            == path.file_name()
+                    })
+            })?,
+            "playlist drop changed pin state, file order or queue length"
+        );
+    }
+    super::panels::selection(window, cx).await?;
+    ensure!(
+        window.update(cx, |v, _, _| v.ui.queue.is_empty()
+            && v.ui.queue_id().is_none()
+            && v.ui.media.is_none()
+            && !v.ui.playing
+            && v.ui.playlist
+            && v.playlist_ui.pinned)?,
+        "removing all should stop playback and keep the pinned list open"
+    );
+    command(window, cx, "togglePlaylistPin", Value::Null)?;
+    command(window, cx, "togglePlaylist", Value::Null)?;
+    visible(cx, "playlist", false).await?;
+    window.update(cx, |view, _, cx| {
+        view.controller
+            .open_ordered(vec![expected[0].to_string_lossy().into_owned()], false)?;
+        view.after_command(cx);
+        Ok::<_, anyhow::Error>(())
+    })??;
+    let start = Instant::now();
+    while !sample(window, cx)?.ready {
+        ensure!(
+            start.elapsed() < Duration::from_secs(5),
+            "playback not restored after clearing queue"
+        );
+        wait(cx, 40).await;
+    }
+    Ok(())
 }
 
 async fn check_registry(

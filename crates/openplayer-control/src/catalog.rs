@@ -138,7 +138,7 @@ pub fn core_tools(local_media: bool, plugins: bool) -> Vec<Value> {
         ),
     ];
     list.push(tool("setting_set","Change one setting. volume 0..1, speed 0.25..4, subtitleDelay seconds -10..10, opacity 0..1, shuffle boolean, loop through/off/one/all.",json!({
-                "key":{"enum":["volume","muted","speed","loop","shuffle","videoFill","softwareDecode","subtitleDelay","language","titlebarOpacity","transportOpacity","panelOpacity","rememberLayout","quietKeyboard"]},
+                "key":{"enum":["volume","muted","speed","loop","shuffle","videoFill","softwareDecode","subtitleDelay","language","titlebarOpacity","transportOpacity","panelOpacity","monitorOpacity","rememberLayout","quietKeyboard"]},
                 "value":{"type":["number","string","boolean"]}
             }),&["key","value"]));
     list.push(tool(

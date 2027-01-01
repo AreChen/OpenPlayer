@@ -2,7 +2,7 @@
 
 ## Native player (4.x)
 
-Use the [Rust SDK guide](native-sdk.md) for released features. OpenPlayer 4.3.0 uses SDK 3.10.0 and accepts API 2 and API 3. Track the player version, SDK crate version, manifest API and each package version independently.
+Use the [Rust SDK guide](native-sdk.md) for released features. OpenPlayer 4.5.0 uses SDK 3.12.0 and accepts API 2 and API 3. Track the player version, SDK crate version, manifest API and each package version independently.
 
 - Check the [SDK types](../../crates/openplayer-plugin-sdk/src/), [runtime validators](../../crates/openplayer-plugin-runtime/src/), desktop dispatch and official catalog in the sibling `openplayer-plugins/native` workspace. State the minimum host version, target platforms, activation steps, permissions and what has been verified on hardware.
 - Document shared operations by capability. Keep package identity for ownership, consent and compatibility. Check existing packages and a separate third-party fixture before describing a new operation as generally available.

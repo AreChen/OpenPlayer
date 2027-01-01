@@ -1,14 +1,20 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use gpui::{Context, Div, MouseButton, Pixels, Point, Rgba, Window, div, prelude::*, px};
 use gpui_ce_motion::Frame;
+use openplayer_plugin_sdk::{MediaMenuOrigin, MediaMenuSelection};
 
-use super::super::{EntryKind, PlayerView};
+use super::super::{DirectoryEntries, EntryKind, PlayerView};
+#[cfg(all(test, windows))]
+use crate::player::player_view::cadence_probe::package_drop::marker;
 use crate::player::{theme::icon, widgets::row};
 
 #[derive(Clone, PartialEq)]
 pub(in crate::player::player_view::quick_open) struct QuickEntryContext {
-    path: PathBuf,
+    paths: Rc<[PathBuf]>,
+    plugin_selection: Option<Rc<MediaMenuSelection>>,
+    all_favorite: bool,
+    unavailable: bool,
     kind: EntryKind,
     position: Point<Pixels>,
 }
@@ -16,14 +22,35 @@ pub(in crate::player::player_view::quick_open) struct QuickEntryContext {
 #[derive(Clone, Copy)]
 enum Action {
     Play,
+    Append,
     EnterFolder,
     ToggleFolderFavorite,
-    ToggleMediaFavorite,
+    SetMediaFavorite(bool),
     Reveal,
     MediaProperties,
+    Repair,
 }
 
 impl PlayerView {
+    pub(in crate::player::player_view) fn current_browser_menu(
+        &self,
+        snapshot: &Rc<MediaMenuSelection>,
+    ) -> bool {
+        self.quick_open
+            .as_ref()
+            .and_then(|picker| picker.context.as_ref())
+            .and_then(|menu| menu.plugin_selection.as_ref())
+            .is_some_and(|active| Rc::ptr_eq(active, snapshot))
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::player::player_view) fn probe_browser_favorite_action(
+        &self,
+    ) -> Option<(usize, bool)> {
+        let context = self.quick_open.as_ref()?.context.as_ref()?;
+        Some((context.paths.len(), !context.all_favorite))
+    }
+
     pub(super) fn show_quick_entry_context(
         &mut self,
         path: PathBuf,
@@ -31,13 +58,50 @@ impl PlayerView {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let offer_plugins = kind.is_media() && self.has_media_menu();
         if let Some(picker) = &mut self.quick_open {
+            let unavailable = picker.show_media_favorites
+                && kind.is_media()
+                && matches!(picker.visible_entries(), DirectoryEntries::Ready(entries)
+                    if entries.all().iter().any(|e| e.path == path && e.unavailable));
+            // Snapshot in displayed order once. Search completion can reorder
+            // the list while the menu is open.
+            let paths: Rc<[PathBuf]> = if !unavailable
+                && kind.is_media()
+                && let Some((listing, selected)) = picker.selection_parts()
+                && let Some(index) = listing
+                    .media_indices()
+                    .find(|&i| listing.get(i).is_some_and(|e| e.path == path))
+            {
+                if !selected.contains(index) {
+                    selected.select(index);
+                }
+                listing.selected_paths(selected).cloned().collect()
+            } else {
+                Rc::from([path])
+            };
+            let all_favorite = kind.is_media()
+                && paths
+                    .iter()
+                    .all(|path| self.controller.is_media_favorite(path));
             picker.toolbar_menu = None;
             picker.context = Some(QuickEntryContext {
-                path,
+                plugin_selection: if offer_plugins && !unavailable {
+                    Self::capture_media_menu(
+                        MediaMenuOrigin::Browser,
+                        paths.len(),
+                        paths.iter().map(PathBuf::as_path),
+                    )
+                } else {
+                    None
+                },
+                paths,
+                all_favorite,
+                unavailable,
                 kind,
                 position,
             });
+            self.restore_quick_focus = true;
             cx.notify();
         }
     }
@@ -49,6 +113,43 @@ impl PlayerView {
         }
     }
 
+    fn run_quick_entry_action(
+        &mut self,
+        action: Action,
+        paths: &Rc<[PathBuf]>,
+        cx: &mut Context<Self>,
+    ) {
+        // Navigation and privacy changes invalidate even an already painted menu.
+        if !self
+            .quick_open
+            .as_ref()
+            .and_then(|picker| picker.context.as_ref())
+            .is_some_and(|menu| Rc::ptr_eq(paths, &menu.paths))
+        {
+            return;
+        }
+        self.close_quick_entry_context(cx);
+        let path = &paths[0];
+        match action {
+            Action::Play | Action::Append => self.open_quick_files(
+                paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+                matches!(action, Action::Append),
+                cx,
+            ),
+            Action::EnterFolder => self.quick_open_directory(path.clone(), cx),
+            Action::ToggleFolderFavorite => self.toggle_quick_favorite(path.clone(), cx),
+            Action::SetMediaFavorite(favorite) => {
+                self.set_quick_media_favorites(paths.to_vec(), favorite, cx)
+            }
+            Action::Reveal => self.reveal_quick_entry(path, cx),
+            Action::MediaProperties => self.open_quick_media_properties(path.clone(), cx),
+            Action::Repair => self.show_favorite_repair(path.clone(), cx),
+        }
+    }
+
     pub(super) fn quick_entry_menu(
         &self,
         menu: &QuickEntryContext,
@@ -57,19 +158,30 @@ impl PlayerView {
         cx: &Context<Self>,
     ) -> Div {
         let palette = self.palette;
+        let path = &menu.paths[0];
+        let multiple = menu.paths.len() > 1;
         let reveal = (Action::Reveal, "folder", "media.quickOpen.revealDirectory");
         let other_files = [reveal];
+        let play = (Action::Play, "play", "media.quickOpen.playMedia");
+        let append = (Action::Append, "folderAdd", "contextMenu.appendFiles");
+        let favorite = (
+            Action::SetMediaFavorite(!menu.all_favorite),
+            "bookmark",
+            if menu.all_favorite {
+                "media.quickOpen.unfavoriteMedia"
+            } else {
+                "media.quickOpen.favoriteMedia"
+            },
+        );
+        let repair = [
+            (Action::Repair, "folder", "media.quickOpen.repair"),
+            favorite,
+        ];
+        let batch = [play, append, favorite];
         let files = [
-            (Action::Play, "play", "media.quickOpen.playMedia"),
-            (
-                Action::ToggleMediaFavorite,
-                "bookmark",
-                if self.quick_media_is_favorite(&menu.path) {
-                    "media.quickOpen.unfavoriteMedia"
-                } else {
-                    "media.quickOpen.favoriteMedia"
-                },
-            ),
+            play,
+            append,
+            favorite,
             reveal,
             (
                 Action::MediaProperties,
@@ -85,7 +197,7 @@ impl PlayerView {
                 if self
                     .quick_favorites()
                     .iter()
-                    .any(|path| super::navigation::same_path(path, &menu.path))
+                    .any(|favorite| super::navigation::same_path(favorite, path))
                 {
                     "media.quickOpen.unpin"
                 } else {
@@ -95,18 +207,31 @@ impl PlayerView {
             reveal,
         ];
         let actions: &[(Action, &str, &str)] = match menu.kind {
+            _ if menu.unavailable => &repair,
             EntryKind::Folder => &directories,
             EntryKind::Other => &other_files,
+            _ if multiple => &batch,
             EntryKind::Video | EntryKind::Audio => &files,
         };
         let size = window.viewport_size();
-        let extra = match menu.kind {
+        let mut extra = match menu.kind {
+            _ if menu.unavailable => vec![],
             EntryKind::Other => vec![],
-            EntryKind::Folder => self.plugin_menu_rows(Some((&menu.path, true)), cx),
-            _ => self.plugin_menu_rows(Some((&menu.path, false)), cx),
+            _ if multiple => vec![],
+            EntryKind::Folder => self.plugin_menu_rows(Some((path, true)), cx),
+            _ => self.plugin_menu_rows(Some((path, false)), cx),
         };
-        let width =
-            px(if extra.is_empty() { 196. } else { 244. }).min((size.width - px(16.)).max(px(64.)));
+        if let Some(selection) = &menu.plugin_selection {
+            extra.extend(self.media_menu_rows(selection, extra.is_empty(), cx));
+        }
+        let width = px(if menu.kind.is_media() {
+            312.
+        } else if extra.is_empty() {
+            196.
+        } else {
+            244.
+        })
+        .min((size.width - px(16.)).max(px(64.)));
         let height = px(12. + (actions.len() + extra.len()) as f32 * 33.)
             .min((size.height - px(16.)).max(px(32.)));
         let left = menu.position.x.min(size.width - width - px(8.)).max(px(8.));
@@ -115,7 +240,6 @@ impl PlayerView {
             .y
             .min(size.height - height - px(8.))
             .max(px(8.));
-        let path = &menu.path;
         div()
             .absolute()
             .inset_0()
@@ -164,34 +288,23 @@ impl PlayerView {
                             .iter()
                             .enumerate()
                             .map(|(index, &(action, glyph, label))| {
-                                let path = path.clone();
-                                row(("quick-entry-action", index), palette, false)
+                                let paths = menu.paths.clone();
+                                let item = row(("quick-entry-action", index), palette, false)
                                     .flex_none()
                                     .gap_2()
                                     .text_size(px(13.))
                                     .cursor_pointer()
                                     .child(icon(glyph, palette.accent, 14.))
-                                    .child(self.ui.label(label))
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.close_quick_entry_context(cx);
-                                        match action {
-                                            Action::Play => view.play_quick_entry(path.clone(), cx),
-                                            Action::EnterFolder => {
-                                                view.quick_open_directory(path.clone(), cx)
-                                            }
-                                            Action::ToggleFolderFavorite => {
-                                                view.toggle_quick_favorite(path.clone(), cx)
-                                            }
-                                            Action::ToggleMediaFavorite => {
-                                                view.toggle_quick_media_favorite(path.clone(), cx)
-                                            }
-                                            Action::Reveal => view.reveal_quick_entry(&path, cx),
-                                            Action::MediaProperties => {
-                                                view.open_quick_media_properties(path.clone(), cx)
-                                            }
-                                        }
-                                        cx.stop_propagation();
-                                    }))
+                                    .child(self.ui.label(label));
+                                #[cfg(all(test, windows))]
+                                let item = match action {
+                                    Action::SetMediaFavorite(_) => item.child(marker(label)),
+                                    _ => item,
+                                };
+                                item.on_click(cx.listener(move |view, _, _, cx| {
+                                    cx.stop_propagation();
+                                    view.run_quick_entry_action(action, &paths, cx);
+                                }))
                             }),
                     )
                     .children(extra),

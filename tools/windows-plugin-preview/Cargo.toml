@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 license = "GPL-3.0-only"
 
-# Prevhost loads only this small, read-only extension. Keep the playback
-# engine, plugin runtimes, networking and player state out of the process.
+# The read-only Prevhost preview and Explorer's separate selection commands
+# share one DLL. Keep playback, plugin execution and player state out of both.
 [workspace]
 
 [lib]
@@ -22,10 +22,12 @@ windows = { version = "=0.62.2", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }

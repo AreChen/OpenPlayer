@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer 홈페이지 · 해 질 녘의 유리 도시" width="100%"></a>
+  <a href="https://player.playones.com/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/assets/readme/openplayer-cinema.webp"><img src="../../docs/assets/readme/openplayer-cinema.gif" alt="OpenPlayer 홈페이지 · 해 질 녘의 유리 도시" width="100%"></picture></a>
 </p>
 
 <p align="center">
-  <strong>OpenPlayer는 Windows, macOS, Linux용 오픈 소스 동영상 및 오디오 플레이어입니다.</strong>
+  <strong>OpenPlayer는 Windows, Mac, Linux에서 사용하는 AI 네이티브 고성능 오픈 소스 미디어 플레이어입니다. 보안과 확장성을 중요하게 생각합니다.</strong>
 </p>
 
 <p align="center">
@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="다운로드"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
   <a href="https://player.playones.com/"><img src="https://img.shields.io/badge/%ED%99%88%ED%8E%98%EC%9D%B4%EC%A7%80-292436?style=for-the-badge&amp;logo=homepage&amp;logoColor=white" alt="홈페이지"></a>
   <a href="https://github.com/AreChen/openplayer-plugins"><img src="https://img.shields.io/badge/%ED%94%8C%EB%9F%AC%EA%B7%B8%EC%9D%B8-292436?style=for-the-badge&amp;logo=webassembly&amp;logoColor=white" alt="플러그인"></a>
   <a href="../../docs/architecture/README.md"><img src="https://img.shields.io/badge/%EB%AC%B8%EC%84%9C-292436?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="문서"></a>
@@ -34,21 +35,21 @@
   <a href="../../docs/readme/de-DE.md"><img src="https://img.shields.io/badge/Deutsch-494458?style=flat" alt="Deutsch" height="24"></a>
 </p>
 
-## 주요 기능
+## OpenPlayer를 만드는 이유
 
-| 기능 | 활용 방법 |
-| --- | --- |
-| **네이티브 재생** | Rust와 GPUI Fast로 만든 네이티브 인터페이스에서 libmpv로 MP4, MKV, WebM 파일을 재생합니다. 외부 자막을 불러오고 탐색 막대에서 장면을 미리 보거나 한 프레임씩 이동할 수 있습니다. |
-| **샌드박스 재생** | 4.0부터 Windows, macOS, Linux에서 로컬 미디어 미리보기와 재생을 기본적으로 권한이 제한된 프로세스에서 실행합니다. |
-| **화질 개선** | Windows에서 HDR을 출력할 수 있습니다. 호환 기기에서는 LSFG4 또는 XeFG로 프레임을 생성하고 DLSS NR로 화질을 개선할 수 있습니다. |
-| **미디어 라이브러리** | 라이브러리 플러그인을 설치하면 로컬 폴더, Jellyfin, OpenList, WebDAV를 탐색하고 지난번에 멈춘 지점부터 이어 볼 수 있습니다. |
-| **기능 확장** | IPTV, 녹화, 클립 내보내기 등 필요한 플러그인을 설치하거나 Rust와 WebAssembly로 직접 도구를 만드세요. |
-| **AI 제어** | MCP로 도우미를 연결해 자막을 검색하고 재생 목록을 정리하거나 각 플레이어 창을 따로 제어하세요. |
-| **멀티뷰** | 동영상과 생방송을 최대 16개까지 함께 시청하세요. 클릭하면 소리가 전환되고 더블 클릭하면 화면이 확대되거나 원래대로 돌아옵니다. |
+미디어 플레이어는 어떻게 만들까 궁금했어요. 하나씩 배우고 실험하다 보니 우리가 매일 쓰고 싶은 플레이어를 직접 만들어 보고 싶어졌습니다.
 
-## 화면 미리 보기
+**기다리는 시간을 줄이고 싶었어요.** 대사를 놓쳐서 5초를 되감았다면 바로 다시 듣고 싶잖아요. 그래서 영상이 빨리 열리고, 원하는 장면으로 바로 이동하고, 끊김 없이 재생되도록 꾸준히 개선하고 있어요.
 
-![OpenPlayer에서 Above the Clouds를 재생하는 모습과 오른쪽 재생 목록, 하단 탐색 막대](../../docs/assets/readme/openplayer-playlist.webp)
+**다른 파일도 지키고 싶었어요.** 미리 보기 이미지 한 장을 만들 때도 영상을 읽어야 해요. 4.0부터는 기본적으로 권한이 제한된 별도 프로세스에서 로컬 파일을 재생하고 미리 봅니다. 문제가 생겼을 때 피해를 줄여 주지만 파일 자체의 안전을 보장하지는 않아요.
+
+**내게 딱 맞게 쓰세요.** 기본 기능만 쓰거나 플러그인을 더해 보세요. AI와 함께 직접 만들 수도 있어요. 우리도 아직 배우고 있습니다. [아이디어를 나누거나](https://github.com/AreChen/OpenPlayer/issues) [개발에 참여해 주세요](../../CONTRIBUTING.md).
+
+## OpenPlayer 둘러보기
+
+[![오른쪽에 재생 목록이 열린 채로 Light Years를 재생 중인 OpenPlayer](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
+
+[▶ OpenPlayer 소개 영상 보기 · 38초](../../docs/assets/readme/openplayer-film.mp4)
 
 <details>
 <summary>폴더와 동영상 미리 보기 펼치기</summary>
@@ -56,35 +57,6 @@
 ![폴더와 동영상 미리 보기 펼치기](../../docs/assets/readme/media-browser.webp)
 
 </details>
-
-## 썸네일도 격리하는 이유
-
-폴더만 열어도 디코더가 썸네일을 만들기 위해 영상을 읽을 수 있습니다. OpenPlayer는 해당 파일의 읽기 권한만 제한된 프로세스에 전달해 디코더 오류의 영향을 줄입니다. 전체 파일 검사를 기다리지 않고 재생할 수 있습니다. 샌드박스는 파일의 안전을 보장하지 않으며 네트워크 재생과 플러그인 자체는 보호 범위에서 제외됩니다.
-
-Windows에서는 D3D11 텍스처를 공유합니다. Mac과 Linux에서는 재생 명령 처리가 늦어져도 다음 프레임을 그릴 수 있도록 렌더링과 재생 제어를 분리했습니다. 같은 Linux 컴퓨터에서 동일한 1080p30 영상을 재생했을 때 OpenPlayer 4.0.0의 CPU 사용률은 3.10.5보다 약 49% 낮았습니다. 하드웨어와 드라이버에 따라 결과가 달라집니다.
-
-[보호 범위, 성능 측정 및 업그레이드 안내](../releases/v4.0.0.md)
-
-## 다운로드
-
-<p align="center">
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/%EC%B5%9C%EC%8B%A0_%EB%B2%84%EC%A0%84_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="최신 버전 다운로드"></a>
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
-</p>
-
-릴리스 페이지의 **Assets** 목록에서 파일 이름의 끝부분을 확인하고 설치 파일을 선택하세요.
-
-- **Windows x64** · `x64-setup.exe`
-- **macOS** · Apple Silicon `arm64.dmg`
-- **Linux x64** · `amd64.deb` · `amd64.AppImage`
-
-3.x에서 업그레이드하려면 전체 설치 파일을 받으세요. Linux에서는 AppImage를 포함해 bubblewrap 0.8 이상이 필요합니다.
-
-macOS용 디스크 이미지는 임시 서명되었으며 Apple 공증을 받지 않았습니다.
-
-**설정 → 정보**에서 업데이트를 확인하세요. Windows에서는 libmpv 해시가 일치하면 ‘경량 업데이트’를 선택합니다. macOS와 Linux에서는 전체 패키지를 다운로드합니다.
-
-현재 GitHub에서 OpenPlayer를 내려받아 직접 설치할 수 있습니다. Microsoft Store(Windows)와 Flathub(Linux용 Flatpak)에도 배포할 계획이지만 아직 등록되지 않았습니다. 출시 후에는 해당 버전을 스토어나 소프트웨어 센터에서 업데이트할 수 있습니다.
 
 ## 플러그인 생태계
 

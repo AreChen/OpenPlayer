@@ -46,15 +46,25 @@ InstallDir "$EXEDIR"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
+!define PRODUCT_VERSION "0.0.0"
+!include /CHARSET=UTF8 "openplayer-locales.nsh"
 !include "openplayer-hash.nsh"
 !include /CHARSET=UTF8 "openplayer-plugin-shell.nsh"
+!include /CHARSET=UTF8 "openplayer-explorer.nsh"
 Section "Install"
   SetRegView 64
   Call InstallPluginPackage
+  Call InstallExplorerCommands
+  StrCpy $0 "${OP_CLASSES}\SystemFileAssociations\.mp4\shell"
+  Call UpdateExplorerVerbs
   WriteUninstaller "$INSTDIR\remove.exe"
 SectionEnd
 Section "Uninstall"
   SetRegView 64
+  Call un.RemoveExplorerCommands
+  StrCpy $0 "${OP_CLASSES}\SystemFileAssociations\.mp4\shell"
+  Call un.RemoveExplorerVerbs
+  DeleteRegKey HKCU "${OP_CLASSES}\OpenPlayer.Media"
   Call un.RemovePluginPackage
 SectionEnd
 '@ | Set-Content -LiteralPath "$dir\fixture.nsi" -Encoding ascii
@@ -68,7 +78,39 @@ SectionEnd
         & $Makensis /V2 @arguments "$dir\fixture.nsi"
         if ($LASTEXITCODE) { throw 'NSIS plugin package fixture compilation failed' }
     }
+    $playId = '{438ADABF-166D-4289-B6AC-1316FA9E9826}'
+    $appendId = '{72127EDA-71DB-4A95-8870-3BE4DC042ABB}'
+    $media = "$key\Classes\OpenPlayer.Media\shell\open"
+    $legacy = "$key\Classes\OpenPlayer Media\shell\open"
+    $application = "$key\Classes\Applications\openplayer-desktop.exe\shell\open"
+    $folders = "$key\Classes\Directory\shell"
+    $files = "$key\Classes\SystemFileAssociations\.mp4\shell"
+    # Seed the old duplicate default caption and the optional legacy verb.
+    New-Item -Path $media -Force | Out-Null
+    Set-Item -LiteralPath $media -Value 'Open with OpenPlayer'
+    New-Item -Path "$legacy\command" -Force | Out-Null
+    Set-Item -LiteralPath $legacy -Value 'Open with OpenPlayer'
+    Set-Item -LiteralPath "$legacy\command" -Value ('{0}\openplayer-desktop.exe "%1"' -f $dir)
+    New-Item -Path "$files\OpenPlayer.Play\command" -Force | Out-Null
+    Set-Item -LiteralPath "$files\OpenPlayer.Play" -Value 'Play'
+    Set-ItemProperty -LiteralPath "$files\OpenPlayer.Play" -Name OpenPlayerPath -Value "$dir\openplayer-desktop.exe"
+    Set-Item -LiteralPath "$files\OpenPlayer.Play\command" -Value ('"{0}\openplayer-desktop.exe" "%1"' -f $dir)
     Invoke-PluginFixture old
+    Assert-Registered $media $null
+    Assert-Registered $legacy $null
+    foreach ($opener in $application, $media, $legacy, "$files\OpenPlayer.Play", "$folders\OpenPlayer.Play") {
+        Assert-Registered "$opener\command" $playId 'DelegateExecute'
+        Assert-Registered "$opener\command" ('"{0}\openplayer-desktop.exe" "%1"' -f $dir)
+        Assert-Registered $opener 'Player' 'MultiSelectModel'
+    }
+    Assert-Registered "$files\OpenPlayer.Play" $playId 'CommandStateHandler'
+    Assert-Registered "$folders\OpenPlayer.Play" $null 'CommandStateHandler'
+    foreach ($path in $files, $folders) {
+        Assert-Registered "$path\OpenPlayer.Append\command" $appendId 'DelegateExecute'
+        Assert-Registered "$path\OpenPlayer.Append\command" ('"{0}\openplayer-desktop.exe" --explorer-append "%1"' -f $dir)
+        # Simulate turning off only Append, then upgrading.
+        Remove-Item -LiteralPath "$path\OpenPlayer.Append" -Recurse -Force
+    }
     Assert-Registered $extension 'OpenPlayer.PluginPackage'
     Assert-Registered "$extension\OpenWithProgids" '' 'OpenPlayer.PluginPackage'
     Assert-Registered "$key\Capabilities\FileAssociations" 'OpenPlayer.PluginPackage' '.opplugin'
@@ -97,7 +139,16 @@ SectionEnd
     } finally { $lock.Dispose() }
     Invoke-PluginFixture new
     Assert-Gone $old
+    foreach ($id in $playId, $appendId) { Assert-Registered "$key\Classes\CLSID\$id\InprocServer32" $new }
+    foreach ($path in $files, $folders) {
+        Assert-Gone "$path\OpenPlayer.Append"
+        Assert-Registered "$path\OpenPlayer.Play\command" $playId 'DelegateExecute'
+    }
     Invoke-PluginFixture remove "_?=$dir"
+    foreach ($id in $playId, $appendId) { Assert-Gone "$key\Classes\CLSID\$id" }
+    foreach ($path in $files, $folders) { Assert-Gone "$path\OpenPlayer.Play" }
+    Assert-Gone $application
+    Assert-Gone $legacy
     foreach ($path in $verb, $type, $clsid, $extension, "$dir\shell") { Assert-Gone $path }
     Assert-Registered "$key\PreviewHandlers" $null $handler
     Assert-Registered "$key\Capabilities\FileAssociations" $null '.opplugin'
@@ -106,14 +157,20 @@ SectionEnd
     Set-Item -LiteralPath $extension -Value 'Example.Other'
     Invoke-PluginFixture new
     Assert-Registered $extension 'Example.Other'
+    Assert-Gone $legacy
     Assert-Registered "$verb\command" $command
+    Set-Item -LiteralPath "$files\OpenPlayer.Append\command" -Value 'custom append'
+    Invoke-PluginFixture new
+    Assert-Registered "$files\OpenPlayer.Append\command" 'custom append'
     Set-Item -LiteralPath "$protocol\shell\open\command" -Value 'custom protocol'
     Set-Item -LiteralPath "$verb\command" -Value 'custom command'
     Invoke-PluginFixture remove "_?=$dir"
+    Assert-Registered "$files\OpenPlayer.Append\command" 'custom append'
+    Assert-Gone "$folders\OpenPlayer.Append"
     Assert-Registered $extension 'Example.Other'
     Assert-Registered "$verb\command" 'custom command'
     Assert-Registered "$protocol\shell\open\command" 'custom protocol'
-    Write-Output 'Plugin associations, preview registration, locked upgrades and cleanup passed.'
+    Write-Output 'Plugin preview, Explorer selection commands, locked upgrades and cleanup passed.'
 } finally {
     if ($name -match '^OpenPlayerPluginTest-[0-9a-f]{32}$') {
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }

@@ -2,16 +2,16 @@
 
 [English](roadmap-4.4.md) · [4.x 路线图](roadmap.zh-CN.md) · [架构图](README.md) · [SDK 接口预览](../plugins/sdk-3.11-plan.md) · [性能对照方案](../../tools/benchmarks/4.4.0-plan.md)
 
-**当前为本地候选版。** 正式版仍为 [4.3.0](../releases/v4.3.0.md)。4.4.0 已接入共用快进调度、后台监视器、Mac 直采帧保留、媒体库分页索引和 [SDK 3.11 预览接口](../plugins/sdk-3.11-plan.md)。[实测记录](../../tools/benchmarks/4.4.0.md)和[测试说明](../releases/v4.4.0.md)列出已覆盖的场景。下文保留验收计划。MSIX 和 Flatpak 已做本地验证，两个商店均未上架。
+**[4.4.0](../releases/v4.4.0.md) 已发布。** 4.4.0 已接入共用快进调度、后台监视器、Mac 直采帧保留、媒体库分页索引和 [SDK 3.11 预览接口](../plugins/sdk-3.11-plan.md)。[实测记录](../../tools/benchmarks/4.4.0.md)和[版本说明](../releases/v4.4.0.md)列出已覆盖的场景。下文保留验收计划。
 
-**首要工作是 [Windows 和 Linux 上架](#6-windows-和-linux-上架计划)。** 从第 0 步开始并行准备 Windows 商店包和 Linux 子沙盒验证，分别跟进送审与公开状态。保留以下 4.x 工作，重点是媒体库首屏、连续快进、监视器开销和插件通用能力。
+[分发计划](#6-分发计划)分别验证 Windows 商店版和 GitHub 直接安装版。Linux 沿用 AppImage 和 .deb。
 
 ## 推进顺序
 
 | 步骤 | 主要负责模块 | 先交付什么 | 进入下一步的依据 |
 | --- | --- | --- | --- |
 | 0　保留可复测基线 | 桌面、基准工具 | 4.3.0 的按键序列、播放样本、旧插件和索引样本 | 能分别观察输入、画面提交与首屏读取 |
-| 从第 0 步起并行 | Windows 和 Linux 打包 | 在内部测试环境安装 MSIX 和 Flatpak，验证本地隔离播放 | 同渠道从 A 升级到 B，直接安装版不受影响，并核对各语言截图 |
+| 从第 0 步起并行 | Windows 打包 | 在内部测试环境安装 MSIX，验证本地隔离播放 | 同渠道从 A 升级到 B，直接安装版不受影响，并核对各语言截图 |
 | 1　整理播放核心 | core、backend-mpv、桌面 | 提取快进决策，独立建立帧统计 | 旧行为可重放，采样开销可量化 |
 | 2　开放宿主能力 | plugin-sdk、plugin-runtime、桌面 | 用字幕缩放和异步截图验证通用调用 | 官方和独立包在相同授权下结果一致 |
 | 3　加速媒体库 | catalog、storage、tasks、插件 | 持久化增量索引，接入媒体库与词汇表样例 | 重开仅读取首屏所需数据，可恢复、可回退 |
@@ -72,7 +72,7 @@
 
 本轮保留各平台原生后端。暂缓引入第二播放内核、统一 GPU 后端、大规模预解码和破坏现有插件的协议改动。
 
-## 6. Windows 和 Linux 上架计划
+## 6. 分发计划
 
 **4.4 的分发目标是用同一份源码，分别跑通首次安装、播放和同渠道升级。** 一个版本号可以对应多种安装包。商店审核进度独立记录，只有公开页面可访问且实包验证通过后，才在 README 增加安装按钮。
 
@@ -81,12 +81,11 @@
 | Windows · GitHub 完整 EXE | 保留自定义安装器和轻量升级，运行库不匹配时下载完整包 | 检查更新 |
 | Windows · Microsoft Store MSIX | Microsoft Store | 在 Microsoft Store 中查看 |
 | Linux · GitHub AppImage 或 .deb | 沿用原包型升级 | 检查更新 |
-| Linux · Flathub 的 Flatpak | 安装时选定的 Flatpak 软件源 | 在软件中心查看，无法跳转时说明更新方法 |
 | Mac · GitHub DMG | 沿用现有完整包流程 | 检查更新 |
 
 ### 共同规则
 
-- 在[定时检查](../../apps/desktop/native/src/player/player_view/update_flow.rs)及手动检查之前识别来源。Windows 核对包身份与发布者，Linux 核对 Flatpak 元数据和应用 ID，并扩展[现有识别](../../apps/desktop/native/src/unix_package.rs)。商店包不请求 GitHub 的主程序版本、跨主版本提示或安装包。来源不明时提示用户，禁止自动覆盖。
+- 在[定时检查](../../apps/desktop/native/src/player/player_view/update_flow.rs)及手动检查之前识别来源。Windows 核对包身份与发布者。商店包不请求 GitHub 的主程序版本、跨主版本提示或安装包。来源不明时提示用户，禁止自动覆盖。
 - 保留直接安装版的[原数据目录](../../apps/desktop/native/src/player/controller/preferences.rs)和键。商店版独立保存配置、数据库、缓存、插件和控制会话。首次运行可选择导入语言、外观和快捷键。文件授权、完全访问、插件许可、凭据和无痕数据不随偏好迁移。
 - 主程序升级与插件分开管理。逐项审核 Wasm 插件、原生服务、模型和运行库下载。只开放该渠道允许且实测过的功能，说明缺失功能、网络依赖和权限。断开 GitHub 后应仍能启动、打开本地视频和接收渠道自身更新。
 
@@ -98,18 +97,12 @@
 
 ### Linux
 
-**两层权限各管一件事。** Flatpak 决定播放器能接触哪些桌面资源。OpenPlayer 决定一次解码能接触什么。用户选择一个文件夹后，媒体浏览器可以列出其中的影片，预览某一部影片的进程只应读到该文件。即使播放器能联网，本地预览进程也不应获得网络。
-
-1. **更换启动方式，保留授权协议。** 直接安装版保留 [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs)。Flatpak 版先用 [Spawn 门户](https://github.com/flatpak/flatpak/blob/main/data/org.freedesktop.portal.Flatpak.xml)验证收紧权限的无网络子沙盒，复用[进程通信和文件描述符授权](../../crates/openplayer-isolation/src/linux.rs)。宿主通过[桌面门户](https://docs.flatpak.org/en/latest/sandbox-permissions.html)取得选择结果，按需交付只读文件。预览不继承音频和 GPU，主播放单独验证音频与图形权限。不能调用宿主机命令、开放整个家目录或自动切换完全访问。
-2. **验证真实边界。** 用实包覆盖文件、目录、拖放、移动硬盘、外挂字幕、重启续播和撤权后重新选择。确认工作进程不能按路径重开输入、读写邻文件或配置、写输入、连接回环网络。检查超时和主程序退出后无残留。隔离不可用时阻止受影响操作并说明原因。仅硬件加速不可用时允许同一沙盒内软解。
-3. **处理输出和依赖。** 单文件保存授权通常不足以在目标旁创建[锁和暂存文件](../../apps/desktop/native/src/player/capture/work.rs)。验证私有暂存后由宿主写入获准目标，覆盖截图、录制、片段导出和失败清理。单独验证录制修复所需的 FFmpeg 命令行工具，不能假定[媒体运行库](../../apps/desktop/scripts/build-media-runtime.sh)包含它或可以访问系统程序。
-4. **两套桌面实测。** 在启用了 Flathub 的两种发行版上分别用 KDE Discover 和 GNOME Software 安装、从 A 升级到 B 并卸载。用同机 [AppImage](linux-vulkan.md) 对照硬解、Vulkan、DMA-BUF、软件回退、首帧、丢帧、CPU 与内存。覆盖 Wayland 和 X11，并记录缩略图、插件及 MCP 差异。
-5. **准备人工送审。** 核对[原有打包](../../apps/desktop/scripts/build-linux.sh)、离线源码构建、依赖、许可、AppStream 和可验证的应用 ID。现有数据目录名 `dev.openplayer.app` 以通用词 `.app` 结尾，另选上架 ID。[Flathub 规则](https://docs.flathub.org/docs/for-app-authors/requirements)要求披露应用及打包中已知 AI 生成内容的范围。清单须由人工独立编写，投稿及评审沟通由人工完成。Snap 和发行版仓库暂缓。
+分别验证 [AppImage 和 .deb](../../apps/desktop/scripts/build-linux.sh) 的安装、同包型升级与卸载。检查 [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs) 下的播放、拖放、缩略图、字幕、截图和录制。缺少隔离条件时保持文件关闭。
 
 ### 上架素材与发布判断
 
 - 中英文先行，再扩展到其余七种界面语言。首句说明视频和音频播放，正文自然介绍 MP4、MKV、外挂字幕、进度预览和播放列表。把可选插件与内置功能分开。用[商店字段](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/add-and-edit-store-listing-info)分别维护短介绍、功能、图注和支持地址。
-- 每个平台用候选包和干净配置拍摄。首张展示原创人物片段与真实播放控件，后续展示音轨与字幕、播放列表和播放顺序。[Windows 截图](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/screenshots-and-images)使用原始 PNG，宣传横幅独立制作。[Linux 截图](https://docs.flathub.org/docs/for-app-authors/appdata-guidelines/quality-guidelines/)保留真实桌面外观。检查素材来源、可读性和私人路径。
+- 用 Windows 候选包和干净配置拍摄。首张展示原创人物片段与真实播放控件，后续展示音轨与字幕、播放列表和播放顺序。[Windows 截图](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/screenshots-and-images)使用原始 PNG，宣传横幅独立制作。检查素材来源、可读性和私人路径。
 - 每个渠道独立记录候选提交、包版本、测试结果、提交状态和公开链接。出现越权、数据损坏或跨渠道覆盖时暂停该渠道，保留原安装，修复后通过原渠道发更高版本。上架后按市场和语言观察搜索曝光、详情访问和安装转化，比较首图时保持其他文案不变。
 
 ## 完成检查

@@ -263,7 +263,10 @@ impl PlayerView {
                 openplayer_plugin_sdk::Placement::Workspace
                     | openplayer_plugin_sdk::Placement::VideoExport
             ) && (!self.ui.loaded
-                || matches!(first_event, ViewEvent::BrowserOpen { .. })),
+                || matches!(
+                    first_event,
+                    ViewEvent::BrowserOpen { .. } | ViewEvent::MediaSelection { .. }
+                )),
             spec,
             state,
             components: vec![],
@@ -423,6 +426,15 @@ impl PlayerView {
         };
         let click = matches!(event, ViewEvent::Click { .. } | ViewEvent::Open)
             .then(|| capability::Scope::capture(self));
+        let selection = matches!(
+            event,
+            ViewEvent::MediaSelection { .. } | ViewEvent::BrowserOpen { .. }
+        );
+        if selection && self.controller.control_blocked() {
+            return;
+        }
+        let revoked = selection.then(|| self.control.approval_epoch());
+        let delivery = delivery.or_else(|| selection.then(|| capability::Scope::capture(self)));
         let Some(view) = &mut self.plugins.view else {
             return;
         };
@@ -498,9 +510,13 @@ impl PlayerView {
         let plugin = view.plugin.clone();
         let source = self.controller.plugin_media().map(|(_, s)| s.to_owned());
         view.working = true;
-        let task = cx
-            .background_executor()
-            .spawn(async move { registry.dispatch_view(&plugin, request) });
+        let task = cx.background_executor().spawn(async move {
+            ensure!(
+                !revoked.is_some_and(|flag| flag.load(Ordering::Acquire)),
+                "selection grant expired"
+            );
+            registry.dispatch_view(&plugin, request)
+        });
         cx.spawn(async move |this, cx| {
             let response = task.await;
             let _ = this.update(cx, |this, cx| {

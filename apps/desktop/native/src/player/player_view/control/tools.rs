@@ -23,9 +23,37 @@ impl PlayerView {
             "queueRevision":ui.queue_revision,"currentId":ui.queue_id(),"shuffle":ui.shuffle,"sortPending":self.queue_sort_pending(),
             "videoFill":ui.video_fill,"softwareDecode":ui.software_decode,"language":ui.language,"quietKeyboard":ui.quiet_keyboard,
             "titlebarOpacity":self.palette.titlebar.a,"transportOpacity":self.palette.transport.a,
-            "panelOpacity":self.palette.playback_panel.a,"rememberLayout":ui.layout.enabled,"theme":ui.theme_id,
+            "panelOpacity":self.palette.playback_panel.a,"monitorOpacity":ui.monitor_opacity,
+            "rememberLayout":ui.layout.enabled,"theme":ui.theme_id,
             "monitorVisible":self.monitor_visible()})
     }
+    pub(super) fn open_control_paths(
+        &mut self,
+        paths: &Value,
+        append: bool,
+        limit: usize,
+        cx: &mut Context<Self>,
+    ) -> Reply {
+        let paths = paths
+            .as_array()
+            .filter(|a| (1..=limit).contains(&a.len()))
+            .ok_or_else(|| format!("Provide 1..{limit} paths"))?;
+        let files = paths
+            .iter()
+            .map(|item| {
+                self.control
+                    .policy
+                    .path(item.as_str().ok_or("Invalid path")?, false)
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.controller
+            .open_ordered(files, append)
+            .map_err(|_| "Failed to load queue")?;
+        self.after_command(cx);
+        Ok(json!({"status":"accepted","state":self.state()}))
+    }
+
     pub(super) fn control_command(
         &mut self,
         name: &str,
@@ -137,22 +165,7 @@ impl PlayerView {
                     Some(value) => value.as_bool().ok_or("Expected append boolean")?,
                     None => false,
                 };
-                let paths = args["paths"]
-                    .as_array()
-                    .filter(|a| (1..=256).contains(&a.len()))
-                    .ok_or("Provide 1..256 paths")?;
-                let files = paths
-                    .iter()
-                    .map(|item| {
-                        policy
-                            .path(item.as_str().ok_or("Invalid path")?, false)
-                            .map(|p| p.to_string_lossy().into_owned())
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                self.controller
-                    .open_ordered(files, append)
-                    .map_err(|_| "Failed to load queue")?;
-                accepted = true;
+                return self.open_control_paths(&args["paths"], append, 256, cx);
             }
             "playback" => {
                 use PlaybackCommand::*;
@@ -208,6 +221,7 @@ impl PlayerView {
                 let range = |min, max| value.as_f64().is_some_and(|n| (min..=max).contains(&n));
                 let action = match key {
                     "volume" | "titlebarOpacity" | "transportOpacity" | "panelOpacity"
+                    | "monitorOpacity"
                         if range(0., 1.) =>
                     {
                         key

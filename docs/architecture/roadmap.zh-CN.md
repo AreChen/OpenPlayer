@@ -2,7 +2,7 @@
 
 [English](roadmap.md) · [当前架构图与构建](README.md) · [4.4.0 开发计划](roadmap-4.4.zh-CN.md) · [插件 SDK](../plugins/native-sdk.md) · [回归检查](regression-checks.md)
 
-**已发布基线为 [4.3.0](../releases/v4.3.0.md)。[4.4.0](roadmap-4.4.zh-CN.md) 已进入本地候选验证阶段。** 播放器、SDK 和插件独立版本化。4.3.0 使用 [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml)，兼容 API 2 和 API 3。
+**已发布 [4.4.0](../releases/v4.4.0.md)。** 播放器、SDK 和插件独立版本化。[Rust SDK 3.11.0](../../crates/openplayer-plugin-sdk/Cargo.toml) 保留 API 2 和 API 3 插件兼容性。
 
 ## 4.x 已交付
 
@@ -12,20 +12,21 @@
 | [4.1.0](../releases/v4.1.0.md) | Windows 减少缓存驻留，Mac 和 Linux 上符合条件的本地播放可用 GPU 缩放和色彩转换 | 取决于硬件、驱动和安装包，保留软件回退 |
 | [4.2.0](../releases/v4.2.0.md) | 播放顺序与结束行为可组合，插件和 AI 可按授权操作队列 | 无痕期间阻止外部队列读写 |
 | [4.3.0](../releases/v4.3.0.md) | 连按方向键更快反馈，续播与启动提速，Mac 可直接采样共享画面，Linux 可复用画面布局 | 播放历史和媒体库使用不同的读取路径。媒体库重开仍会加载完整索引 |
+| [4.4.0](../releases/v4.4.0.md) | 媒体库按页读取，快进调度三端共用，性能监视器在后台采样 | [实测记录](../../tools/benchmarks/4.4.0.md)列出测试范围与限制 |
 
-## 4.4.0 候选验证
+## 4.4.0 验证与分发
 
 [实测结果与限制](../../tools/benchmarks/4.4.0.md) · [插件接口预览](../plugins/sdk-3.11-plan.md) · [商店资料](../store/windows/README.md)
 
-4.4 的重点是让 Windows 和 Linux 用户从软件商店安装并持续更新。两个渠道和原有 4.x 核心工作并行验证，GitHub 保留现有安装与升级方式。
+Windows 商店版通过 Microsoft Store 更新。GitHub 保留直接安装与更新渠道，Linux 提供 AppImage 和 .deb。
 
 ```mermaid
 flowchart TD
     A["4.3.0 基线与回归样本"] --> B["快进决策迁入 core"]
     A --> J["区分安装来源和主程序更新渠道"]
     J --> K["Windows · Microsoft Store MSIX"]
-    J --> L["Linux · Flatpak 媒体子沙盒"]
-    K --> M["分别验包、试更新、拍摄和送审"]
+    J --> L["Linux · AppImage / .deb"]
+    K --> M["验证安装和同渠道更新"]
     L --> M
     A --> C["共享帧统计与监视器开销对照"]
     A --> D["SDK 权限、兼容与取消规则"]
@@ -39,11 +40,12 @@ flowchart TD
     F --> I
     G --> I
     H --> I
+    M --> I
 ```
 
 | 工作 | 验证结果应能回答的问题 |
 | --- | --- |
-| [Windows 和 Linux 上架](roadmap-4.4.zh-CN.md#6-windows-和-linux-上架计划) | 能否从软件商店安装、隔离播放并完成一次同渠道更新？直接下载版能否独立升级与卸载？ |
+| [分发计划](roadmap-4.4.zh-CN.md#6-分发计划) | Windows 商店版能否独立安装和更新？Linux 两种包能否在默认隔离下播放并按原包型升级？ |
 | 播放核心 | 同一组输入能否在无窗口测试和三端播放器中得到一致的跳转目标？ |
 | 插件操作 | 独立插件能否用自己的 ID 完成与官方插件相同的已授权操作？ |
 | 通用索引 | 媒体库和另一种插件能否仅读取首屏所需的数据，各自安全重建索引？ |

@@ -59,8 +59,13 @@ def verify(release):
         releases = {link for link in LINK.findall(text) if link.startswith(f"{RELEASES}/")}
         if releases != {LATEST, CHECKSUMS} or re.search(r"^## .*\b\d+\.\d+\.\d+\b", text, re.M):
             raise SystemExit(f"{path}: use the latest release and checksum links without pinning a version")
-        if any(f"`{suffix}`" not in text for suffix in PACKAGES):
-            raise SystemExit(f"{path}: missing installer filename hint")
+        # Keep the release asset check above, even though package filenames
+        # are no longer repeated on every translated landing page.
+        links = [Path(urlsplit(url).path).name for url in LINK.findall(text)]
+        if "openplayer-cinema.gif" not in links or "openplayer-cinema.webp" not in links or "prefers-reduced-motion: reduce" not in text:
+            raise SystemExit(f"{path}: missing animated banner or reduced-motion alternative")
+        if links.count("openplayer-film.mp4") < 2:
+            raise SystemExit(f"{path}: link the product film from both the preview and the text")
         if text.count("\n## ") != english.count("\n## "):
             raise SystemExit(f"{path}: check section count")
     print(f"{len(pages)} README editions, latest release and SHA-256 links verified")

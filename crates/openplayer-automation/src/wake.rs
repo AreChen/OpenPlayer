@@ -1,5 +1,5 @@
-//! User-level launch requests. A job contains only a generated ID, the
-//! current executable path and a date. No plan, media or user text is passed.
+//! User-level launch requests. A fixed argument distinguishes a scheduled
+//! wake from opening the player. No plan, media or user text is passed.
 use crate::{Data, Result};
 use std::{
     env,
@@ -8,6 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use time::OffsetDateTime;
+
+const WAKE_ARG: &str = "--automation-wake";
 
 pub(crate) fn id() -> String {
     format!(
@@ -90,7 +92,7 @@ fn task_xml(due: OffsetDateTime, exe: &Path) -> Result<String> {
   <Triggers><TimeTrigger><StartBoundary>{timestamp}</StartBoundary></TimeTrigger></Triggers>
   <Principals><Principal id="User"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
-  <Actions Context="User"><Exec><Command>{program}</Command></Exec></Actions>
+  <Actions Context="User"><Exec><Command>{program}</Command><Arguments>{WAKE_ARG}</Arguments></Exec></Actions>
 </Task>"#
     ))
 }
@@ -145,7 +147,8 @@ fn register(name: &str, due: OffsetDateTime, exe: &Path) -> Result<()> {
                 "--collect",
                 "--",
             ])
-            .arg(exe),
+            .arg(exe)
+            .arg(WAKE_ARG),
     )
 }
 
@@ -202,7 +205,7 @@ fn register(name: &str, due: OffsetDateTime, exe: &Path) -> Result<()> {
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>Label</key><string>{name}</string>
-<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>{app}</string></array>
+<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>{app}</string><string>--args</string><string>{WAKE_ARG}</string></array>
 <key>StartCalendarInterval</key><dict><key>Month</key><integer>{month}</integer>
 <key>Day</key><integer>{day}</integer><key>Hour</key><integer>{hour}</integer>
 <key>Minute</key><integer>{minute}</integer></dict></dict></plist>"#
@@ -291,7 +294,9 @@ mod tests {
         let xml = task_xml(OffsetDateTime::UNIX_EPOCH, Path::new("App & Player.exe")).unwrap();
         assert!(xml.contains("1970-01-01T00:00:00Z"));
         assert!(xml.contains("InteractiveToken"));
-        assert!(xml.contains("App &amp; Player.exe"));
-        assert!(!xml.contains("Arguments"));
+        assert!(xml.contains(
+            "<Command>App &amp; Player.exe</Command><Arguments>--automation-wake</Arguments>"
+        ));
+        assert_eq!(xml.matches("<Arguments>").count(), 1);
     }
 }

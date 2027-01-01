@@ -151,6 +151,9 @@ pub enum Permission {
     QueueWrite,
     VideoSessions,
     BrowserSelection,
+    /// Read only the paths explicitly sent through the player's media menu.
+    #[cfg(feature = "media-menu")]
+    MediaSelection,
     Network,
     Storage,
     Export,
@@ -410,6 +413,8 @@ pub enum PanelSlot {
     PlayerMenu,
     BrowserMedia,
     BrowserFolder,
+    #[cfg(feature = "media-menu")]
+    MediaMenu,
     Shortcuts,
 }
 
@@ -760,6 +765,8 @@ impl PluginManifest {
             }
         }
         self.validate_extensions()?;
+        #[cfg(feature = "media-menu")]
+        crate::media_menu::validate_manifest(self)?;
         self.validate_sources()
     }
 

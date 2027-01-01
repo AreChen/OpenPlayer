@@ -85,6 +85,17 @@ if [[ -z "${OPENPLAYER_APPIMAGE_RUNTIME:-}" ]]; then
   bash apps/desktop/scripts/build-media-runtime.sh "$runtime"
   check_variant "$runtime/lib/libmpv.so.2"
 fi
+# linuxdeploy excludes PipeWire. A DT_NEEDED entry still prevents the loader
+# from starting mpv on PulseAudio-only desktops, before it can select audio.
+mpv_deps=$(LC_ALL=C LD_LIBRARY_PATH="$runtime/lib" ldd "$runtime/lib/libmpv.so.2")
+pipewire=libpipewire-0.3.so.0
+pipewire_client=
+if grep -Fq "$pipewire =>" <<< "$mpv_deps"; then
+  pipewire_client=$(awk -v soname="$pipewire" '$1 == soname {print $3; exit}' <<< "$mpv_deps")
+  [[ "$pipewire_client" == /* && -s "$pipewire_client" ]] || { echo "Missing $pipewire" >&2; exit 1; }
+  install -Dm644 "$pipewire_client" "$appdir/usr/lib/$pipewire"
+  install -Dm644 /usr/share/doc/libpipewire-0.3-0*/copyright "$appdir/usr/share/doc/pipewire/copyright"
+fi
 if [[ "$vulkan" == 1 ]]; then
   # Only this AppImage has the private render API. Keep the same executable
   # for the deb and do not rely on inherited APPDIR or launch environment.
@@ -95,6 +106,9 @@ LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
   --desktop-file "$tree/usr/share/applications/$desktop" --icon-file "$tree/usr/share/icons/hicolor/128x128/apps/openplayer.png" --output appimage
 test -f "$appdir/usr/lib/libavcodec.so.63"
 test -f "$appdir/usr/lib/libplacebo.so.387"
+if [[ -n "$pipewire_client" ]]; then
+  test -s "$appdir/usr/lib/$pipewire"
+fi
 if [[ "$vulkan" == 1 ]]; then
   # Bundle the distribution loader so lack of a system loader does not stop
   # the app from starting and using software video. Drivers stay on the host.

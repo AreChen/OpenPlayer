@@ -67,7 +67,12 @@ Open **Settings → File associations** to see all supported extensions. A play 
 
 OpenPlayer registers the selected formats as supported types for the current user. It can supply a file class when both the effective handler and the registered class are missing. Existing classes and Windows user choices are preserved. If confirmation is needed, Settings opens once for the remaining formats. Returning to OpenPlayer refreshes the counts and keeps only unresolved items checked. **Change in Windows** opens Settings directly.
 
-**File Explorer context menu → Enable for all** adds a separate **Play with OpenPlayer** command to supported media types for the current user. Windows 11 may list the command under **Show more options**. The switch manages only OpenPlayer’s own verb under `SystemFileAssociations`. It leaves double-click defaults alone. Turning it off or uninstalling removes the command.
+The direct Windows installer adds two File Explorer commands. Open **Settings → Interaction → Context menu** and choose **Customize** beside **File Explorer context menu**. Use **+** to add a command or **−** to hide it. The preview updates after each successful change. This leaves the player's menu and default app settings alone. Windows controls the order and may show the commands under **Show more options** on Windows 11.
+
+- Select media files or folders and choose **Play with OpenPlayer** to open one new playlist. When OpenPlayer is already the default for every selected file, use the usual **Open** command. Windows keeps your double-click defaults.
+- **Add to OpenPlayer playlist** appends local media to the frontmost available player without interrupting playback. With no player open it starts one. Folder selection includes supported files in that folder, skipping subfolders. Ordinary launches still create independent windows.
+
+The [selection handler](../tools/windows-plugin-preview/src/selection.rs) receives the complete selection from Windows in one call. Setup [updates both current and legacy file associations](../apps/desktop/scripts/openplayer-explorer.nsh) without writing UserChoice. No plugin code runs in Explorer.
 
 On supported Windows 11 builds OpenPlayer opens its [Default Apps page](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings). When only one type remains, it uses UI Automation to locate that row in the foreground Settings window. The row identifiers can change across Windows builds. If navigation is unavailable, select the format manually on the Windows page. [Windows requires user confirmation](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/default-apps-platform) and OpenPlayer never selects an app or confirms the dialog for you.
 

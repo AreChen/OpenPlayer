@@ -38,9 +38,7 @@ impl SettingsWindow {
                         player.focus.focus(window, cx);
                     }
                     #[cfg(windows)]
-                    if player.ui.settings.as_deref() == Some(ASSOCIATIONS) {
-                        player.refresh_default_app_status(cx);
-                    }
+                    player.refresh_explorer_settings(cx);
                 } else {
                     player.slider_drag = None;
                 }

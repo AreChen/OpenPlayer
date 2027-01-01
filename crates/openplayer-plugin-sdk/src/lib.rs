@@ -53,6 +53,10 @@ mod index;
 pub use diagnostics::*;
 #[cfg(feature = "index")]
 pub use index::*;
+#[cfg(feature = "media-menu")]
+mod media_menu;
+#[cfg(feature = "media-menu")]
+pub use media_menu::*;
 
 #[cfg(feature = "manifest")]
 mod catalog;

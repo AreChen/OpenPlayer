@@ -1,8 +1,10 @@
-use std::{cmp::Reverse, collections::BTreeSet, fs::Metadata, path::PathBuf, time::SystemTime};
+use std::{cmp::Reverse, collections::HashMap, fs::Metadata, path::PathBuf, time::SystemTime};
 
 use gpui::SharedString;
 
-use super::{QuickOpenMode, is_dot_named, is_supported_media_path, previews::is_video_file};
+use super::{
+    MediaSelection, QuickOpenMode, is_dot_named, is_supported_media_path, previews::is_video_file,
+};
 use crate::{
     media_paths::{
         natural_name_key,
@@ -43,6 +45,9 @@ pub(super) struct Entry {
     pub(super) kind: EntryKind,
     modified: Option<SystemTime>,
     pub(super) size: Option<u64>,
+    // Only explicit favorite lookups can set this. A cached directory row
+    // without metadata is still a normal entry.
+    pub(super) unavailable: bool,
 }
 
 impl Entry {
@@ -57,11 +62,21 @@ impl Entry {
             path,
             name,
             kind,
+            unavailable: false,
             modified: metadata.as_ref().and_then(|data| data.modified().ok()),
             size: metadata
                 .filter(|data| data.is_file())
                 .map(|data| data.len()),
         }
+    }
+
+    pub(super) fn favorite(path: PathBuf) -> Self {
+        let kind = file_kind(&path);
+        let metadata = std::fs::metadata(&path).ok().filter(|meta| meta.is_file());
+        let unavailable = metadata.is_none();
+        let mut entry = Self::new(path, kind, metadata);
+        entry.unavailable = unavailable;
+        entry
     }
 }
 
@@ -85,7 +100,9 @@ impl Filter {
 
     pub(super) fn includes(self, kind: EntryKind) -> bool {
         if self.mode == QuickOpenMode::AppendFolder {
-            return kind == EntryKind::Folder;
+            // Folder import ignores the file picker's category and media-only
+            // switches. Show navigable folders plus the files it can import.
+            return kind == EntryKind::Folder || kind.is_media();
         }
         if kind == EntryKind::Folder {
             return !self.only_media;
@@ -96,6 +113,10 @@ impl Filter {
             Category::Audio => kind == EntryKind::Audio,
             Category::Folders => false,
         }
+    }
+
+    pub(super) fn selectable(self, entry: &Entry) -> bool {
+        self.mode != QuickOpenMode::AppendFolder && !entry.unavailable && entry.kind.is_media()
     }
 }
 
@@ -154,22 +175,64 @@ impl Listing {
         self.visible.extend(start..self.entries.len());
     }
 
-    pub(super) fn remap_selection(&self, sorted: &Self, selected: &mut BTreeSet<usize>) {
-        if selected.is_empty() {
+    pub(super) fn media_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        (0..self.len()).filter(|&i| {
+            self.get(i)
+                .is_some_and(|entry| self.filter.selectable(entry))
+        })
+    }
+
+    pub(super) fn selected_paths<'a>(
+        &'a self,
+        selection: &'a MediaSelection<usize>,
+    ) -> impl Iterator<Item = &'a PathBuf> {
+        selection.indices().filter_map(|i| {
+            let entry = self.get(i)?;
+            self.filter.selectable(entry).then_some(&entry.path)
+        })
+    }
+
+    pub(super) fn media_step(
+        &self,
+        focus: Option<usize>,
+        forward: bool,
+        step: usize,
+    ) -> Option<usize> {
+        let media = |&i: &usize| self.get(i).is_some_and(|e| self.filter.selectable(e));
+        let Some(from) = focus.filter(media) else {
+            return if forward {
+                self.media_indices().next()
+            } else {
+                self.media_indices().next_back()
+            };
+        };
+        // Up/down keep the current column if possible. A partial last row,
+        // folders or unsupported files can put the target outside the media.
+        if forward {
+            let target = (from + step).min(self.len() - 1);
+            (target..self.len())
+                .find(media)
+                .or_else(|| (from..target).rev().find(media))
+        } else {
+            let target = from.saturating_sub(step);
+            (0..=target)
+                .rev()
+                .find(media)
+                .or_else(|| (target + 1..=from).find(media))
+        }
+    }
+
+    pub(super) fn remap_selection(&self, sorted: &Self, selected: &mut MediaSelection<usize>) {
+        if selected.is_empty() && selected.focus().is_none() {
             return;
         }
-        let paths: BTreeSet<_> = selected
-            .iter()
-            .filter_map(|&i| self.get(i))
-            .map(|e| &e.path)
+        let by_path: HashMap<_, _> = sorted
+            .range(0, sorted.len())
+            .enumerate()
+            .filter(|(_, entry)| sorted.filter.selectable(entry))
+            .map(|(i, entry)| (&entry.path, i))
             .collect();
-        selected.clear();
-        selected.extend(
-            sorted
-                .range(0, sorted.len())
-                .enumerate()
-                .filter_map(|(i, e)| paths.contains(&e.path).then_some(i)),
-        );
+        selected.remap(|i| by_path.get(&self.get(i)?.path).copied());
     }
 
     pub(super) fn all(&self) -> &[Entry] {
@@ -282,6 +345,67 @@ pub(super) fn sort_entries(entries: &mut [Entry], sort: Sort) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_selection_excludes_directories_hidden_files_and_non_media() {
+        let sort = Sort::default();
+        let filter = Filter::new(QuickOpenMode::Open, BrowserOptions::default());
+        let mut listing = Listing::new(
+            vec![
+                Entry::new("a.mp4".into(), EntryKind::Video, None),
+                Entry::new("b.txt".into(), EntryKind::Other, None),
+                Entry::new("c.wav".into(), EntryKind::Audio, None),
+                Entry::new("d.mp4".into(), EntryKind::Video, None),
+                Entry::new("folder".into(), EntryKind::Folder, None),
+            ],
+            sort,
+            filter,
+        );
+        assert_eq!(listing.media_indices().collect::<Vec<_>>(), [1, 3, 4]);
+        assert_eq!(listing.media_step(None, true, 3), Some(1));
+        assert_eq!(listing.media_step(Some(1), true, 1), Some(3));
+        assert_eq!(listing.media_step(Some(4), false, 3), Some(1));
+        assert_eq!(listing.media_step(Some(3), true, 3), Some(4));
+        let mut selected = MediaSelection::default();
+        selected.select(4);
+        selected.extend_to(1, listing.media_indices(), false);
+        assert_eq!(
+            listing.selected_paths(&selected).collect::<Vec<_>>(),
+            ["a.mp4", "c.wav", "d.mp4"].map(std::path::Path::new)
+        );
+        listing.apply(
+            sort,
+            Filter {
+                category: Category::Video,
+                ..filter
+            },
+        );
+        selected.select_all(listing.media_indices());
+        assert_eq!(
+            listing.selected_paths(&selected).collect::<Vec<_>>(),
+            ["a.mp4", "d.mp4"].map(std::path::Path::new)
+        );
+        listing.apply(
+            sort,
+            Filter {
+                mode: QuickOpenMode::AppendFolder,
+                category: Category::Folders,
+                only_media: true,
+                ..filter
+            },
+        );
+        assert_eq!(
+            listing
+                .range(0, listing.len())
+                .map(|e| e.name.as_ref())
+                .collect::<Vec<_>>(),
+            ["folder", "a.mp4", "c.wav", "d.mp4"]
+        );
+        assert!(listing.media_step(None, true, 1).is_none());
+        assert!(listing.selected_paths(&selected).next().is_none());
+        selected.select_all(listing.media_indices());
+        assert!(selected.is_empty());
+    }
 
     #[test]
     fn sorts_numbered_names_naturally_and_keeps_folders_first_in_both_directions() {

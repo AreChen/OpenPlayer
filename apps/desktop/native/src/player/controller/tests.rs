@@ -43,6 +43,66 @@ fn media_favorite_index_follows_toggles_and_profile_reload() -> Result<()> {
 }
 
 #[test]
+fn bulk_favorites_preserve_visible_order_and_ignore_duplicate_queue_entries() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path();
+    let [a, b, c] = ["3.mp4", "12.mkv", "8.webm"].map(|name| root.join(name));
+    let mut player = test_controller(root)?;
+    player.set_media_favorites(vec![c.clone()], true);
+    assert!(player.is_media_favorite(&c));
+    player.set_media_favorites(
+        vec![
+            b.clone(),
+            c.clone(),
+            b.clone(),
+            a.clone(),
+            root.join("note.txt"),
+            "relative.mp4".into(),
+        ],
+        true,
+    );
+    assert_eq!(player.favorite_media(), [c.clone(), b.clone(), a.clone()]);
+    assert!(player.is_media_favorite(&a));
+    player.set_media_favorites(vec![b.clone(), c, b.clone()], false);
+    assert!(!player.is_media_favorite(&b));
+    drop(player);
+    assert_eq!(test_controller(root)?.favorite_media(), [a]);
+    Ok(())
+}
+
+#[test]
+fn favorite_relocation_is_atomic_and_preserves_order_after_reload() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let root = profile.path();
+    let [a, b, c, d, e] =
+        ["a.mp4", "offline.mkv", "c.wav", "new.mov", "new.wav"].map(|name| root.join(name));
+    let mut player = test_controller(root)?;
+    let saved = vec![a.clone(), b.clone(), c.clone()];
+    player.set_media_favorites(saved.clone(), true);
+    for conflict in [
+        root.join("OFFLINE.MKV"),
+        root.join("new.MOV"),
+        root.join("notes.txt"),
+    ] {
+        assert!(!player.relocate_media_favorites(&[(a.clone(), d.clone()), (c.clone(), conflict)]));
+    }
+    assert!(
+        !player.relocate_media_favorites(&[
+            (a.clone(), d.clone()),
+            (root.join("gone.wav"), e.clone())
+        ])
+    );
+    assert_eq!(player.favorite_media(), saved);
+    assert!(player.relocate_media_favorites(&[(c.clone(), e.clone()), (a.clone(), d.clone())]));
+    assert!(!player.is_media_favorite(&a));
+    assert!(!player.is_media_favorite(&c));
+    assert!(player.is_media_favorite(&d));
+    drop(player);
+    assert_eq!(test_controller(root)?.favorite_media(), [d, b, e]);
+    Ok(())
+}
+
+#[test]
 fn media_errors_show_localized_guidance_instead_of_raw_mpv_codes() -> Result<()> {
     use crate::player::locale::{LANGUAGES, label};
     use libmpv2::{Error::Raw, mpv_error};
@@ -372,6 +432,92 @@ fn edits_preserve_playing_identity_navigation_and_private_preferences() -> Resul
     let c = test_controller(profile.path())?;
     assert!(c.ui.shuffle);
     assert_eq!(c.ui.loop_mode, "all");
+    Ok(())
+}
+
+#[test]
+fn playlist_drop_keeps_an_idle_queue_stopped() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let path = |s: &str| profile.path().join(s).to_string_lossy().into_owned();
+    let generation = c.media_generation();
+    c.enqueue_ordered(vec![path("b.mp4"), path("a.mp4")]);
+    let ids = c.snapshot().queue_ids.clone();
+    c.enqueue_ordered(vec![path("a.mp4")]);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids, c.snapshot().queue_ids);
+    assert_eq!(generation, c.media_generation());
+    assert!(c.current.is_none() && !c.ui.playing && !c.ui.loading);
+    Ok(())
+}
+
+#[test]
+fn bulk_queue_edits_refresh_once_without_restarting_playback() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let files = (0..5)
+        .map(|i| {
+            profile
+                .path()
+                .join(format!("{i}.mp4"))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    c.open_ordered(files, false)?;
+    let before = c.snapshot();
+    let ids = &before.queue_ids;
+    let generation = c.media_generation();
+    assert!(c.move_queue_items(&[ids[2], ids[0]], ids[3]));
+    assert_eq!(c.queue_revision(), before.queue_revision + 1);
+    assert_eq!(c.queue_ids(), [1, 3, 0, 2, 4].map(|i| ids[i]));
+    assert_eq!(c.ui.queue_id(), before.queue_id());
+    assert!(!c.move_queue_items(&[ids[2], ids[0]], ids[0]));
+    assert!(c.remove_queue_items(&[ids[1], ids[4]])?);
+    assert!(!c.remove_queue_items(&[ids[1], ids[4]])?);
+    assert_eq!(c.queue_revision(), before.queue_revision + 2);
+    assert_eq!(c.queue_ids(), [ids[3], ids[0], ids[2]]);
+    assert_eq!(c.ui.queue_id(), before.queue_id());
+    assert_eq!(c.ui.upcoming.as_ref(), [2]);
+    assert_eq!(c.media_generation(), generation);
+    assert!(c.remove_queue_items(&[ids[0], ids[2]])?);
+    assert_eq!(c.media_generation(), generation + 1);
+    assert_eq!(c.ui.queue_id(), Some(ids[3]));
+    assert_eq!(c.current.as_ref().unwrap().name, "3.mp4");
+    assert!(c.remove_queue_items(&[ids[3]])?);
+    assert_eq!(c.media_generation(), generation + 2);
+    assert!(!c.has_queue() && c.current.is_none());
+    assert!(!c.ui.playing && !c.ui.loading);
+    Ok(())
+}
+
+#[test]
+fn replacing_the_highlighted_row_respects_pause_and_stop() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let mut c = test_controller(profile.path())?;
+    let files = (0..3)
+        .map(|i| {
+            profile
+                .path()
+                .join(format!("{i}.mp4"))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    c.open_ordered(files, false)?;
+    let ids = c.ui.queue_ids.clone();
+    c.ui.loaded = true;
+    c.ui.loading = false;
+    c.ui.playing = false;
+    assert!(c.remove_queue_items(&[ids[0]])?);
+    assert_eq!(c.ui.queue_id(), Some(ids[1]));
+    assert!(c.resume_paused);
+    c.execute(PlaybackCommand::Stop)?;
+    let generation = c.media_generation();
+    assert!(c.remove_queue_items(&[ids[1]])?);
+    assert_eq!(c.ui.queue_id(), Some(ids[2]));
+    assert_eq!(c.media_generation(), generation);
+    assert!(c.current.is_none() && !c.ui.playing && !c.ui.loading);
     Ok(())
 }
 

@@ -9,6 +9,9 @@ authors.workspace = true
 [lib]
 name = "openplayer_desktop_lib"
 
+[features]
+snap-store = ["openplayer-isolation/snap-store"]
+
 [dependencies]
 openplayer-catalog = { path = "../../../crates/openplayer-catalog" }
 openplayer-tasks = { path = "../../../crates/openplayer-tasks" }
@@ -27,7 +30,7 @@ openplayer-renderer = { path = "../../../crates/openplayer-renderer" }
 openplayer-backend-mpv = { path = "../../../crates/openplayer-backend-mpv" }
 openplayer-core = { path = "../../../crates/openplayer-core" }
 openplayer-media = { path = "../../../crates/openplayer-media" }
-openplayer-plugin-sdk = { path = "../../../crates/openplayer-plugin-sdk", features = ["confirm-button", "queue", "index", "host-operations", "diagnostics"] }
+openplayer-plugin-sdk = { path = "../../../crates/openplayer-plugin-sdk", features = ["confirm-button", "queue", "index", "host-operations", "diagnostics", "media-menu"] }
 fastrand = "2"
 dirs = "7"
 anyhow = "1"

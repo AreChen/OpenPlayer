@@ -2,7 +2,7 @@
 
 [简体中文](roadmap.zh-CN.md) · [Current architecture and builds](README.md) · [4.4.0 plan](roadmap-4.4.md) · [Plugin SDK](../plugins/native-sdk.md) · [Regression checks](regression-checks.md)
 
-**[4.3.0](../releases/v4.3.0.md) is the released baseline. [4.4.0](roadmap-4.4.md) is under local candidate testing.** The player, SDK and plugins have independent versions. OpenPlayer 4.3.0 supports [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml) and API 2 and API 3 packages.
+**[4.4.0](../releases/v4.4.0.md) is available.** The player, SDK and plugins have independent versions. [Rust SDK 3.11.0](../../crates/openplayer-plugin-sdk/Cargo.toml) retains compatibility with API 2 and API 3 plugins.
 
 ## Shipped in 4.x
 
@@ -12,20 +12,21 @@
 | [4.1.0](../releases/v4.1.0.md) | Smaller resident caches on Windows and GPU scaling and color conversion for eligible local playback on Mac and Linux | Support depends on hardware, drivers and packaging. Software fallback remains available |
 | [4.2.0](../releases/v4.2.0.md) | Combine playback order and end behavior. Let authorized plugins and AI clients manage the queue | Private playback blocks external queue reads and writes |
 | [4.3.0](../releases/v4.3.0.md) | Faster feedback during repeated seeks, faster startup and resume, direct surface sampling on Mac and layout reuse on Linux | History and library reads use separate paths. Reopening the library still loads the full index |
+| [4.4.0](../releases/v4.4.0.md) | Paged library reads, shared seek scheduling and background performance sampling | See [measurements and limits](../../tools/benchmarks/4.4.0.md) for tested scenarios |
 
-## 4.4.0 candidate checks
+## 4.4.0 validation and distribution
 
 [Measurements and limits](../../tools/benchmarks/4.4.0.md) · [SDK preview](../plugins/sdk-3.11-plan.md) · [Store assets](../store/windows/README.md)
 
-The 4.4 priority is installation and updates through software stores on Windows and Linux. Validate both channels alongside the existing 4.x core work. Keep GitHub downloads and updates available.
+Microsoft Store manages updates for its Windows package. Direct downloads and updates remain available through GitHub, including AppImage and .deb for Linux.
 
 ```mermaid
 flowchart TD
     A["4.3.0 baseline and regression fixtures"] --> B["Move seek decisions into core"]
     A --> J["Identify the package and its update source"]
     J --> K["Windows · Microsoft Store MSIX"]
-    J --> L["Linux · Flatpak media subsandbox"]
-    K --> M["Test each package and update, capture screenshots and submit separately"]
+    J --> L["Linux · AppImage / .deb"]
+    K --> M["Verify installation and updates within each channel"]
     L --> M
     A --> C["Shared frame metrics and monitor overhead"]
     A --> D["SDK grants, compatibility and cancellation"]
@@ -39,11 +40,12 @@ flowchart TD
     F --> I
     G --> I
     H --> I
+    M --> I
 ```
 
 | Area | Question to answer |
 | --- | --- |
-| [Windows and Linux stores](roadmap-4.4.md#6-windows-and-linux-store-rollout) | Can each store install, play in isolation and deliver an update? Can direct installations update and uninstall independently? |
+| [Distribution](roadmap-4.4.md#6-distribution) | Can the Windows Store package install and update independently? Do both Linux formats preserve media isolation and update in place? |
 | Playback core | Does the same input trace produce the same target in headless tests and on all three desktops? |
 | Plugin actions | Can an independent package use its own ID to perform the same authorized action as an official plugin? |
 | Shared indexing | Can the library and a different kind of plugin read only what their first page needs and rebuild their indexes independently? |

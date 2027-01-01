@@ -76,6 +76,13 @@ impl PlayerView {
             && (self.ui.playing, self.ui.advancing) != (state.playing, state.advancing)
     }
 
+    pub(super) fn monitor_background(&self) -> gpui::Rgba {
+        gpui::Rgba {
+            a: self.ui.monitor_opacity as f32,
+            ..self.palette.playback_panel
+        }
+    }
+
     pub(super) fn performance_monitor(&self, window: &Window) -> Div {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 32.).clamp(0., 436.);
@@ -124,7 +131,9 @@ impl PlayerView {
             .rounded(px(11.))
             .border_1()
             .border_color(p.line)
-            .map(|panel| crate::player::widgets::chrome_fill(panel, p.transport, window))
+            .map(|panel| {
+                crate::player::widgets::chrome_fill(panel, self.monitor_background(), window)
+            })
             .p_3()
             .text_color(p.text)
             .text_size(px(if compact { 11. } else { 12. }))

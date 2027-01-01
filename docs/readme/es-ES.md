@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="Sitio de OpenPlayer · City of Glass al atardecer" width="100%"></a>
+  <a href="https://player.playones.com/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/assets/readme/openplayer-cinema.webp"><img src="../../docs/assets/readme/openplayer-cinema.gif" alt="Sitio de OpenPlayer · City of Glass al atardecer" width="100%"></picture></a>
 </p>
 
 <p align="center">
-  <strong>OpenPlayer es un reproductor de vídeo y audio de código abierto para Windows, macOS y Linux.</strong>
+  <strong>OpenPlayer es un reproductor multimedia de código abierto con IA nativa para Windows, Mac y Linux. Lo diseñamos para ofrecer un alto rendimiento, cuidar la seguridad y facilitar el uso de extensiones.</strong>
 </p>
 
 <p align="center">
@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/Descargar-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Descargar"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
   <a href="https://player.playones.com/"><img src="https://img.shields.io/badge/Web-292436?style=for-the-badge&amp;logo=homepage&amp;logoColor=white" alt="Web"></a>
   <a href="https://github.com/AreChen/openplayer-plugins"><img src="https://img.shields.io/badge/Plugins-292436?style=for-the-badge&amp;logo=webassembly&amp;logoColor=white" alt="Plugins"></a>
   <a href="../../docs/architecture/README.md"><img src="https://img.shields.io/badge/Documentaci%C3%B3n-292436?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="Documentación"></a>
@@ -34,21 +35,21 @@
   <a href="../../docs/readme/de-DE.md"><img src="https://img.shields.io/badge/Deutsch-494458?style=flat" alt="Deutsch" height="24"></a>
 </p>
 
-## Funciones principales
+## ¿Por qué hacemos OpenPlayer?
 
-| Función | Qué puedes hacer |
-| --- | --- |
-| **Reproducción nativa** | Reproduce archivos MP4, MKV y WebM con libmpv en una interfaz nativa creada con Rust y GPUI Fast. Carga subtítulos externos, previsualiza escenas en la barra de progreso y avanza fotograma a fotograma. |
-| **Reproducción aislada** | Desde la versión 4.0, Windows, macOS y Linux usan por defecto procesos con permisos limitados para la vista previa y la reproducción local. |
-| **Calidad de imagen** | Disfruta de HDR en Windows. Con hardware compatible, genera fotogramas con LSFG4 o XeFG y mejora la imagen con DLSS NR. |
-| **Biblioteca** | Instala el plugin de biblioteca para explorar carpetas locales, Jellyfin, OpenList y WebDAV. Retoma el episodio donde lo dejaste. |
-| **Extensiones** | Añade IPTV, grabación o exportación de clips. También puedes crear herramientas con Rust y WebAssembly. |
-| **Control con IA** | Conecta un asistente por MCP para buscar en los subtítulos, ordenar listas y controlar cada ventana por separado. |
-| **Vista múltiple** | Ve hasta 16 vídeos y emisiones a la vez. Haz clic en un vídeo para escuchar su audio y doble clic para ampliarlo o restaurarlo. |
+Empezamos por curiosidad. Queríamos aprender cómo funciona un reproductor y, entre prueba y prueba, decidimos crear uno que nos apeteciera usar a diario.
 
-## Capturas de pantalla
+**A nadie le gusta esperar.** Si vuelves cinco segundos atrás porque se te ha escapado una frase, quieres oírla enseguida. Por eso trabajamos para que los vídeos se abran rápido, se reproduzcan con fluidez y respondan al instante al avanzar o retroceder.
 
-![OpenPlayer reproduce Above the Clouds con la lista de reproducción y la barra de progreso visibles](../../docs/assets/readme/openplayer-playlist.webp)
+**Una protección más para tus archivos.** Hasta para mostrar una miniatura hay que leer el vídeo. Desde la versión 4.0, la reproducción y las vistas previas de archivos locales se ejecutan por defecto en procesos independientes con permisos limitados. Así reducimos el impacto de un fallo, aunque no podemos garantizar que el archivo sea seguro.
+
+**A tu manera.** Quédate con lo básico, añade un plugin o pide a la IA que te ayude a crear uno. Seguimos aprendiendo. [Cuéntanos qué echas en falta](https://github.com/AreChen/OpenPlayer/issues) o [ayúdanos a hacerlo realidad](../../CONTRIBUTING.md).
+
+## Descubre OpenPlayer
+
+[![OpenPlayer reproduce Light Years con la lista de reproducción abierta](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
+
+[▶ Ver el vídeo de presentación de OpenPlayer · 38 segundos](../../docs/assets/readme/openplayer-film.mp4)
 
 <details>
 <summary>Ver el explorador con carpetas y vistas previas de los vídeos</summary>
@@ -56,35 +57,6 @@
 ![Ver el explorador con carpetas y vistas previas de los vídeos](../../docs/assets/readme/media-browser.webp)
 
 </details>
-
-## ¿Por qué aislar también las miniaturas?
-
-Con solo abrir una carpeta, el decodificador puede leer un vídeo para generar una miniatura. OpenPlayer entrega el archivo en modo de solo lectura y limita el acceso del proceso en caso de fallo. La reproducción puede empezar sin analizar todo el archivo. El aislamiento no garantiza que un archivo sea seguro. Las transmisiones de red y los propios complementos quedan fuera de su alcance.
-
-Windows comparte texturas D3D11. En Mac y Linux el renderizado y los controles de reproducción funcionan por separado para evitar que una orden lenta retrase el siguiente fotograma. Al reproducir el mismo vídeo 1080p30 en el mismo equipo con Linux, OpenPlayer 4.0.0 usó alrededor de un 49 % menos de CPU que la versión 3.10.5. El resultado depende del equipo y los controladores.
-
-[Protección, pruebas de rendimiento y actualización](../releases/v4.0.0.md)
-
-## Descargar
-
-<p align="center">
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/Descargar_la_%C3%BAltima_versi%C3%B3n-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Descargar la última versión"></a>
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
-</p>
-
-En la sección **Assets** de la página de la versión, elige el instalador según el final del nombre del archivo.
-
-- **Windows x64** · `x64-setup.exe`
-- **macOS** · Apple Silicon `arm64.dmg`
-- **Linux x64** · `amd64.deb` · `amd64.AppImage`
-
-Para actualizar desde 3.x, usa el instalador completo. Linux requiere bubblewrap 0.8 o posterior, incluso con AppImage.
-
-Las imágenes de disco para macOS llevan una firma ad hoc y no están notarizadas por Apple.
-
-Busca actualizaciones en **Ajustes → Acerca de**. En Windows, si coincide el hash de libmpv, se selecciona «Actualización ligera». En macOS y Linux se descarga el paquete completo.
-
-Ya puedes descargar e instalar OpenPlayer directamente desde GitHub. Tenemos previsto publicarlo en Microsoft Store (Windows) y Flathub (Flatpak para Linux), pero aún no está disponible en estas tiendas. Esas versiones se actualizarán desde la tienda o el centro de software.
 
 ## Ecosistema de plugins
 

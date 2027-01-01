@@ -1,8 +1,10 @@
 # Rust plugin SDK 3
 
+[SDK 3.12 shared media menus](media-menu-3.12.md) let a Wasm action receive the paths of one or more selected files from the browser or playlist after user approval.
+
 [Marketplace submission, preview images and the host-managed cache](marketplace.md) · [SDK 3.11 proposal](sdk-3.11-plan.md)
 
-OpenPlayer 4.3.0 ships with [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml) and accepts API 2 and API 3. Keep the lowest host version that provides the capabilities a package actually uses. No plugin rebuild is needed to opt into [Windows media isolation](../architecture/windows-isolation.md). The existing native video ABI remains available in the effects process.
+OpenPlayer 4.5.0 uses [Rust SDK 3.12.0](../../crates/openplayer-plugin-sdk/Cargo.toml) and accepts API 2 and API 3. Keep the lowest host version that provides the capabilities a package actually uses. No plugin rebuild is needed to opt into [Windows media isolation](../architecture/windows-isolation.md). The existing native video ABI remains available in the effects process.
 
 For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
@@ -12,7 +14,7 @@ The SDK crate in OpenPlayer 3.6.0 uses [GPL-3.0-only](../../LICENSE), as does th
 
 ## Platform compatibility
 
-Since OpenPlayer 3.6, API 2 and API 3 manifests accept an optional `platforms` array. The table lists recognized manifest values. OpenPlayer 4.3.0 distributes desktop builds for `windows-x64`, `macos-arm64` and `linux-x64`. Use each target at most once, with the exact spelling shown below.
+Since OpenPlayer 3.6, API 2 and API 3 manifests accept an optional `platforms` array. The table lists recognized manifest values. OpenPlayer 4.5.0 distributes desktop builds for `windows-x64`, `macos-arm64` and `linux-x64`. Use each target at most once, with the exact spelling shown below.
 
 | OS | x64 | ARM64 |
 | --- | --- | --- |

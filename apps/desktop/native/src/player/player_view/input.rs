@@ -49,6 +49,25 @@ pub(super) fn track_leave_after_click(window: &Window) {
 }
 
 impl PlayerView {
+    /// Dismiss the transport layer only. Dialogs and plugin workspaces own
+    /// their own input, including confirmation of any unsaved changes.
+    pub(in crate::player) fn dismiss_temporary_panels(&mut self, cx: &mut Context<Self>) -> bool {
+        let popup = self.close_playback_control_popup() | self.playlist_ui.close_popup();
+        let keep = self.playlist_ui.pinned;
+        let native = self.ui.panel.is_some() || (self.ui.playlist && !keep);
+        if native || popup {
+            // Don't let dismissal pair with a prior press or pause on release.
+            self.cancel_click();
+            if native {
+                self.controller.dismiss_playback_panels(keep);
+                self.after_command(cx);
+            } else {
+                cx.notify();
+            }
+        }
+        native || popup
+    }
+
     pub(super) fn pointer_down(
         &mut self,
         event: &MouseDownEvent,
@@ -61,13 +80,21 @@ impl PlayerView {
             return;
         }
         if self.ui.context.is_some() {
+            self.cancel_click();
             self.send("closeContext", Value::Null, cx);
             return;
         }
-        if self.close_playback_control_popup() {
-            self.drag_origin = None;
-            self.last_stage_click = None;
-            cx.notify();
+        if self.saved_picker_open() {
+            self.cancel_click();
+            self.close_saved_picker(window, cx);
+            return;
+        }
+        if self.dismiss_temporary_panels(cx) {
+            self.drag_origin = (!window.is_fullscreen()).then_some(event.position);
+            return;
+        }
+        if window.default_prevented() {
+            self.cancel_click();
             return;
         }
         // A second press may become a window drag. Do not let a pending
@@ -363,6 +390,15 @@ impl PlayerView {
             }
             return;
         }
+        if self.quick_open.is_none() && self.ui.context.is_none() && self.saved_picker.is_some() {
+            match key.as_str() {
+                "escape" => self.close_saved_picker(window, cx),
+                "enter" => self.save_named(false, window, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.quick_open.is_none()
             && self.ui.context.is_none()
             && (self.player_field_key(event, window, cx)
@@ -424,18 +460,27 @@ impl PlayerView {
                 return;
             }
         }
+        if (key == "escape" && event.is_held) || self.playlist_selection_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
+            cx.stop_propagation();
             if self.ui.context.is_some() {
                 self.send("closeContext", Value::Null, cx);
             } else if self.ui.stream.is_some() {
                 self.send("closeNetworkStream", Value::Null, cx);
             } else if self.has_playback_control_popup() {
                 self.close_playback_control_popup();
-            } else if !self.playlist_ui.close_popup()
-                && !self.close_track_plugin(cx)
-                && window.is_fullscreen()
-            {
-                self.toggle_fullscreen(window, cx);
+            } else if !self.playlist_ui.close_popup() && !self.close_track_plugin(cx) {
+                if self.ui.panel.is_some() {
+                    self.controller.dismiss_playback_panels(self.ui.playlist);
+                    self.after_command(cx);
+                } else if self.ui.playlist {
+                    self.send("togglePlaylist", Value::Null, cx);
+                } else if window.is_fullscreen() {
+                    self.toggle_fullscreen(window, cx);
+                }
             }
             self.activity(cx);
             cx.notify();

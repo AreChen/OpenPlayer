@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer 官網 · 暮色中的《玻璃之城》" width="100%"></a>
+  <a href="https://player.playones.com/"><picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/assets/readme/openplayer-cinema.webp"><img src="../../docs/assets/readme/openplayer-cinema.gif" alt="OpenPlayer 官網 · 暮色中的《玻璃之城》" width="100%"></picture></a>
 </p>
 
 <p align="center">
-  <strong>OpenPlayer 是一款支援 Windows、macOS 和 Linux 的開放原始碼影音播放器。</strong>
+  <strong>OpenPlayer 是一款高效能、AI 原生的開放原始碼影音播放器，重視安全與擴充性，支援 Windows、Mac 和 Linux。</strong>
 </p>
 
 <p align="center">
@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BC%89-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下載"></a>
+  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
   <a href="https://player.playones.com/"><img src="https://img.shields.io/badge/%E5%AE%98%E7%B6%B2-292436?style=for-the-badge&amp;logo=homepage&amp;logoColor=white" alt="官網"></a>
   <a href="https://github.com/AreChen/openplayer-plugins"><img src="https://img.shields.io/badge/%E5%A4%96%E6%8E%9B-292436?style=for-the-badge&amp;logo=webassembly&amp;logoColor=white" alt="外掛"></a>
   <a href="../../docs/architecture/README.md"><img src="https://img.shields.io/badge/%E8%AA%AA%E6%98%8E%E6%96%87%E4%BB%B6-292436?style=for-the-badge&amp;logo=readthedocs&amp;logoColor=white" alt="說明文件"></a>
@@ -34,21 +35,21 @@
   <a href="../../docs/readme/de-DE.md"><img src="https://img.shields.io/badge/Deutsch-494458?style=flat" alt="Deutsch" height="24"></a>
 </p>
 
-## 主要功能
+## 為什麼做 OpenPlayer？
 
-| 功能 | 使用情境 |
-| --- | --- |
-| **原生播放** | 以 Rust 與 GPUI Fast 打造原生介面，透過 libmpv 播放 MP4、MKV、WebM 等格式。可載入外掛字幕、在進度列預覽畫面，或逐格查看細節。 |
-| **沙盒播放** | 從 4.0 起，Windows、macOS 和 Linux 預設在權限受限的處理程序中預覽及播放本機媒體。 |
-| **畫質增強** | Windows 支援 HDR 輸出。在相容的硬體上，可使用 LSFG4 或 XeFG 補幀，並透過 DLSS NR 提升畫質。 |
-| **媒體管理** | 安裝媒體庫外掛後，瀏覽本機資料夾、Jellyfin、OpenList 和 WebDAV，從上次中斷處繼續觀看。 |
-| **擴充功能** | 選裝 IPTV、錄影與片段匯出等外掛，也能用 Rust 和 WebAssembly 開發自己的工具。 |
-| **AI 控制** | 透過 MCP 連接助理，搜尋字幕、整理播放清單，或分別控制多個播放視窗。 |
-| **多路播放** | 同時觀看最多 16 路影片和直播。按一下切換音訊來源，按兩下放大或還原。 |
+一開始，我們只是想弄懂影音播放器是怎麼運作的。一邊學、一邊試，漸漸就想做出一款自己每天都想用的播放器。
 
-## 介面預覽
+**少等一下。** 沒聽清楚一句台詞，往回拉五秒，就想馬上聽到。我們一直在想辦法讓影片開得更快、快轉更順手、播放更流暢。
 
-![OpenPlayer 播放《雲端之上》，右側展開播放清單，底部顯示進度列](../../docs/assets/readme/openplayer-playlist.webp)
+**多一層保護。** 就連顯示縮圖也得先讀取影片。從 4.0 起，本機播放和預覽預設由權限受限的獨立程序處理。即使讀取影片時出了問題，也能盡量保護電腦裡的其他檔案。這無法保證影片本身安全。
+
+**用起來合你心意。** 喜歡簡單，裝好就能用。想加點什麼，可以安裝外掛，也可以請 AI 幫你做一個。我們還在摸索，歡迎[分享想法](https://github.com/AreChen/OpenPlayer/issues)，也歡迎[一起動手](../../CONTRIBUTING.md)。
+
+## 看看 OpenPlayer
+
+[![OpenPlayer 正在播放《光年》，右側展開播放清單](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
+
+[▶ 觀看 OpenPlayer 介紹短片 · 38 秒](../../docs/assets/readme/openplayer-film.mp4)
 
 <details>
 <summary>展開查看檔案瀏覽器與影片預覽</summary>
@@ -56,35 +57,6 @@
 ![展開查看檔案瀏覽器與影片預覽](../../docs/assets/readme/media-browser.webp)
 
 </details>
-
-## 為什麼連縮圖也要隔離？
-
-開啟資料夾時，解碼器可能已在讀取影片以產生縮圖。OpenPlayer 將媒體的唯讀存取權交給受限的處理程序，減少解碼器出錯時能存取的資源，也不必等整個檔案掃描完才播放。沙盒無法保證檔案安全，網路串流和外掛程式本身也不在保護範圍內。
-
-Windows 透過 D3D11 共用紋理。Mac 和 Linux 將繪圖與播放控制分開，避免耗時的播放指令延誤下一幀。在同一台 Linux 電腦上播放同一段 1080p30 影片時，OpenPlayer 4.0.0 的 CPU 使用率比 3.10.5 低約 49%。實際效果視硬體與驅動程式而定。
-
-[隔離範圍、效能實測與升級說明](../releases/v4.0.0.md)
-
-## 下載
-
-<p align="center">
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BC%89%E6%9C%80%E6%96%B0%E7%89%88-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下載最新版"></a>
-  <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
-</p>
-
-在發行頁面的 **Assets** 中，依檔名結尾選擇安裝套件。
-
-- **Windows x64** · `x64-setup.exe`
-- **macOS** · Apple Silicon `arm64.dmg`
-- **Linux x64** · `amd64.deb` · `amd64.AppImage`
-
-從 3.x 升級請下載完整安裝套件。Linux 需要 bubblewrap 0.8 以上版本，AppImage 也需要。
-
-macOS 安裝套件採用臨時簽署，尚未通過 Apple 公證。
-
-在 **設定 → 關於** 檢查更新。Windows 會在本機 libmpv 校驗值相符時自動選擇「輕量更新」。macOS 和 Linux 會下載完整套件。
-
-目前可從 GitHub 下載並直接安裝 OpenPlayer。Microsoft Store（Windows）和 Flathub（Linux 的 Flatpak 版）仍在規劃中，尚未上架。上架後，透過這些管道安裝的版本將由商店或軟體中心管理更新。
 
 ## 外掛生態系
 

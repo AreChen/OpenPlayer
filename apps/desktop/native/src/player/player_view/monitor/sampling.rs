@@ -65,7 +65,7 @@ fn worker_resident(pid: u32) -> Option<u64> {
 
 // bwrap can stay alive as a launcher and a reaper. Its RSS says nothing
 // about the codec. Follow just this child's single lineage, never search
-// other processes. Flatpak's portal may hide the actual worker entirely.
+// other processes.
 #[cfg(target_os = "linux")]
 fn worker_resident(mut pid: u32) -> Option<u64> {
     for _ in 0..4 {
@@ -76,7 +76,6 @@ fn worker_resident(mut pid: u32) -> Option<u64> {
                     std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok()?;
                 pid = only_child(&children)?;
             }
-            "flatpak-spawn" | "xdg-dbus-proxy" => return None,
             _ => {
                 let args = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
                 return args

@@ -1,0 +1,9 @@
+#!/bin/bash
+# Forward the application command to the connected gpu-2404 provider.
+provider="$SNAP/gpu-2404/bin/gpu-2404-provider-wrapper"
+if [[ ! -f "$provider" ]]; then
+    echo "Connect openplayer-ai:gpu-2404 to mesa-2404:gpu-2404." >&2
+    exit 1
+fi
+BASH_ARGV0="$provider"
+source "$provider"

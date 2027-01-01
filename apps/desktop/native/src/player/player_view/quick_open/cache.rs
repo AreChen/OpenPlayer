@@ -11,7 +11,7 @@ use std::{
     time::SystemTime,
 };
 
-use super::{Entry, EntryKind, Filter, Listing, QuickOpenMode, Sort, previews};
+use super::{Entry, EntryKind, Filter, Listing, Sort, previews};
 use crate::player::browser_options::SortBy;
 
 const DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
@@ -153,12 +153,9 @@ pub(super) struct DirectoryCache {
 }
 
 impl DirectoryCache {
-    pub(super) fn open(root: &Path, directory: &Path, sort: Sort, filter: Filter) -> Option<Self> {
+    pub(super) fn open(root: &Path, directory: &Path, sort: Sort) -> Option<Self> {
         // File contents can change without touching the parent directory.
-        if filter.mode == QuickOpenMode::AppendFolder
-            || needs_metadata(sort)
-            || !previews::local_directory(directory)
-        {
+        if needs_metadata(sort) || !previews::local_directory(directory) {
             return None;
         }
         let stamp = fs::metadata(directory).ok()?.modified().ok()?;
@@ -213,8 +210,42 @@ impl DirectoryCache {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BrowserOptions, scan_directory};
+    use super::super::{BrowserOptions, QuickOpenMode, scan_directory};
     use super::*;
+
+    #[test]
+    fn folder_picker_and_file_picker_share_the_full_listing_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("media");
+        let root = temp.path().join("cache");
+        fs::create_dir_all(dir.join("series")).unwrap();
+        fs::create_dir(dir.join(".hidden")).unwrap();
+        fs::write(dir.join("film.mp4"), []).unwrap();
+        fs::write(dir.join("song.wav"), []).unwrap();
+        for n in 0..MIN_ENTRIES {
+            fs::write(dir.join(format!("notes-{n}.txt")), []).unwrap();
+        }
+        let scan = |mode| {
+            let filter = Filter::new(mode, BrowserOptions::default());
+            scan_directory(&dir, Sort::default(), filter, Some(&root)).unwrap()
+        };
+        for cached in [false, true] {
+            let folders = scan(QuickOpenMode::AppendFolder);
+            assert_eq!(folders.from_cache, cached);
+            assert_eq!(
+                folders
+                    .range(0, folders.len())
+                    .map(|e| e.name.as_ref())
+                    .collect::<Vec<_>>(),
+                ["series", "film.mp4", "song.wav"]
+            );
+            assert_eq!(folders.media_indices().count(), 0);
+            let files = scan(QuickOpenMode::Open);
+            assert!(files.from_cache);
+            assert_eq!(files.len(), MIN_ENTRIES + 3);
+            assert_eq!(files.media_indices().count(), 2);
+        }
+    }
 
     #[test]
     fn warm_listing_reapplies_filters_and_rejects_changed_or_broken_data() {
@@ -232,7 +263,7 @@ mod tests {
         let scan = |filter| scan_directory(&dir, sort, filter, Some(&root)).unwrap();
         let first = scan(filter);
         assert_eq!(first.len(), MIN_ENTRIES + 1);
-        let cache = DirectoryCache::open(&root, &dir, sort, filter).unwrap();
+        let cache = DirectoryCache::open(&root, &dir, sort).unwrap();
         let warm = cache
             .read(
                 &dir,
@@ -256,8 +287,7 @@ mod tests {
                 Sort {
                     by: SortBy::Modified,
                     ..sort
-                },
-                filter
+                }
             )
             .is_none()
         );
@@ -274,7 +304,7 @@ mod tests {
         assert_eq!(scan(filter).len(), MIN_ENTRIES + 1);
         fs::rename(dir.join("Clip-1.mp4"), dir.join("new.wav")).unwrap();
         // Even if the filesystem timestamps have coarse granularity, reject a changed stamp.
-        let fresh = DirectoryCache::open(&root, &dir, sort, filter).unwrap();
+        let fresh = DirectoryCache::open(&root, &dir, sort).unwrap();
         if fresh.stamp != cache.stamp {
             let refreshed = scan(filter);
             assert!(!refreshed.from_cache);

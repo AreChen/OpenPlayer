@@ -104,6 +104,10 @@ pub enum ViewEvent {
         path: String,
         folder: bool,
     },
+    #[cfg(feature = "media-menu")]
+    MediaSelection {
+        selection: crate::MediaMenuSelection,
+    },
     Click {
         id: String,
     },
@@ -725,6 +729,13 @@ impl ViewResponse {
                         | crate::SessionCommand::Configure { .. }
                 })
             );
+        #[cfg(feature = "media-menu")]
+        if matches!(request.event, ViewEvent::MediaSelection { .. }) {
+            require(Permission::MediaSelection)?;
+            if self.command.is_some() || self.save.is_some() {
+                return Err("media menu actions require a subsequent click".into());
+            }
+        }
         let tool = matches!(request.event, ViewEvent::Tool { .. });
         if self.result.is_some() != tool {
             return Err("expected a result only for a tool event".into());

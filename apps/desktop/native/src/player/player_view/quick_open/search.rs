@@ -253,6 +253,7 @@ impl PlayerView {
                     task.detach();
                 }
                 let streamed = matches!(search.results, Some(DirectoryEntries::Ready(_)));
+                picker.marquee = None;
                 search.results = Some(match results {
                     Ok((mut entries, truncated)) => {
                         search.truncated = truncated;
@@ -262,7 +263,11 @@ impl PlayerView {
                         }
                         DirectoryEntries::Ready(entries)
                     }
-                    Err(_) => DirectoryEntries::Unreadable,
+                    Err(_) => {
+                        picker.selected.clear();
+                        picker.context = None;
+                        DirectoryEntries::Unreadable
+                    }
                 });
                 if !streamed {
                     picker.restart_listing_motion();
@@ -418,7 +423,8 @@ mod tests {
         let hit = |s: &str| Entry::new(s.into(), EntryKind::Video, None);
         progress.append(hit("z/movie.mp4"));
         partial.append_hits(progress.batch_since(0));
-        let mut selected = std::collections::BTreeSet::from([0]);
+        let mut selected = crate::player::media_selection::MediaSelection::default();
+        selected.select(0);
         progress.append(hit("a/movie.mp4"));
         partial.append_hits(progress.batch_since(partial.len()));
         assert_eq!(partial.len(), 2);
@@ -429,7 +435,8 @@ mod tests {
             filter,
         );
         partial.remap_selection(&sorted, &mut selected);
-        assert_eq!(selected, std::collections::BTreeSet::from([1]));
+        assert_eq!(selected.indices().collect::<Vec<_>>(), [1]);
+        assert_eq!(selected.focus(), Some(1));
     }
 
     #[test]
@@ -537,7 +544,10 @@ mod tests {
         );
         assert_eq!(
             names(QuickOpenMode::AppendFolder, "FILM family"),
-            [root.0.join("Nested").join("Family Film")]
+            [
+                root.0.join("Nested").join("Family Film"),
+                root.0.join("Nested").join("Family [Preview] Film.MP4")
+            ]
         );
         assert!(names(QuickOpenMode::Open, "openplayer-quick-search").is_empty());
         let progress = SearchProgress::default();

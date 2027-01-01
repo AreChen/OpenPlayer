@@ -305,33 +305,153 @@ impl PlaybackQueue {
         true
     }
 
-    /// Removing the active item requires an explicit playback decision.
-    pub fn remove(&mut self, index: usize) -> bool {
-        if index >= self.entries.len() || self.selected() == Some(index) {
+    /// Gather the selected rows in physical order. Drop before an earlier
+    /// target or after a later one, just like moving the first row alone.
+    pub fn move_items(&mut self, ids: &[u64], target: u64) -> bool {
+        if ids.is_empty() || ids.contains(&target) {
             return false;
         }
-        if let Some(at) = self.round.iter().position(|&i| i == index) {
-            if at < self.cursor {
-                self.cursor -= 1;
-            } else if at <= self.cursor + self.pinned {
-                self.pinned -= 1;
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        let Some(at) = self.ids.iter().position(|&id| id == target) else {
+            return false;
+        };
+        let after = self.ids[..at].iter().any(|id| selected.contains(id));
+        self.move_selected(selected, at + usize::from(after), None)
+    }
+
+    /// Insert at a gap in the original, visible order, preserving the order
+    /// of non-contiguous selections. Up Next edits only the pending picks;
+    /// they must not rewrite the playlist or the actual playback history.
+    pub fn move_to_gap(&mut self, ids: &[u64], gap: usize, upcoming: Option<Repeat>) -> bool {
+        self.move_selected(ids.iter().copied().collect(), gap, upcoming)
+    }
+
+    fn move_selected(
+        &mut self,
+        selected: HashSet<u64>,
+        gap: usize,
+        upcoming: Option<Repeat>,
+    ) -> bool {
+        let mut order: Vec<_> = match upcoming {
+            Some(repeat) => self.upcoming(repeat).to_vec(),
+            None => (0..self.entries.len()).collect(),
+        };
+        if selected.is_empty() || gap > order.len() {
+            return false;
+        }
+        let mut picked = Vec::with_capacity(selected.len());
+        let mut insert = gap;
+        let mut index = 0;
+        order.retain(|&i| {
+            let take = selected.contains(&self.ids[i]);
+            if take {
+                picked.push(i);
+                insert -= usize::from(index < gap);
+            }
+            index += 1;
+            !take
+        });
+        if picked.is_empty() || (upcoming.is_some() && picked.len() != selected.len()) {
+            return false;
+        }
+        order.splice(insert..insert, picked);
+        let Some(repeat) = upcoming else {
+            return !order.iter().copied().eq(0..order.len()) && self.apply_permutation(&order);
+        };
+        let Some(last) = self
+            .upcoming(repeat)
+            .iter()
+            .zip(&order)
+            .rposition(|(a, b)| a != b)
+        else {
+            return false;
+        };
+        if self.cursor + 1 == self.round.len() {
+            // Preserve the no-consecutive-duplicate rule at a repeat boundary.
+            if order.first() == self.round.last() {
+                return false;
+            }
+            self.next_round = order;
+        } else {
+            self.round[self.cursor + 1..].copy_from_slice(&order);
+            self.pinned = self.pinned.max(last + 1);
+            if self.round.last() == self.next_round.first() {
+                self.next_round.clear();
             }
         }
-        self.entries.remove(index);
-        self.ids.remove(index);
+        true
+    }
+
+    /// Removing the active item requires an explicit playback decision.
+    pub fn remove(&mut self, index: usize) -> bool {
+        let Some(&id) = self.ids.get(index) else {
+            return false;
+        };
+        self.selected() != Some(index) && self.remove_items(&[id])
+    }
+
+    /// The desktop prepares the replacement before committing an edit. Use
+    /// the physical playlist order, not the order of the current shuffle.
+    pub fn first_remaining(&self, ids: &[u64]) -> Option<&Media> {
+        let removed: HashSet<_> = ids.iter().copied().collect();
+        self.ids
+            .iter()
+            .position(|id| !removed.contains(id))
+            .map(|i| &self.entries[i])
+    }
+
+    /// Remove the entire selection. When it contains the playing entry,
+    /// restart the round at the first remaining row. Otherwise preserve all
+    /// three rounds, history and priority picks without reopening playback.
+    /// IDs from a replaced queue are harmless, even if the lengths match.
+    pub fn remove_items(&mut self, ids: &[u64]) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        let removed: HashSet<_> = ids.iter().copied().collect();
+        let current = self.selected();
+        let mut remap = vec![usize::MAX; self.entries.len()];
+        let mut kept = 0;
+        for (old, new) in remap.iter_mut().enumerate() {
+            if !removed.contains(&self.ids[old]) {
+                if old != kept {
+                    self.entries.swap(old, kept);
+                    self.ids.swap(old, kept);
+                }
+                *new = kept;
+                kept += 1;
+            }
+        }
+        if kept == self.entries.len() {
+            return false;
+        }
+        self.entries.truncate(kept);
+        self.ids.truncate(kept);
+        if current.is_some_and(|i| remap[i] == usize::MAX) {
+            if kept == 0 {
+                *self = Self {
+                    shuffled: self.shuffled,
+                    ..Self::default()
+                };
+            } else {
+                self.start_round(0, &[]);
+            }
+            return true;
+        }
+        if current.is_some() {
+            let survivors =
+                |items: &[usize]| items.iter().filter(|&&i| remap[i] != usize::MAX).count();
+            self.pinned = survivors(&self.round[self.cursor + 1..][..self.pinned]);
+            self.cursor = survivors(&self.round[..self.cursor]);
+        }
         for order in [
             &mut self.round,
             &mut self.previous_round,
             &mut self.next_round,
         ] {
             order.retain_mut(|i| {
-                if *i == index {
-                    return false;
-                }
-                if *i > index {
-                    *i -= 1;
-                }
-                true
+                *i = remap[*i];
+                *i != usize::MAX
             });
         }
         if self.next_round.first() == self.round.last() || self.round.len() <= 1 {
@@ -458,13 +578,115 @@ mod tests {
     }
 
     #[test]
+    fn bulk_moves_preserve_physical_order_and_playing_identity() {
+        let mut q = playlist(7);
+        q.select(1);
+        let ids = q.ids().to_vec();
+        let picks = [ids[3], ids[1], ids[3], 0];
+        assert!(!q.move_items(&picks, ids[3]));
+        assert!(!q.move_items(&picks, 0));
+        assert!(!q.move_items(&[0], ids[1]));
+        assert_eq!(q.ids(), ids);
+        assert!(q.move_items(&picks, ids[5]));
+        assert_eq!(q.ids(), [0, 2, 4, 5, 1, 3, 6].map(|i| ids[i]));
+        assert_eq!(q.selected(), Some(4));
+        assert!(q.move_items(&picks, ids[0]));
+        assert_eq!(q.ids(), [1, 3, 0, 2, 4, 5, 6].map(|i| ids[i]));
+        assert_eq!(q.selected(), Some(0));
+        assert_eq!(q.entries()[0].name, "1.mp4");
+    }
+
+    #[test]
+    fn bulk_removal_remaps_history_priority_and_upcoming_rows() {
+        let mut q = playlist(8);
+        q.select(2);
+        let ids = q.ids().to_vec();
+        assert!(q.play_next(6));
+        assert!(q.play_next(4));
+        assert!(q.remove_items(&[ids[0], ids[4], ids[7], ids[7], 0]));
+        assert_eq!(q.ids(), [1, 2, 3, 5, 6].map(|i| ids[i]));
+        assert_eq!(q.previous(Repeat::Through), Some(0));
+        assert_eq!(q.selected(), Some(1));
+        assert_eq!(q.upcoming(Repeat::Through), [4, 2, 3]);
+        q.set_shuffle(true);
+        assert_eq!(q.next(Repeat::Through), Some(4));
+        assert!(q.remove_items(&ids));
+        assert!(q.ids().is_empty());
+        assert!(q.entries().is_empty());
+        assert_eq!(q.selected(), None);
+        assert_eq!(q.next(Repeat::All), None);
+        assert!(!q.remove_items(&ids));
+    }
+
+    #[test]
+    fn drops_use_original_gaps_and_up_next_keeps_history_and_physical_order() {
+        let mut q = playlist(6);
+        q.select(1);
+        let ids = q.ids().to_vec();
+        let next = Some(Repeat::Through);
+        assert!(q.move_to_gap(&[ids[5], ids[3]], 0, next));
+        assert_eq!(q.upcoming(Repeat::Through), [3, 5, 2, 4]);
+        assert_eq!(q.ids(), ids);
+        assert_eq!(q.previous(Repeat::Through), Some(0));
+        assert_eq!(q.selected(), Some(1));
+        assert!(!q.move_to_gap(&[ids[3], ids[5]], 1, next));
+        assert!(!q.move_to_gap(&[ids[3], ids[0]], 4, next));
+        assert!(!q.move_to_gap(&[ids[3]], 5, next));
+        assert!(q.move_to_gap(&[ids[0], ids[3]], 6, None));
+        assert_eq!(q.ids(), [1, 2, 4, 5, 0, 3].map(|i| ids[i]));
+        assert_eq!(q.selected(), Some(0));
+        assert_eq!(q.upcoming(Repeat::Through), [5, 3, 1, 2, 4]);
+        assert!(q.move_to_gap(&[ids[2]], 0, None));
+        assert_eq!(q.ids(), [2, 1, 4, 5, 0, 3].map(|i| ids[i]));
+        assert_eq!(q.selected(), Some(1));
+        assert!(!q.move_to_gap(&[ids[2]], 1, None));
+    }
+
+    #[test]
+    fn up_next_can_edit_a_wrapped_round_without_repeating_current() {
+        let mut q = playlist(4);
+        q.select(3);
+        let ids = q.ids().to_vec();
+        assert!(!q.move_to_gap(&[ids[3]], 0, Some(Repeat::All)));
+        assert!(q.move_to_gap(&[ids[1]], 0, Some(Repeat::All)));
+        assert_eq!(q.upcoming(Repeat::All), [1, 0, 2, 3]);
+        q.advance(Repeat::All);
+        assert_eq!(q.selected(), Some(1));
+        assert_eq!(q.previous(Repeat::All), Some(3));
+    }
+
+    #[test]
+    fn removing_current_restarts_the_round_at_first_survivor_even_in_shuffle() {
+        for shuffle in [false, true] {
+            let mut q = playlist(6);
+            q.set_shuffle(shuffle);
+            q.select(3);
+            q.play_next(5);
+            let ids = q.ids().to_vec();
+            let removed = [ids[0], ids[2], ids[3], ids[4], ids[3]];
+            assert_eq!(q.first_remaining(&removed).unwrap().name, "1.mp4");
+            assert!(q.remove_items(&removed));
+            assert_eq!(q.ids(), [ids[1], ids[5]]);
+            assert_eq!(q.selected(), Some(0));
+            assert_eq!(q.upcoming(Repeat::Through), [1]);
+            assert_eq!(q.previous(Repeat::Through), None);
+            assert!(q.first_remaining(&ids).is_none());
+            assert!(q.remove_items(&ids));
+            assert!(q.upcoming(Repeat::All).is_empty());
+            q.append_local(vec!["new.mp4".into()]);
+            assert_eq!(q.selected(), None);
+            assert_eq!(q.shuffled, shuffle);
+        }
+    }
+
+    #[test]
     fn mixed_edits_keep_every_round_valid() {
         let mut rng = fastrand::Rng::with_seed(42);
         let mut q = playlist(24);
         for step in 0..2500 {
             let n = q.entries().len();
             let i = rng.usize(0..n);
-            match rng.u8(0..9) {
+            match rng.u8(0..11) {
                 0 => q.select(i),
                 1 => {
                     q.play_next(i);
@@ -482,6 +704,14 @@ mod tests {
                     assert!(q.apply_permutation(&order));
                 }
                 6 => q.back(Repeat::All),
+                7 => {
+                    let ids = [q.ids()[i], q.ids()[rng.usize(0..n)]];
+                    q.move_items(&ids, q.ids()[rng.usize(0..n)]);
+                }
+                8 if n > 4 => {
+                    let ids = [q.ids()[i], q.ids()[rng.usize(0..n)]];
+                    q.remove_items(&ids);
+                }
                 _ => q.advance(Repeat::All),
             }
             let n = q.entries().len();

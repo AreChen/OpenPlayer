@@ -1,6 +1,7 @@
-//! Stream-only Explorer preview for .opplugin, hosted by low-integrity Prevhost.
+//! Separate COM classes for stream-only .opplugin preview and media selection.
 #![cfg(windows)]
 mod manifest;
+mod selection;
 #[cfg(test)]
 mod tests;
 use std::{
@@ -71,10 +72,11 @@ unsafe extern "system" fn DllGetClassObject(
         if class.is_null() || iid.is_null() {
             return E_POINTER;
         }
-        if *class != CLASS_ID {
+        if *class != CLASS_ID && *class != selection::PLAY && *class != selection::APPEND {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let factory: IClassFactory = Factory {
+            class: *class,
             _alive: Lifetime::new(),
         }
         .into();
@@ -84,6 +86,7 @@ unsafe extern "system" fn DllGetClassObject(
 
 #[implement(IClassFactory, Agile = false)]
 struct Factory {
+    class: GUID,
     _alive: Lifetime,
 }
 impl IClassFactory_Impl for Factory_Impl {
@@ -103,6 +106,11 @@ impl IClassFactory_Impl for Factory_Impl {
             }
             if outer.as_ref().is_some() {
                 return Err(CLASS_E_NOAGGREGATION.into());
+            }
+            if self.class != CLASS_ID {
+                return selection::command(self.class == selection::APPEND)
+                    .query(iid, out)
+                    .ok();
             }
             let viewer: IPreviewHandler = Preview {
                 stream: Default::default(),

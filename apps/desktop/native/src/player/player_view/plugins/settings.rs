@@ -660,6 +660,7 @@ pub(super) fn permission_label(permission: Permission) -> &'static str {
         Permission::SubtitleWrite => "plugins.subtitleWrite",
         Permission::NativeView => "plugins.nativeView",
         Permission::BrowserSelection => "plugins.browserSelection",
+        Permission::MediaSelection => "plugins.mediaSelection",
         Permission::VideoSessions => "plugins.videoSessions",
         Permission::PlaybackSeek => "plugins.playbackSeek",
         Permission::PlaybackRead => "plugins.playbackRead",

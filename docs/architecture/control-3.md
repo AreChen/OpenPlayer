@@ -22,6 +22,8 @@ Regular Windows installations use Explorer to open an independent player. Playba
 
 ### Performance monitor
 
+Starting in 4.5.0, read the background opacity from `player_state.monitorOpacity`. Use `setting_set` with `{"key":"monitorOpacity","value":0.85}` to restore the default. Only the monitor background changes. The text, playback bar and other panels keep their opacity.
+
 `player_monitor` controls the same overlay as **Ctrl+Shift+P** on Windows, macOS and Linux. Pass the chosen `instanceId` and `"visible":true` to show it or `"visible":false` to hide it. Repeating a request is safe. Omit `visible` to query `enabled` and `visible`. The video wall and expanded plugin workspaces temporarily hide an enabled monitor. `player_state.monitorVisible` reports the effective visibility.
 
 `player_diagnostics` reads `videoBitrateBps` and `audioBitrateBps` without opening the overlay. These are recent packet rates from libmpv in bits per second. Video updates depend on keyframe spacing. Unavailable measurements return `null` and display as **—**. The overlay adds presentation and decoder drops together. MCP reports them separately as `droppedFrames` and `decoderDroppedFrames`. Windows also shows D3D11 output and presentation data when available.

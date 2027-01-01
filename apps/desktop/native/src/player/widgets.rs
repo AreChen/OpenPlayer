@@ -329,6 +329,9 @@ pub(super) fn slider(
     el.cursor_pointer().on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            if kind == "seek" {
+                this.dismiss_temporary_panels(cx);
+            }
             this.slider_drag = Some(SliderDrag {
                 kind,
                 max,

@@ -10,8 +10,14 @@ use crate::player::{
     widgets::{icon_button, item_id, row, tooltip},
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
-use openplayer_plugin_sdk::{PanelSlot, ViewEvent};
-use std::path::Path;
+use openplayer_plugin_sdk::{MediaMenuOrigin, MediaMenuSelection, PanelSlot, ViewEvent};
+use std::{path::Path, rc::Rc, sync::atomic::Ordering};
+
+#[derive(Clone)]
+enum Launch {
+    Plain(ViewEvent),
+    Selected(Rc<MediaMenuSelection>),
+}
 
 struct Entry {
     plugin: String,
@@ -127,6 +133,9 @@ impl PlayerView {
         let (slot, event) = match selection {
             None => (PanelSlot::PlayerMenu, ViewEvent::Open),
             Some((path, folder)) => {
+                if self.controller.control_blocked() {
+                    return vec![];
+                }
                 let Some(path) = path.to_str() else {
                     return vec![];
                 };
@@ -143,17 +152,76 @@ impl PlayerView {
                 )
             }
         };
+        self.extension_rows(slot, Launch::Plain(event), selection.is_some(), cx)
+    }
+
+    pub(in crate::player) fn has_media_menu(&self) -> bool {
+        !self.controller.control_blocked() && !self.extra_actions(PanelSlot::MediaMenu).is_empty()
+    }
+
+    /// Take the snapshot once per popup. No filesystem access on the UI thread.
+    pub(in crate::player) fn capture_media_menu<'a>(
+        origin: MediaMenuOrigin,
+        count: usize,
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Option<Rc<MediaMenuSelection>> {
+        if !(1..=openplayer_plugin_sdk::MAX_MEDIA_MENU_ITEMS).contains(&count) {
+            return None;
+        }
+        let mut remaining = openplayer_plugin_sdk::MAX_MEDIA_MENU_BYTES;
+        let paths = paths
+            .take(count + 1)
+            .map(|path| {
+                let text = path.to_str()?;
+                remaining = remaining.checked_sub(text.len())?;
+                path.is_absolute().then(|| text.to_owned())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // Streams are excluded by the controller. Never hand over a partial set.
+        if paths.len() != count {
+            return None;
+        }
+        let snapshot = MediaMenuSelection { origin, paths };
+        snapshot.validate().ok()?;
+        Some(Rc::new(snapshot))
+    }
+
+    pub(in crate::player) fn media_menu_rows(
+        &self,
+        snapshot: &Rc<MediaMenuSelection>,
+        divider: bool,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self.controller.control_blocked() {
+            return vec![];
+        }
+        self.extension_rows(
+            PanelSlot::MediaMenu,
+            Launch::Selected(snapshot.clone()),
+            divider,
+            cx,
+        )
+    }
+
+    fn extension_rows(
+        &self,
+        slot: PanelSlot,
+        launch: Launch,
+        divider: bool,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let p = self.palette;
+        let player_menu = slot == PanelSlot::PlayerMenu;
         let mut result = Vec::new();
         let mut entries = self.extra_actions(slot);
-        if selection.is_none() && !self.ui.menu_order.is_empty() {
+        if player_menu && !self.ui.menu_order.is_empty() {
             entries.sort_by_cached_key(|e| self.ui.menu_order.rank(&e.key()));
         }
         for e in entries {
-            if selection.is_none() && !self.ui.menu.visible(&e.key()) {
+            if player_menu && !self.ui.menu.visible(&e.key()) {
                 continue;
             }
-            if selection.is_some() && result.is_empty() {
+            if divider && result.is_empty() {
                 result.push(
                     div()
                         .h(px(1.))
@@ -165,17 +233,20 @@ impl PlayerView {
                 );
             }
             let key = e.key();
-            let event = event.clone();
-            let entry = row(item_id("plugin-menu", &key), p, false)
+            let launch = launch.clone();
+            let revoked = self.control.approval_epoch();
+            let prefix = if slot == PanelSlot::MediaMenu {
+                "media-menu"
+            } else {
+                "plugin-menu"
+            };
+            let entry = row(item_id(prefix, &key), p, false)
                 .flex_none()
                 .text_size(px(13.))
                 .child(icon(e.glyph, p.accent, 15.))
                 .child(div().flex_1().truncate().child(e.label.clone()))
                 .when_some(
-                    self.ui
-                        .shortcut_bindings
-                        .get(&key)
-                        .filter(|_| selection.is_none()),
+                    self.ui.shortcut_bindings.get(&key).filter(|_| player_menu),
                     |el, key| {
                         el.child(
                             div()
@@ -190,16 +261,35 @@ impl PlayerView {
                     .when(!self.plugins.busy, |el| {
                         el.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if matches!(event, ViewEvent::BrowserOpen { .. }) {
-                                    this.close_quick_open(cx);
-                                } else {
-                                    this.send("closeContext", serde_json::Value::Null, cx);
+                                if revoked.load(Ordering::Acquire)
+                                    || this.plugins.busy
+                                    || (!player_menu && this.controller.control_blocked())
+                                {
+                                    return;
                                 }
+                                let event = match &launch {
+                                    Launch::Selected(snapshot) => {
+                                        if !this.dismiss_media_menu(snapshot, cx) {
+                                            return;
+                                        }
+                                        ViewEvent::MediaSelection {
+                                            selection: (**snapshot).clone(),
+                                        }
+                                    }
+                                    Launch::Plain(event) => {
+                                        if player_menu {
+                                            this.send("closeContext", serde_json::Value::Null, cx);
+                                        } else {
+                                            this.close_quick_open(cx);
+                                        }
+                                        event.clone()
+                                    }
+                                };
                                 this.invoke_with_event(
                                     e.plugin.clone(),
                                     e.action.clone(),
                                     ActionOrigin::Playback,
-                                    event.clone(),
+                                    event,
                                     cx,
                                 );
                             }))
@@ -208,5 +298,23 @@ impl PlayerView {
             );
         }
         result
+    }
+
+    fn dismiss_media_menu(
+        &mut self,
+        selection: &Rc<MediaMenuSelection>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match selection.origin {
+            MediaMenuOrigin::Browser if self.current_browser_menu(selection) => {
+                self.close_quick_open(cx);
+            }
+            MediaMenuOrigin::Playlist if self.playlist_ui.current_media_menu(selection) => {
+                self.playlist_ui.close_popup();
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
     }
 }

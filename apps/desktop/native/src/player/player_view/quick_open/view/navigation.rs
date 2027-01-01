@@ -319,7 +319,7 @@ impl PlayerView {
         let favorites = self.quick_favorites();
         let drives = self.quick_drives();
         let current = (!picker.show_media_favorites).then_some(picker.directory.as_path());
-        let sidebar = div()
+        div()
             .id("quick-sidebar")
             .w(px(width))
             .min_h_0()
@@ -332,48 +332,7 @@ impl PlayerView {
             .border_color(palette.line)
             .bg(palette.control)
             .p_2()
-            .child(section("media.quickOpen.locations"));
-        #[cfg(target_os = "linux")]
-        let sidebar = if super::super::locations::use_portal() {
-            use super::super::portal::Selection;
-            sidebar.children(Selection::choices(picker.mode).map(|selection| {
-                let (id, glyph, key) = match selection {
-                    Selection::Files => (
-                        "quick-portal-files",
-                        "frames",
-                        if picker.mode == QuickOpenMode::Open {
-                            "media.quickOpen.title"
-                        } else {
-                            "media.quickOpen.appendFiles"
-                        },
-                    ),
-                    Selection::Directory => (
-                        "quick-portal-folder",
-                        "folder",
-                        "media.quickOpen.openFolder",
-                    ),
-                };
-                let label = self.ui.label(key);
-                quick_tooltip(
-                    row(id, palette, false)
-                        .w_full()
-                        .min_h(px(32.))
-                        .flex_none()
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .child(icon(glyph, palette.accent, 14.))
-                        .child(div().truncate().child(label.clone()))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.request_portal_media(selection, cx)
-                        })),
-                    label,
-                    palette,
-                )
-            }))
-        } else {
-            sidebar
-        };
-        sidebar
+            .child(section("media.quickOpen.locations"))
             .children(
                 self.quick_locations()
                     .iter()

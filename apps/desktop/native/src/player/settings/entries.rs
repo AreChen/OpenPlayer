@@ -116,7 +116,9 @@ impl Entry {
             }
             _ if matches!(
                 self.target,
-                Target::Native("titlebarOpacity" | "transportOpacity" | "panelOpacity")
+                Target::Native(
+                    "titlebarOpacity" | "transportOpacity" | "panelOpacity" | "monitorOpacity"
+                )
             ) =>
             {
                 format!("{:.0}%", value.as_f64().unwrap_or_default() * 100.).into()
@@ -169,6 +171,7 @@ impl Entry {
         let help_key = match key {
             "design.remember" => "design.rememberHint".into(),
             "settings.playback.controlsIdle" => "preferences.hideHelp".into(),
+            "settings.menu.playerTitle" => "settings.menu.description".into(),
             #[cfg(target_os = "linux")]
             "settings.access.mode" => "settings.access.linuxDescription".into(),
             _ => format!("{key}Description"),
@@ -438,6 +441,18 @@ impl PlayerView {
                 max: 1.,
             },
         );
+        native(
+            Appearance,
+            "design.monitorOpacity",
+            "monitorOpacity",
+            json!(ui.monitor_opacity),
+            json!(crate::player::ui_state::DEFAULT_MONITOR_OPACITY),
+            Slider {
+                name: "monitorOpacity",
+                min: 0.,
+                max: 1.,
+            },
+        );
         let delays = HIDE_DELAYS
             .iter()
             .map(|&delay| {
@@ -501,6 +516,7 @@ impl PlayerView {
         }
         for (id, flag, initial) in [
             ("timelinePreview", ui.timeline_preview, true),
+            ("restoreQueue", ui.restore_queue, false),
             #[cfg(target_os = "linux")]
             ("highPrecisionColor", ui.high_precision_color, false),
             ("quietKeyboard", ui.quiet_keyboard, false),
@@ -516,25 +532,26 @@ impl PlayerView {
             );
         }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        if !crate::distribution::current().requires_media_sandbox() {
-            rows.push(Entry::new(
-                ui,
-                Playback,
-                "settings.access.mode",
-                Target::MediaAccess,
-                json!(self.controller.media_access.full_requested()),
-                json!(false),
-                Options(vec![
-                    OptionItem::new(json!(false), ui.label("settings.access.sandbox")),
-                    OptionItem::new(json!(true), ui.label("settings.access.full")),
-                ]),
-            ));
-        }
-        for (menu, section) in [(false, Toolbar), (true, Menu)] {
+        rows.push(Entry::new(
+            ui,
+            Playback,
+            "settings.access.mode",
+            Target::MediaAccess,
+            json!(self.controller.media_access.full_requested()),
+            json!(false),
+            Options(vec![
+                OptionItem::new(json!(false), ui.label("settings.access.sandbox")),
+                OptionItem::new(json!(true), ui.label("settings.access.full")),
+            ]),
+        ));
+        for (menu, section, key) in [
+            (false, Toolbar, "settings.nav.toolbar"),
+            (true, Menu, "settings.menu.playerTitle"),
+        ] {
             rows.push(Entry::new(
                 ui,
                 section,
-                &format!("settings.nav.{}", section.id()),
+                key,
                 Target::Layout(menu),
                 json!(self.layout_modified(menu)),
                 json!(false),

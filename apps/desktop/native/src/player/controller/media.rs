@@ -44,7 +44,89 @@ struct FavoriteIndex {
     aliases: HashSet<String>,
 }
 
+impl FavoriteIndex {
+    fn from_paths(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        let exact: HashSet<_> = paths.into_iter().collect();
+        let aliases = exact.iter().map(|p| path_key(p)).collect();
+        Self { exact, aliases }
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.exact.contains(path) || self.aliases.contains(&path_key(path))
+    }
+}
+
 impl Favorites {
+    /// Apply the whole gesture before invalidating the cached lookup. An item
+    /// may appear more than once in a playlist, but is only favorited once.
+    pub(super) fn set_many(&mut self, paths: Vec<PathBuf>, favorite: bool) -> bool {
+        let paths = paths.into_iter().filter(|path| {
+            path.is_absolute()
+                && path.to_str().is_some()
+                && crate::media_paths::is_supported_media_path(path)
+        });
+        let before = self.paths.len();
+        if favorite {
+            let mut index = self
+                .index
+                .take()
+                .unwrap_or_else(|| FavoriteIndex::from_paths(self.paths.iter().cloned()));
+            for path in paths {
+                if !index.exact.contains(&path) && index.aliases.insert(path_key(&path)) {
+                    index.exact.insert(path.clone());
+                    self.paths.push(path);
+                }
+            }
+            self.index = OnceLock::from(index);
+        } else {
+            let removed = FavoriteIndex::from_paths(paths);
+            self.paths.retain(|p| !removed.contains(p));
+            if self.paths.len() != before {
+                self.index.take();
+            }
+        }
+        self.paths.len() != before
+    }
+
+    /// Replace exactly the reviewed favorites. Reject the entire edit if a
+    /// source disappeared or a target now collides with another favorite.
+    pub(super) fn relocate(&mut self, changes: &[(PathBuf, PathBuf)]) -> bool {
+        let mut edits = HashMap::new();
+        let mut targets = HashSet::new();
+        for (from, to) in changes {
+            if !to.is_absolute()
+                || to.to_str().is_none()
+                || !crate::media_paths::is_supported_media_path(to)
+                || self.contains(to)
+                || !targets.insert(path_key(to))
+                || edits.insert(from, Some(to)).is_some()
+            {
+                return false;
+            }
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        let mut remaining = edits.len();
+        let mut paths = Vec::with_capacity(self.paths.len());
+        for path in &self.paths {
+            if let Some(target) = edits.get_mut(path) {
+                // Legacy profiles may contain duplicate source entries.
+                if let Some(replacement) = target.take() {
+                    paths.push(replacement.clone());
+                    remaining -= 1;
+                }
+            } else {
+                paths.push(path.clone());
+            }
+        }
+        if remaining != 0 {
+            return false;
+        }
+        *self.paths_mut() = paths;
+        true
+    }
+
     pub(super) fn paths(&self) -> &[PathBuf] {
         &self.paths
     }
@@ -60,11 +142,9 @@ impl Favorites {
         }
         // Path equality and mpv's normalized key are separate conditions
         // in same_local_path (e.g. redundant trailing directory separators).
-        let index = self.index.get_or_init(|| FavoriteIndex {
-            exact: self.paths.iter().cloned().collect(),
-            aliases: self.paths.iter().map(|p| path_key(p)).collect(),
-        });
-        index.exact.contains(path) || index.aliases.contains(&path_key(path))
+        self.index
+            .get_or_init(|| FavoriteIndex::from_paths(self.paths.iter().cloned()))
+            .contains(path)
     }
 }
 

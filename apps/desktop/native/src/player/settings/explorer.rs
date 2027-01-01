@@ -3,9 +3,10 @@ use std::collections::HashSet;
 use gpui::{Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px};
 
 use crate::shell_preview::{
-    AssociationResult, ShellPreviewDefaultStatus, ShellPreviewFormatInfo, apply_default_formats,
-    play_verb_enabled, set_play_verb_enabled, shell_preview_default_status, shell_preview_formats,
-    shell_preview_open_default_apps_settings, shell_preview_register_formats,
+    AssociationResult, ExplorerVerb, ShellPreviewDefaultStatus, ShellPreviewFormatInfo,
+    apply_default_formats, play_verb_enabled, set_play_verb_enabled, shell_preview_default_status,
+    shell_preview_formats, shell_preview_open_default_apps_settings,
+    shell_preview_register_formats,
 };
 
 use super::card;
@@ -25,8 +26,10 @@ pub(in crate::player) struct ExplorerPreview {
     checking_defaults: bool,
     requested: HashSet<&'static str>,
     prompt: Prompt,
-    verb_enabled: Option<bool>,
-    verb_busy: bool,
+    verb_enabled: Option<[bool; 2]>,
+    checking_verbs: bool,
+    verb_busy: Option<ExplorerVerb>,
+    verb_read_error: Option<String>,
     verb_error: Option<String>,
 }
 
@@ -67,7 +70,6 @@ enum Action {
     Select(Preset),
     Format(&'static str),
     Apply,
-    TogglePlayVerb,
 }
 
 impl ExplorerPreview {
@@ -87,7 +89,9 @@ impl ExplorerPreview {
             requested: HashSet::new(),
             prompt: Prompt::Idle,
             verb_enabled: None,
-            verb_busy: false,
+            checking_verbs: false,
+            verb_busy: None,
+            verb_read_error: None,
             verb_error: None,
         }
     }
@@ -100,6 +104,39 @@ impl ExplorerPreview {
         self.defaults.is_some()
             && !self.checking_defaults
             && !matches!(self.prompt, Prompt::Opening)
+    }
+
+    fn verb_ready(&self) -> bool {
+        self.verb_enabled.is_some() && self.verb_busy.is_none() && !self.checking_verbs
+    }
+
+    fn finish_verb_read(&mut self, result: Result<[bool; 2], String>) {
+        self.checking_verbs = false;
+        // A failed read must never look like two disabled commands. Only offer
+        // actions for the flags confirmed by Explorer after a refresh or write.
+        match result {
+            Ok(flags) => {
+                self.verb_enabled = Some(flags);
+                self.verb_read_error = None;
+            }
+            Err(error) => {
+                self.verb_enabled = None;
+                self.verb_read_error = Some(error);
+            }
+        }
+    }
+
+    fn begin_verb_change(&mut self, kind: ExplorerVerb, enabled: bool) -> bool {
+        if !self.verb_ready()
+            || self
+                .verb_enabled
+                .is_some_and(|flags| flags[kind as usize] == enabled)
+        {
+            return false;
+        }
+        self.verb_busy = Some(kind);
+        self.verb_error = None;
+        true
     }
 
     fn set_defaults(&mut self, status: ShellPreviewDefaultStatus) {
@@ -429,7 +466,40 @@ impl PlayerView {
         tooltip(button, hint, palette)
     }
 
-    pub(in crate::player) fn refresh_default_app_status(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::player) fn refresh_explorer_settings(&mut self, cx: &mut Context<Self>) {
+        if !crate::distribution::current().direct() {
+            return;
+        }
+        match self.ui.settings.as_deref() {
+            Some(super::ASSOCIATIONS) => self.refresh_default_app_status(cx),
+            Some("menu") => self.refresh_play_verbs(cx),
+            _ => {}
+        }
+    }
+
+    fn refresh_play_verbs(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.explorer_preview;
+        if state.checking_verbs || state.verb_busy.is_some() {
+            return;
+        }
+        state.checking_verbs = true;
+        let query = cx
+            .background_executor()
+            .spawn(async { play_verb_enabled() });
+        cx.spawn(async move |view, cx| {
+            let enabled = query.await;
+            let _ = view.update(cx, |view, cx| {
+                view.explorer_preview.finish_verb_read(enabled);
+                view.preferences.dirty.set(true);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.preferences.dirty.set(true);
+        cx.notify();
+    }
+
+    fn refresh_default_app_status(&mut self, cx: &mut Context<Self>) {
         if !crate::distribution::current().direct()
             || self.explorer_preview.checking_defaults
             || matches!(self.explorer_preview.prompt, Prompt::Opening)
@@ -439,15 +509,12 @@ impl PlayerView {
         self.explorer_preview.checking_defaults = true;
         let query = cx
             .background_executor()
-            .spawn(async { (shell_preview_default_status(), play_verb_enabled()) });
+            .spawn(async { shell_preview_default_status() });
         cx.spawn(async move |view, cx| {
-            let (status, verb) = query.await;
+            let status = query.await;
             let _ = view.update(cx, |view, cx| {
                 let preview = &mut view.explorer_preview;
                 preview.set_defaults(status);
-                if !preview.verb_busy {
-                    preview.verb_enabled = Some(verb);
-                }
                 preview.checking_defaults = false;
                 cx.notify();
             });
@@ -459,39 +526,72 @@ impl PlayerView {
     pub(super) fn play_verb_settings(&self, cx: &Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let state = &self.explorer_preview;
-        let enabled = state.verb_enabled.unwrap_or(false);
-        let action = if state.verb_busy {
-            "verbBusy"
-        } else if enabled {
-            "verbRemove"
-        } else {
-            "verbAdd"
-        };
-        card(palette)
+        let anchor = self.search_anchor("settings.shellPreview.verbTitle");
+        let expanded = self.layout_editor.explorer_open || anchor.is_some();
+        div()
             .id("find-play-verb")
-            .anchor_scroll(self.search_anchor("settings.shellPreview.verbTitle"))
+            .anchor_scroll(anchor)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.layout_heading(
+                "explorer-layout-edit",
+                self.explorer_label("verbTitle"),
+                expanded,
+                cx,
+                |editor, open| editor.explorer_open = open,
+            ))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(heading(self.explorer_label("verbTitle"), palette))
-                    .child(self.explorer_button(
-                        "play-verb",
-                        self.explorer_label(action),
-                        !enabled,
-                        Action::TogglePlayVerb,
-                        cx,
-                    )),
-            )
-            .child(
-                div().text_color(palette.muted).child(
+                div().text_size(px(13.)).text_color(palette.muted).child(
                     self.explorer_label("verbDescription")
                         .replace("{count}", &state.formats.len().to_string()),
                 ),
             )
+            .when_some(state.verb_enabled, |page, flags| {
+                page.child(self.explorer_layout(flags, expanded, state.verb_ready(), cx))
+            })
+            .when(
+                state.verb_busy.is_some() || (state.verb_enabled.is_none() && state.checking_verbs),
+                |page| {
+                    page.child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(palette.muted)
+                            .child(self.explorer_label("verbBusy")),
+                    )
+                },
+            )
+            .when(!state.checking_verbs, |page| {
+                page.when_some(state.verb_read_error.as_ref(), |page, err| {
+                    let retry = self.ui.label("center.retry");
+                    page.child(
+                        card(palette)
+                            .child(
+                                div().text_color(palette.danger).child(
+                                    self.explorer_label("verbReadFailed")
+                                        .replace("{error}", err),
+                                ),
+                            )
+                            .child(
+                                div().flex().child(
+                                    text_button(
+                                        "explorer-layout-retry",
+                                        retry.clone(),
+                                        palette,
+                                        false,
+                                    )
+                                    .role(gpui::Role::Button)
+                                    .aria_label(retry)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.refresh_play_verbs(cx)),
+                                    ),
+                                ),
+                            ),
+                    )
+                })
+            })
             .when_some(state.verb_error.as_ref(), |el, err| {
                 el.child(
                     div()
@@ -501,28 +601,38 @@ impl PlayerView {
             })
     }
 
-    fn toggle_play_verb(&mut self, cx: &mut Context<Self>) {
-        let Some(enabled) = self.explorer_preview.verb_enabled else {
+    pub(super) fn set_play_verb(
+        &mut self,
+        kind: ExplorerVerb,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::distribution::current().direct()
+            || !self.explorer_preview.begin_verb_change(kind, enabled)
+        {
             return;
-        };
-        self.explorer_preview.verb_busy = true;
-        self.explorer_preview.verb_error = None;
-        let label = self.explorer_label("verbLabel");
+        }
+        let label = self.explorer_label(match kind {
+            ExplorerVerb::Play => "verbLabel",
+            ExplorerVerb::Append => "verbAppendLabel",
+        });
         let task = cx.background_executor().spawn(async move {
-            let result = set_play_verb_enabled(!enabled, &label);
+            let result = set_play_verb_enabled(kind, enabled, &label);
             (play_verb_enabled(), result.err())
         });
         cx.spawn(async move |view, cx| {
             let (enabled, error) = task.await;
             let _ = view.update(cx, |view, cx| {
                 let state = &mut view.explorer_preview;
-                state.verb_busy = false;
-                state.verb_enabled = Some(enabled);
+                state.verb_busy = None;
+                state.finish_verb_read(enabled);
                 state.verb_error = error;
+                view.preferences.dirty.set(true);
                 cx.notify();
             });
         })
         .detach();
+        self.preferences.dirty.set(true);
         cx.notify();
     }
 
@@ -676,9 +786,6 @@ impl PlayerView {
                 !matches!(preview.prompt, Prompt::Opening)
             }
             Action::DefaultApps | Action::Format(_) | Action::Select(_) => preview.ready(),
-            Action::TogglePlayVerb => {
-                preview.verb_enabled.is_some() && !preview.verb_busy && !preview.checking_defaults
-            }
             Action::Register => !preview.registering && !preview.selected.is_empty(),
             _ => !preview.registering,
         };
@@ -732,7 +839,6 @@ impl PlayerView {
                     self.launch_default_picker(Some(formats), cx);
                 }
             }
-            Action::TogglePlayVerb => self.toggle_play_verb(cx),
             Action::Register => {
                 preview.status = None;
                 preview.registering = true;
@@ -799,6 +905,46 @@ impl PlayerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_read_error_cannot_be_mistaken_for_an_empty_menu() {
+        let mut state = ExplorerPreview::new();
+        state.checking_verbs = true;
+        state.finish_verb_read(Err("unavailable".into()));
+        assert!(!state.checking_verbs);
+        assert_eq!(state.verb_enabled, None);
+        assert!(!state.begin_verb_change(ExplorerVerb::Play, true));
+        state.finish_verb_read(Ok([false, false]));
+        assert_eq!(state.verb_enabled, Some([false, false]));
+        assert!(state.verb_read_error.is_none());
+        assert!(state.begin_verb_change(ExplorerVerb::Append, true));
+        state.verb_busy = None;
+        state.finish_verb_read(Err("readback failed".into()));
+        assert_eq!(state.verb_enabled, None);
+        assert!(!state.verb_ready());
+        state.finish_verb_read(Ok([false, true]));
+        assert!(state.begin_verb_change(ExplorerVerb::Append, false));
+    }
+
+    #[test]
+    fn explorer_switches_use_confirmed_flags_and_serialize_changes() {
+        let mut state = ExplorerPreview::new();
+        assert!(!state.begin_verb_change(ExplorerVerb::Play, true));
+        state.verb_enabled = Some([true, false]);
+        state.checking_verbs = true;
+        assert!(!state.begin_verb_change(ExplorerVerb::Append, true));
+        state.checking_verbs = false;
+        // Checking file associations on a different page must not lock the menu.
+        state.checking_defaults = true;
+        assert!(!state.begin_verb_change(ExplorerVerb::Play, true));
+        assert!(!state.begin_verb_change(ExplorerVerb::Append, false));
+        state.verb_error = Some("previous error".into());
+        assert!(state.begin_verb_change(ExplorerVerb::Append, true));
+        assert!(state.verb_error.is_none());
+        assert_eq!(state.verb_busy, Some(ExplorerVerb::Append));
+        assert!(!state.begin_verb_change(ExplorerVerb::Play, false));
+        assert_eq!(state.verb_enabled, Some([true, false]));
+    }
 
     #[test]
     fn presets_select_without_hiding_or_changing_preview_formats() {

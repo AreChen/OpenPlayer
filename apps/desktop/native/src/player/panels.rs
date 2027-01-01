@@ -73,6 +73,7 @@ impl PlayerView {
     ) -> Div {
         let mut surface = div().absolute().inset_0().opacity(opacity);
         if self.ui.playlist
+            && !self.has_playback_control_popup()
             && !self
                 .ui
                 .panel

@@ -190,12 +190,13 @@ impl PlayerView {
             (-f32::from(scroll.offset().y) / f32::from(bounds.size.height).max(1.)).round() as usize
         });
         let visible = scroll.top_item() * from..(scroll.bottom_item() + 1) * from;
-        let selected = picker.selected.range(visible).next();
+        let selected = picker.selected.ordered(visible).next();
         let (target, strategy) = match selected {
             Some(index) => (index / to, gpui::ScrollStrategy::Center),
             None => (first * from / to, gpui::ScrollStrategy::Top),
         };
         picker.list_view = list;
+        picker.marquee = None;
         picker.scroll = gpui::UniformListScrollHandle::new();
         if target > 0 {
             picker.scroll.scroll_to_item_strict(target, strategy);

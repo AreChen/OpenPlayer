@@ -62,7 +62,8 @@ impl QuickPreviews {
             entries
                 .range(range.start, range.end)
                 .filter(|entry| {
-                    entry.kind == EntryKind::Video
+                    !entry.unavailable
+                        && entry.kind == EntryKind::Video
                         && directory.is_none_or(|dir| entry.path.parent() == Some(dir))
                         && supports_preview(&entry.path)
                 })

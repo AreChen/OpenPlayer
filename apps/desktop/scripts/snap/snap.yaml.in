@@ -1,0 +1,52 @@
+name: openplayer-ai
+version: '@VERSION@'
+title: OpenPlayer
+summary: Play videos and music with timeline previews and optional AI subtitles
+description: |
+  Find the right scene with thumbnail previews, organize playlists, and
+  customize subtitles. OpenPlayer is an open-source desktop media player
+  built with Rust and libmpv.
+
+  Play local files and network streams. Browse large folders, search file
+  names, and resume playback where you left off. Private playback keeps
+  new sessions out of your history.
+
+  AI subtitles require a separate plugin. Models and translation services
+  are optional downloads or services that you configure yourself.
+
+  Local playback requires Linux with Landlock ABI 3 or newer. For external
+  drives, enable removable media access in the Snap permissions.
+license: GPL-3.0-only
+base: core24
+grade: stable
+confinement: strict
+architectures: [amd64]
+links:
+  contact:
+    - 'https://github.com/AreChen/OpenPlayer/issues'
+  website:
+    - 'https://player.playones.com/'
+  source-code:
+    - 'https://github.com/AreChen/OpenPlayer'
+plugs:
+  gpu-2404:
+    interface: content
+    target: $SNAP/gpu-2404
+    default-provider: mesa-2404
+layout:
+  /usr/share/X11:
+    bind: $SNAP/usr/share/X11
+  /usr/share/alsa:
+    bind: $SNAP/usr/share/alsa
+  /etc/fonts:
+    bind: $SNAP/etc/fonts
+  /usr/share/fontconfig:
+    bind: $SNAP/usr/share/fontconfig
+apps:
+  openplayer-ai:
+    command: usr/bin/openplayer-desktop
+    command-chain: [snap/command-chain/gpu-2404-wrapper]
+    environment:
+      LD_LIBRARY_PATH: $SNAP/usr/lib:$LD_LIBRARY_PATH
+      XDG_DATA_DIRS: $SNAP/usr/share:/usr/local/share:/usr/share
+    plugs: [desktop, desktop-legacy, x11, wayland, opengl, audio-playback, home, removable-media, network, gpu-2404]

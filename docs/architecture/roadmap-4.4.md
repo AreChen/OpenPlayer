@@ -2,16 +2,16 @@
 
 [简体中文](roadmap-4.4.zh-CN.md) · [4.x roadmap](roadmap.md) · [Architecture](README.md) · [SDK preview](../plugins/sdk-3.11-plan.md) · [Measurement plan](../../tools/benchmarks/4.4.0-plan.md)
 
-**Local candidate.** [4.3.0](../releases/v4.3.0.md) remains public. The 4.4.0 tree includes the shared seek policy, a sampled monitor, Apple Silicon frame retention, persistent library pages and the [SDK 3.11 preview](../plugins/sdk-3.11-plan.md). See [candidate checks](../../tools/benchmarks/4.4.0.md) and [test release notes](../releases/v4.4.0.md) for measured coverage. The items below describe acceptance goals. Local MSIX and Flatpak trials do not establish availability in either store.
+**[4.4.0](../releases/v4.4.0.md) is available.** The 4.4.0 tree includes the shared seek policy, a sampled monitor, Apple Silicon frame retention, persistent library pages and the [SDK 3.11 preview](../plugins/sdk-3.11-plan.md). See [candidate checks](../../tools/benchmarks/4.4.0.md) and [release notes](../releases/v4.4.0.md) for measured coverage. The items below describe acceptance goals.
 
-**Prioritize the [Windows and Linux store rollout](#6-windows-and-linux-store-rollout).** Start the Windows Store package and the Linux subsandbox trial in parallel at step 0. Track submissions and public availability separately. Continue the 4.x work on library startup, keyboard seeking, monitor overhead and reusable plugin capabilities.
+The [distribution plan](#6-distribution) covers the Windows Store package and direct downloads. Linux retains AppImage and .deb.
 
 ## Sequence
 
 | Step | Owners | First deliverable | Evidence for proceeding |
 | --- | --- | --- | --- |
 | 0. Establish a baseline | Desktop and benchmark tools | Input traces, playback samples, old packages and index fixtures for 4.3.0 | Observe input, frame submission and first-page reads separately |
-| In parallel from step 0 | Windows and Linux packaging | Install MSIX and Flatpak privately and test isolated local playback | Update A to B through the same channel, preserve direct installs and verify localized screenshots |
+| In parallel from step 0 | Windows packaging | Install MSIX privately and test isolated local playback | Update A to B through the same channel, preserve direct installs and verify localized screenshots |
 | 1. Separate playback decisions | core, backend-mpv, desktop | Extract keyboard seek decisions and independently establish frame metrics | Replay current behavior and quantify sampling cost |
 | 2. Open host operations | plugin-sdk, plugin-runtime, desktop | Verify generic dispatch with subtitle scaling and asynchronous screenshots | Equivalent grants produce equivalent results for official and independent packages |
 | 3. Accelerate library access | catalog, storage, tasks, plugins | Connect persistent incremental indexing to the library and a glossary example | Reopen with bounded first-page reads and demonstrate recovery and rollback |
@@ -72,7 +72,7 @@ The 4.3 [monitor](../../apps/desktop/native/src/player/player_view/monitor.rs) c
 
 Keep native platform backends. Defer a second playback engine, a mandatory common GPU backend, bulk predecoding and breaking plugin protocol changes.
 
-## 6. Windows and Linux store rollout
+## 6. Distribution
 
 **Ship from one source tree and prove the full install, playback and update cycle for each channel.** A release can have several packages. Track certification separately and add an install button to the README only after verifying the public listing and its actual package.
 
@@ -81,12 +81,11 @@ Keep native platform backends. Defer a second playback engine, a mandatory commo
 | Windows · GitHub EXE | Existing custom installer and lightweight updates, with a full download for a runtime mismatch | Check for updates |
 | Windows · Microsoft Store MSIX | Microsoft Store | View in Microsoft Store |
 | Linux · GitHub AppImage or .deb | Existing upgrade path for that format | Check for updates |
-| Linux · Flatpak from Flathub | The Flatpak remote selected at installation | View in software center, with text guidance if it cannot open |
 | Mac · GitHub DMG | Existing full package flow | Check for updates |
 
 ### Shared rules
 
-- Resolve the source before [scheduled checks](../../apps/desktop/native/src/player/player_view/update_flow.rs) or manual checks. Verify package identity and publisher on Windows. Extend [Linux detection](../../apps/desktop/native/src/unix_package.rs) to verify Flatpak metadata and application ID. Store installs skip GitHub player checks, major version prompts and installer downloads. If the source is unknown, explain why updates are unavailable and leave the installation untouched.
+- Resolve the source before [scheduled checks](../../apps/desktop/native/src/player/player_view/update_flow.rs) or manual checks. Verify package identity and publisher on Windows. Store installs skip GitHub player checks, major version prompts and installer downloads. If the source is unknown, explain why updates are unavailable and leave the installation untouched.
 - Keep [existing paths](../../apps/desktop/native/src/player/controller/preferences.rs) and keys for direct installs. Give store installs separate preferences, databases, caches, plugins and control sessions. Offer to import language, appearance and shortcuts at first run. Exclude file grants, full access, plugin authorizations, credentials and private activity.
 - Manage plugins separately from player updates. Review Wasm plugins, native services, model downloads and runtimes individually. Expose only approved and tested features for each channel. Document omissions, network requirements and permissions. With GitHub unreachable, a store install should still launch, play local media and receive its own updates.
 
@@ -98,18 +97,12 @@ Keep native platform backends. Defer a second playback engine, a mandatory commo
 
 ### Linux
 
-**Give each sandbox a specific job.** Flatpak governs access to desktop resources. OpenPlayer limits each media task. Choosing a folder lets the browser list its files. Previewing one entry should give the preview worker access only to that media file. Keep local previews offline even if the player has network access.
-
-1. **Change the launcher and reuse file grants.** Keep [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs) for direct installs. Prototype a tighter, offline subsandbox using the [Flatpak Spawn portal](https://github.com/flatpak/flatpak/blob/main/data/org.freedesktop.portal.Flatpak.xml) with [existing IPC and descriptor grants](../../crates/openplayer-isolation/src/linux.rs). The host obtains selections through [desktop portals](https://docs.flatpak.org/en/latest/sandbox-permissions.html) and hands over read-only files as needed. Keep audio and GPU access out of preview and test each for playback. No host execution, blanket home access or automatic switch to full access.
-2. **Check actual permissions.** Exercise file and folder grants, drag and drop, removable drives, external subtitles, resume after restart and reselection after revocation. Confirm workers cannot reopen by path, read or modify adjacent files or preferences, write inputs or connect to loopback. Test cleanup on timeout and host exit. Block affected operations with an explanation if isolation fails. Hardware acceleration may fall back to software inside the same sandbox.
-3. **Validate outputs and dependencies.** A save grant for one file may not cover [adjacent locks and temporary files](../../apps/desktop/native/src/player/capture/work.rs). Test private staging and host publication to the granted destination for screenshots, recording and clip export, including cleanup on failure. Verify the FFmpeg CLI for recording recovery separately. Do not assume the [media runtime](../../apps/desktop/scripts/build-media-runtime.sh) includes it or that system tools are accessible.
-4. **Test two desktops.** Install, upgrade from A to B and uninstall via KDE Discover and GNOME Software on two distributions with Flathub enabled. Compare hardware decoding, Vulkan, DMA-BUF, software fallback, first frame, dropped frames, CPU and memory against [AppImage](linux-vulkan.md) on the same machine. Include Wayland and X11. Record thumbnail, plugin and MCP differences.
-5. **Prepare for human submission.** Review [current packaging](../../apps/desktop/scripts/build-linux.sh), offline source builds, dependencies, licenses, AppStream and a verifiable application ID. The existing data directory name `dev.openplayer.app` ends with generic `.app`, so select a separate listing ID. Follow [Flathub requirements](https://docs.flathub.org/docs/for-app-authors/requirements) for disclosure of known AI-generated material and its scope in the app and packaging. A human must write the manifest unaided by AI and manage submission and review correspondence. Defer Snap and distribution repositories.
+Test installation, same-format updates and removal for [AppImage and .deb](../../apps/desktop/scripts/build-linux.sh). Check playback, drag and drop, thumbnails, subtitles, screenshots and recording under [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs). Keep media closed if isolation cannot start.
 
 ### Store assets and launch decisions
 
 - Start with Chinese and English, followed by the other seven UI locales. Lead with video and audio playback. Mention MP4, MKV, external subtitles, timeline previews and playlists in context. Distinguish plugins from built-in features. Maintain separate [listing fields](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/add-and-edit-store-listing-info) for a short description, features, captions and support.
-- Capture each platform's candidate package with a clean profile. Lead with an original character in a film scene and real controls, followed by tracks and subtitles, the playlist and playback order. Keep [Windows screenshots](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/screenshots-and-images) as unmodified PNGs and create promotional banners separately. Preserve the real desktop appearance in [Linux screenshots](https://docs.flathub.org/docs/for-app-authors/appdata-guidelines/quality-guidelines/). Check asset provenance, legibility and private paths.
+- Capture the Windows candidate package with a clean profile. Lead with an original character in a film scene and real controls, followed by tracks and subtitles, the playlist and playback order. Keep [Windows screenshots](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/screenshots-and-images) as unmodified PNGs and create promotional banners separately. Check asset provenance, legibility and private paths.
 - Record the commit, package revision, test results, submission status and public link per channel. Pause a channel on unauthorized access, data damage or cross-channel overwrites. Keep existing installs intact and deliver a higher fixed revision through the same channel. After launch, compare search impressions, page views and installs by market and language where available. Keep copy fixed when testing the lead image.
 
 ## Completion checks
