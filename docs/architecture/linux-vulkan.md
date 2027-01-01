@@ -22,7 +22,7 @@ Select a particular GPU by setting `OPENPLAYER_LINUX_VULKAN_UUID` to the device 
 
 ## Presenting a frame
 
-For an unchanged video size on a visible playback window, the [Linux update callback](../../apps/desktop/native/src/player/player_view.rs) can refresh an already painted GPUI dynamic texture directly. This reuses the existing layout. First frames, resizes, loading, errors, active subtitle overlays and guest views that block the player use the regular view update. The device checks, DMA-BUF synchronization, plugin surface contract and isolation mode remain the same. [Bazzite comparison](../../tools/benchmarks/4.3.0.md)
+For an unchanged video size on a visible playback window, the [Linux update callback](../../apps/desktop/native/src/player/player_view.rs) can refresh an already painted GPUI dynamic texture directly. This reuses the existing layout. First frames, resizes, loading, errors, active subtitle overlays and guest views that block the player use the regular view update. The device checks, DMA-BUF synchronization, plugin surface contract and isolation mode remain the same. [Linux measurements and test setup](../../tools/benchmarks/4.3.0.md#linux)
 
 ## Native checks
 

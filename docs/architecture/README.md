@@ -1,40 +1,81 @@
-# Desktop architecture
+# OpenPlayer 4.3 desktop architecture
 
-[OpenPlayer roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [Regression checks](regression-checks.md) · [Desktop thumbnails](desktop-thumbnails.md) · [4.3.0 measurements](../../tools/benchmarks/4.3.0.md)
+[Roadmap](roadmap.md) · [中文路线图](roadmap.zh-CN.md) · [4.4 plan](roadmap-4.4.md) · [Regression checks](regression-checks.md) · [Desktop thumbnails](desktop-thumbnails.md) · [4.3.0 measurements](../../tools/benchmarks/4.3.0.md)
 
-The desktop binary uses a GPUI Fast player window with separate native settings and theme designer windows. The host and plugins use GPUI Kit 1.0's `gpui-base` with the `gpui-fast` feature for switches, menus and progress. Playback controls, settings, the playlist, the file browser and its previews use the same Rust views on each platform. libmpv starts on first playback. Stopping releases the main playback core, and closing the browser releases the preview decoder. [Player sources](../../apps/desktop/native/src/player/)
+The [desktop](../../apps/desktop/native/Cargo.toml) combines a shared Rust playback core with native GPUI Fast windows. All three platforms use libmpv. The diagram follows **local playback in the default sandbox**. Arrows show runtime interactions. The desktop owns the window and decides what a worker or plugin may access.
+
+```mermaid
+flowchart TB
+    subgraph host["Desktop process"]
+        UI["GPUI windows and input"] --> Controller["Desktop controller"]
+        Tools["Plugin and MCP requests"] --> Gate["Host authorization and dispatch"]
+        Gate --> Controller
+        Controller <--> Core["Core and media<br/>Queue, clock and session rules"]
+        Controller --> Store["Storage<br/>Preferences and history"]
+        Controller <--> Broker["Media broker and mpv adapter"]
+        Present["Platform presentation"] --> UI
+    end
+    subgraph worker["Local playback worker"]
+        MPV["libmpv"] --> Output["Offscreen render target"]
+    end
+    Broker -->|"Read grants and commands"| MPV
+    MPV -->|"Playback events"| Broker
+    Output -->|"Shared frame or pixels"| Present
+```
+
+## Ownership and dependencies
+
+The [Cargo workspace](../../Cargo.toml) contains the desktop, 18 shared crates and a plugin CLI. [CI](../../.github/workflows/ci.yml) checks that core, media, catalog and tasks stay independent of GPUI, libmpv and redb. Rendering and effects stay independent of GPUI and redb. The SDK and plugin runtime have no dependency on the desktop or playback backend.
+
+| Area | Shared crates (omit the `openplayer-` prefix) | Desktop responsibilities |
+| --- | --- | --- |
+| Playback | `core`, `media`, `backend-mpv` | Translate input, coordinate file changes and adaptive keyboard seeking, apply player controls and project state into views. |
+| Rendering | `renderer`, `video-effects`, `isolation` | Grant local media access, coordinate workers, attach surfaces, compose frames and manage capture. |
+| Library | `catalog`, `sources`, `metadata`, `media-tools`, `tasks` | Own the library database, map records to pages and schedule scans and previews. |
+| Extensions | `plugin-sdk`, `plugin-runtime`, `control`, `automation`, `integration` | Enforce grants, dispatch tools, render native components and apply approved operations. |
+| Persistence and updates | `storage`, `updater` | Coordinate resume, preferences and platform installation. |
+
+The [Rust SDK](../../crates/openplayer-plugin-sdk/Cargo.toml) is versioned separately. OpenPlayer 4.3 uses SDK 3.10.0 and accepts API 2 and API 3 manifests. The host resolves [declared capabilities](../plugins/native-sdk.md#api-3-manifests-and-tools) and still dispatches some [official plugin tools](../../apps/desktop/native/src/player/player_view/plugins/automation.rs) by package ID and operation. The local media sandbox covers specific worker processes. Network playback, the desktop and [standalone plugin services](../plugins/services.md) have separate trust boundaries.
+
+## Native windows and controls
+
+The desktop binary uses a player window with separate native settings and theme designer windows. The host and plugins use `gpui-base` 1.1.0 with the `gpui-fast` feature for switches, menus and progress. Playback controls, settings, the playlist, the file browser and its previews use the same Rust views on each platform. libmpv starts on first playback. Stopping releases the main playback core, and closing the browser releases the preview decoder. [Player sources](../../apps/desktop/native/src/player/)
 
 The [Settings window](../../apps/desktop/native/src/player/player_view/settings_window.rs) is created on demand and holds a weak reference to the player. The player retains ownership of commands, plugin permission checks and preferences. [Setting entries](../../apps/desktop/native/src/player/settings/entries.rs) supply the regular pages, search and the Modified filter. Their search indexes are built on the first query and discarded on invalidation or close. Only the last page and normal window size are persisted as window state. Restoration rechecks live values, with a six-second undo that does not overwrite a subsequent edit. Browser cache cleanup runs on a background executor and only targets recognized disposable files.
 
 The [theme SDK](../plugins/native-sdk.md#static-themes-and-icon-packs-37) describes passive packages. The plugin runtime validates archives and images before installation. The host resolves user overrides, the selected light or dark design and any separate icon pack. Previews are transient. The [window layout policy](../../apps/desktop/native/src/player/window_layout/placement.rs) records manual changes to an empty window when enabled. Playback sizing and per-instance MCP moves do not update that preference.
 
+## Presentation and updates
+
+Hardware decoding, rendering and presentation are separate decisions. A software renderer can still receive hardware-decoded frames. A renderer fallback preserves the selected media access mode.
+
 | Platform | Video presentation | Installed update |
 | --- | --- | --- |
-| Windows | D3D11 swap chain composed with the GPUI window, with an optional [Vulkan render target](windows-vulkan.md) for local playback | The verified NSIS installer closes the matching installation, updates silently and relaunches it on success. |
-| macOS | Apple Silicon uses a dedicated render thread for [isolated local frames](macos-isolation.md), with direct Metal sampling of eligible private IOSurfaces, a readback path and a software fallback | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
-| Linux | GPUI reuses a video texture on X11 and Wayland. The [AppImage](../../tools/benchmarks/linux-vulkan-4.1.0.md) also supports Vulkan and DMA-BUF. | The Debian package uses apt with PolicyKit. The AppImage is replaced atomically. The player restarts after installation. |
+| Windows x64 | D3D11 and DirectComposition present the video alongside GPUI. Compatible builds can opt into a [Vulkan render target](windows-vulkan.md) for local playback. | The verified NSIS installer closes the matching installation, updates silently and relaunches it on success. |
+| macOS ARM64 | A dedicated thread renders [local frames](macos-isolation.md) through CGL to private IOSurfaces. Metal samples eligible BGRA frames directly. Readback and software fallbacks remain available. | The updater stages and checks the bundle, swaps it into a writable location and restarts. Read-only locations fall back to Finder. |
+| Linux x64 | GPUI reuses a video texture on X11 and Wayland. The AppImage probes [Vulkan and DMA-BUF](linux-vulkan.md) for local playback. The Debian package uses the system libmpv software renderer. | The Debian package uses apt with PolicyKit. The AppImage is replaced atomically. The player restarts after installation. |
 
-The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. The Linux and macOS packages ship the unified native interface starting with 2.0.1. [Updater](../../crates/openplayer-updater/src/lib.rs) · [2.0.1 release notes](../releases/v2.0.1.md)
+The release checker filters the stable GitHub releases by installed major version, architecture and package type. The download is verified against the matching SHA-256 before installation. [Updater](../../crates/openplayer-updater/src/lib.rs) · [Upgrade checks](regression-checks.md#published-build-upgrade)
 
 ## Windows media isolation
 
-On Windows 4.0 the desktop acts as the broker for local media. [openplayer-isolation](../../crates/openplayer-isolation/src/lib.rs) starts restricted processes by default, [the mpv adapter](../../crates/openplayer-backend-mpv/src/isolated/mod.rs) routes typed commands, and [the desktop](../../apps/desktop/native/src/player/isolation/mod.rs) composes the resulting surfaces and manages captures. Network playback retains its existing path. See the [isolation model and limitations](windows-isolation.md).
+On Windows the desktop acts as the broker for local media. [openplayer-isolation](../../crates/openplayer-isolation/src/lib.rs) starts restricted processes by default, [the mpv adapter](../../crates/openplayer-backend-mpv/src/isolated/mod.rs) routes typed commands, and [the desktop](../../apps/desktop/native/src/player/isolation/mod.rs) composes the resulting surfaces and manages captures. A failed sandbox launch leaves the local file closed. See the [isolation model and limitations](windows-isolation.md).
 
 ## macOS media isolation
 
 The [macOS broker](macos-isolation.md) passes read-only descriptors for local playback, inspection, previews and PCM extraction. Separate Seatbelt policies cover the media workers and external local FFmpeg jobs. These policies do not sandbox the whole desktop or network playback.
 
+For the main local video, the [host](../../apps/desktop/native/src/player/isolation/software/apple.rs) sizes a private surface pool in physical pixels, including portrait and landscape 4K output. The [GPUI Apple patch](../../vendor/gpui-fast-apple/OPENPLAYER.md) lets Metal sample the active image region directly. A slot becomes writable again only after both the UI and GPU release the frame. If every lease is in use, the host can read back pixels. Plugin video views use pixel transfer.
+
 ## Linux media isolation
 
 On [Ubuntu 24.04](https://documentation.ubuntu.com/release-notes/24.04/), AppArmor may allow the namespace but deny the capabilities bubblewrap needs to initialize its isolated loopback device. If playback fails with `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`, ask the system administrator to review the distribution's `bwrap-userns-restrict` profile in the updated `apparmor-profiles` package. It permits namespace setup while denying capabilities to child programs. For an administrator-approved test on a machine without an existing bwrap profile, loading it with `sudo apparmor_parser -a /usr/share/apparmor/extra-profiles/bwrap-userns-restrict` applies until reboot or a policy reload. The policy affects other bubblewrap clients too. Neither installer changes AppArmor settings. Keep the system-wide restrictions enabled.
 
-Linux 4.0 uses [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs) by default for local playback, local video in plugin views, thumbnails, seek previews and media information. The Debian package depends on `bubblewrap` 0.8 or later. AppImage users also need `/usr/bin/bwrap` on the host. System policy must allow unprivileged user namespaces. If the sandbox cannot start, local playback reports an error and leaves the file closed.
+Linux uses [bubblewrap](../../crates/openplayer-isolation/src/bubblewrap.rs) by default for local playback, local video in plugin views, thumbnails, seek previews and media information. The Debian package depends on `bubblewrap` 0.8 or later. AppImage users also need `/usr/bin/bwrap` on the host. System policy must allow unprivileged user namespaces. If the sandbox cannot start, local playback reports an error and leaves the file closed.
 
 The [broker](../../crates/openplayer-isolation/src/linux.rs) passes read-only media descriptors over Unix sockets. The [playback worker](../../apps/desktop/native/src/player/isolation/linux.rs) renders into a host-sized shared buffer. An independent Unix stream carries fixed-size draw requests and one-byte replies so a blocking mpv property query cannot delay the next draw. By default, aligned frames go straight to the shared memory buffer. The host reads completed pixels and updates a reusable GPUI texture.
 
-The AppImage [checks Vulkan capabilities](linux-vulkan.md) on the available devices for the main local video. The host checks device and driver identities, clears two dedicated [DMA-BUF slots](../../apps/desktop/native/src/player/video_unix/dmabuf.rs) as they are allocated and grants their descriptors to the playback worker. The worker renders offscreen and returns a status byte. GPUI samples the completed slot into its own texture. For stable video-only frames on Linux the desktop refreshes that texture without laying out the entire window again. A failed import switches to shared memory. An unavailable render API keeps the software renderer. Both fallbacks retain the selected isolation mode. Plugin viewports, previews, network playback and the SDK keep their existing paths.
-
-Short local recordings can lose their first keyframe when a long GOP exceeds the playback cache. On Linux the [recording writer](../../apps/desktop/native/src/player/capture/linux_remux.rs) can recover these packets from the original read grant. It runs the system FFmpeg in a separate bubblewrap process with a seekable input and a single temporary output descriptor, without mounting either user directory. This optional path needs FFmpeg with the `fd` protocol. If unavailable, the writer retains mpv's continuous recording.
+The AppImage [checks Vulkan capabilities](linux-vulkan.md) on the available devices for the main local video. The host checks device and driver identities, clears two dedicated [DMA-BUF slots](../../apps/desktop/native/src/player/video_unix/dmabuf.rs) as they are allocated and grants their descriptors to the playback worker. The worker renders offscreen and returns a status byte. GPUI samples the completed slot into its own texture. For stable video-only frames on Linux the desktop refreshes that texture without laying out the entire window again. A failed import switches to shared memory. An unavailable render API keeps the software renderer. Both fallbacks retain the selected isolation mode. Plugin viewports, previews, network playback and the SDK keep their existing paths. The [4.1 AppImage measurements](../../tools/benchmarks/linux-vulkan-4.1.0.md) document the original device selection policy.
 
 The AppImage enables VA-API through DRM render nodes and can use the system VA libraries alongside the installed driver. The software renderer uses fast color conversion by default. Enable **High-precision color conversion** under **Settings → Playback** to restore the previous chroma and rounding behavior while retaining hardware decode.
 
@@ -44,9 +85,17 @@ Linux and macOS local playback share a [software scaler](../../apps/desktop/nati
 
 The playback worker can access selected GPU devices and the session’s PulseAudio-compatible socket when available. Preview workers do not receive those grants. For local screenshots and original recordings, the playback worker writes to a private staging directory. The host copies from its pre-opened file descriptor and publishes the result in the selected directory. Long recordings can temporarily use space on both filesystems. Network playback, separate transcodes, exports and external tools run outside this sandbox. **Full access** keeps separate workers but removes bubblewrap restrictions. Confirming the change in Settings → Playback → Media security restarts the player automatically once pending tasks finish. Switching back to Sandbox takes effect on the next restart. [Regression checks](regression-checks.md#playback-checks)
 
-If the beginning of a local Linux recording has fallen outside the seekable cache, [keyframe recovery](../../apps/desktop/native/src/player/capture/linux_remux.rs) can run system FFmpeg in a **separate** bubblewrap sandbox. The writer uses an independent file offset on the input descriptor retained when recording began. It receives the input and temporary output by descriptor, without access to the user's source or output directory. It copies selected internal streams, including active subtitle tracks and Matroska attachments where supported. The host probes the result before replacing the bounded or continuous mpv recording. No additional playback cache or plugin permission is required.
+If the beginning of a local Linux recording has fallen outside the seekable cache, [keyframe recovery](../../apps/desktop/native/src/player/capture/linux_remux.rs) can run system FFmpeg in a **separate** bubblewrap sandbox. The writer uses an independent file offset on the input descriptor retained when recording began. It receives the input and temporary output by descriptor, without access to the user's source or output directory. It copies selected internal streams, including active subtitle tracks and Matroska attachments where supported. The host probes the result before replacing the bounded or continuous mpv recording. This optional path requires FFmpeg with the `fd` protocol. If unavailable, the writer retains mpv's continuous recording. No additional playback cache or plugin permission is required.
 
 ## Changing playback code
+
+### Playback decisions and observations
+
+The core tracks pending seeks. The desktop [adaptive keyboard scheduler](../../apps/desktop/native/src/player/controller/key_seek.rs) chooses how to reach the target. All three platforms use the same policy for local video, regardless of decoder. A single press seeks precisely. Repeats accumulate against the requested position. If playback falls behind, the controller can merge repeats or show a keyframe preview. [Key release or a deadline](../../apps/desktop/native/src/player/player_view/input.rs) commits the final exact seek. Network and audio-only playback keep the ordinary seek path.
+
+The [performance monitor](../../apps/desktop/native/src/player/player_view/monitor.rs) still samples mpv properties from the desktop view. It caches decode statistics for 800 ms and combines them with platform-specific observations. Measure worker output, UI consumption and visible frame changes separately. For example, the [4.3 Apple Silicon measurements](../../tools/benchmarks/4.3.0.md#apple-silicon) recorded 480 frames from the worker in eight seconds while the UI picked up 430. A newer frame can replace an unconsumed one even when the decoder reports zero drops.
+
+### Frame delivery and playback lifecycle
 
 - On macOS and Linux the [render thread](../../apps/desktop/native/src/player/video_unix/worker.rs) coalesces window resizes and frame notifications without waiting for a GPUI paint. It uses the software context directly for network playback. For local playback on both platforms the worker process owns the context. GPUI owns image lifetimes and consumes only frames that match the current viewport.
 - Software contexts disable mpv output rotation before loading because some libmpv versions crop an unrotated buffer using rotated dimensions. Software playback and plugin views use a named video filter before subtitle compositing. The [frame reader](../../apps/desktop/native/src/player/frame_read.rs) reads orientation during preload and rotates scaled pixels, preserving the preview selection filter and paused first frame. Windows D3D11 output keeps native rotation.
@@ -55,21 +104,27 @@ If the beginning of a local Linux recording has fallen outside the seekable cach
 - [PlayerView](../../apps/desktop/native/src/player/player_view.rs) requests the main instance on demand and attaches the renderer before passing the handle to the [controller](../../apps/desktop/native/src/player/controller.rs). Resume a replacement after it loads, as keep-open can still pause the outgoing file. On stop, cancel render notifications and detach the renderer before releasing the playback core. The [render context](../../crates/openplayer-renderer/src/lib.rs) unregisters its callback before freeing the context.
 - The queue selection belongs to the playback core. The desktop projects it into the UI and rebuilds playlist labels only on membership changes. Snapshots share unchanged lists and shortcut bindings. Use copy-on-write for binding edits so previous snapshots stay valid.
 - Video updates wake GPUI through a single-slot channel. Timeline sampling runs separately. The controller's `poll()` processes playback events and pending writes. Calling `snapshot()` only reads UI state. Use the [Windows benchmark](../../tools/benchmarks/README.md) for same-machine comparisons.
-- [openplayer-plugin-runtime](../../crates/openplayer-plugin-runtime/src/lib.rs) discovers packages, hashes approval snapshots, validates Wasm and checks Win64 package headers without loading DLLs, and checks actions and updates. The desktop supplies its catalog. The [CLI](../../tools/plugin-cli/) uses the same host checks without GPUI or mpv.
-- [openplayer-renderer](../../crates/openplayer-renderer/src/lib.rs) owns the mpv callback and render calls, D3D11 device creation and Unix aligned software buffers. GPUI retains window composition and image lifetimes. [openplayer-video-effects](../../crates/openplayer-video-effects/src/lib.rs) owns Windows D3D12 queues, adapter resolution and the [native video ABI host](../plugins/video-providers.md). Official provider DLLs handle NR, XeMFG and LSFG4. The [3.4 output plan](video-export-3.4.zh-CN.md) covers recording and export. The [provider contract](../plugins/video-providers.md#enhanced-capture-on-windows) describes texture access.
+
+### Rendering and Windows video effects
+
+- [openplayer-renderer](../../crates/openplayer-renderer/src/lib.rs) owns the mpv callback and render calls, D3D11 device creation and Unix aligned software buffers. GPUI retains window composition and image lifetimes. [openplayer-video-effects](../../crates/openplayer-video-effects/src/lib.rs) owns Windows D3D12 queues, adapter resolution and the [native video ABI host](../plugins/video-providers.md). Official provider DLLs handle NR, XeMFG and LSFG4. See the SDK for [capture](../plugins/native-sdk.md#capture-commands) and [export](../plugins/native-sdk.md#video-export-in-34). The [provider contract](../plugins/video-providers.md#enhanced-capture-on-windows) describes texture access.
 - On Windows a direct media launch starts a single D3D11 and mpv preparation worker while GPUI opens. An empty launch still waits for a media request. The worker hands off an unused renderer once. Window attachment, file loading and subsequent rendering stay on the window thread. The first local load releases its clock when the first frame or redraw is submitted, when audio-only playback is detected, when a separate presentation path takes over, or at the first poll after 550 ms. User transport commands cancel the automatic resume. Compiled shaders are cached under the local app cache when available.
 - [Windows color selection](../../apps/desktop/native/src/player/video/color.rs) checks the source transfer function and bit depth separately from the DXGI output containing the window. The primary surface can use RGB10A2 for SDR or PQ/BT.2020. libmpv handles the output transfer function, primaries, peak and dithering. The 8-bit SDR fallback remains available. The host keeps subtitle surfaces, wall sessions and the 8-bit enhancement pipeline independent. The picture controls use the native settings database and affect only the primary playback handle.
 - The window thread draws and signals a D3D11 shared texture. Only the first generated pair transfers ownership of the effects session to a worker. Standard playback continues until the session returns. A fresh base frame restores the enhanced surface, including after a seek. A dropped receiver prevents late attachment. GPU teardown retains runtime and resource leases off the UI thread.
-- [Windows presentation](../../apps/desktop/native/src/player/video.rs) and [Unix presentation](../../apps/desktop/native/src/player/video_unix.rs) share the UI. Profile [Windows effects](../../crates/openplayer-video-effects/src/frame_generation.rs) first. Preserve seek, resize and loop recovery as well as ordinary playback on both paths.
+- [Windows presentation](../../apps/desktop/native/src/player/video.rs) and [Unix presentation](../../apps/desktop/native/src/player/video_unix.rs) share the UI. Preserve seek, resize and loop recovery as well as ordinary playback on both paths. Include [Windows effects](../../crates/openplayer-video-effects/src/frame_generation.rs) in regression checks.
 - Windows checks the shared input fence before querying DXGI. When NR and XeMFG are both active, one redraw can retry an eligible frame without shifting the NR clock. At 6×, up to four native presents may remain when the next input starts. Timeline and multiplier changes still require a full drain. Set `OPENPLAYER_XEMFG_TRACE=1` to log stages taking at least 2 ms.
-- Starting with 2.3.0, a clean desktop profile has zero installed plugins. Opening Discover fetches repository metadata. Only an explicit install fetches plugin code. The host retains shared capture, track styling, stream, service and video APIs. Test packages under crates/openplayer-plugin-runtime/tests/fixtures never ship with the desktop.
-- Keep plugin requests behind the [SDK contract](../plugins/native-sdk.md). Validate permissions and arguments in the host, then test both an existing package and the new behavior. The [3.0 control guide](control-3.md) describes the opt-in local server, client registration and saved workflows. See the [acceptance plan](roadmap-3.0.md) for the release checklist.
 
-## Library and background work in 3.2
+### Plugin integration
 
-The [catalog crate](../../crates/openplayer-catalog/src/lib.rs) indexes source counts and newest-first IDs and caches positions for a filtered result. The desktop store owns redb, records and query projection. Reopening still reads the local index. The [background budget](../../crates/openplayer-tasks/src/lib.rs) samples playback and late UI ticks. Scans, poster loading and browser previews check it during a job.
+- [openplayer-plugin-runtime](../../crates/openplayer-plugin-runtime/src/lib.rs) discovers packages, hashes approval snapshots, validates Wasm and checks Win64 package headers without loading DLLs. It also checks actions and updates. The desktop supplies its catalog. The [CLI](../../tools/plugin-cli/) uses the same host checks without GPUI or mpv.
+- A clean desktop profile has zero installed plugins. Opening Discover fetches repository metadata. Only an explicit install fetches plugin code. The host retains shared capture, track styling, stream, service and video APIs. Test packages under `crates/openplayer-plugin-runtime/tests/fixtures` never ship with the desktop.
+- Keep plugin requests behind the [SDK contract](../plugins/native-sdk.md). Validate permissions and arguments in the host, then test both an existing package and the new behavior. The [MCP guide](control-3.md) describes the opt-in local server, client registration and saved workflows. See the [regression checks](regression-checks.md) for the release checklist.
 
-[History writes](../../crates/openplayer-storage/src/playback_store/writer.rs) coalesce in the background and drain on clear or exit. The controller drops stale sidecar searches after a media change. See the [SDK guide](../plugins/native-sdk.md) for the separate local capability and HTTP source contracts.
+## Library and playback history
+
+The [catalog crate](../../crates/openplayer-catalog/src/lib.rs) indexes source counts and newest-first IDs and caches positions for a filtered result. The [desktop library store](../../apps/desktop/native/src/player/player_view/plugins/views/library/store.rs) owns redb, records and query projection. A cold load still deserializes every record and rebuilds search data before serving pages. The [background budget](../../crates/openplayer-tasks/src/lib.rs) samples playback and late UI ticks. Scans, poster loading and browser previews check it during a job. See the [SDK guide](../plugins/native-sdk.md) for the separate local capability and HTTP source contracts.
+
+Resume uses a separate [playback store](../../crates/openplayer-storage/src/playback_store/store.rs) with short-lived read handles. When resuming a local file, the controller looks up the incoming position before queuing progress for the outgoing item. [History writes](../../crates/openplayer-storage/src/playback_store/writer.rs) coalesce in the background and drain on clear or exit. Private playback leaves old entries visible, skips automatic resume and never backfills progress when private mode ends. The controller drops stale sidecar searches after a media change. The [Windows resume benchmark](../../tools/benchmarks/4.3.0.md#resume-and-startup-on-windows) measures foreground storage work separately from writer completion and media startup.
 
 ## Build
 
@@ -88,13 +143,13 @@ cargo test --locked --workspace
 
 ## GitHub releases
 
-Pushing a stable `v4.x.y` tag builds four full packages and a lightweight Windows update, then stages a draft. The repository enables `OPENPLAYER_AUTO_PUBLISH`, so the draft publishes automatically once the three installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares uploaded files to the validated artifacts. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
+Pushing a stable `v4.x.y` tag builds four full packages and a lightweight Windows update, then stages a draft. With `OPENPLAYER_AUTO_PUBLISH` enabled, the draft publishes automatically once the three installation and upgrade jobs and the matching repository CI pass. For a single release, run the Release workflow on `main` with the matching tag and select `auto_publish`. The workflow compares uploaded files to the validated artifacts. The version in Cargo and the corresponding release notes must match the tag. [Release workflow](../../.github/workflows/release.yml)
 
 Each platform builds and validates its packages on one runner. The release job uploads the production files before enabling test updates, then downloads the same artifact to test the installation. The two upgrade fixtures reuse local dependencies and the Cargo build directory. Rerunning a platform reuses its uploaded candidate within that run. Staging waits for all platforms. Use a new run to rebuild a candidate from scratch.
 
 The [hosted runner retry workflow](../../.github/workflows/retry-hosted.yml) checks failed CI and Release runs on main and stable release tag pushes. It requests a retry only when GitHub reports that no hosted runner acquired the job and no steps ran. It stops at attempt four. Test failures, manual cancellations, PRs and mixed failures require review.
 
-GitHub Latest tracks the highest stable version. Maintenance releases for older versions keep their direct downloads. Regular in-app updates stay within the installed major version. OpenPlayer 2.5.1 offers a separate, optional upgrade to 3.x.
+GitHub Latest tracks the highest stable version. Maintenance releases for older versions keep their direct downloads. Regular in-app updates stay within the installed major version.
 
 For a verification-only build, leave the dispatch options clear. For a separately approved release, stage a draft and then run the existing `publish` option with its candidate run ID and native acceptance URL.
 

@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer 官網 · 暮色中的《玻璃之城》" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>高效能、AI 原生、可擴充的媒體播放器，支援 Windows、macOS 和 Linux。</strong>
+  <strong>OpenPlayer 是一款支援 Windows、macOS 和 Linux 的開放原始碼影音播放器。</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | 功能 | 使用情境 |
 | --- | --- |
-| **原生播放** | 使用 Rust 與 GPUI Fast 打造原生介面，由 libmpv 播放影音。拖曳進度列預覽畫面，或逐格查看細節。 |
+| **原生播放** | 以 Rust 與 GPUI Fast 打造原生介面，透過 libmpv 播放 MP4、MKV、WebM 等格式。可載入外掛字幕、在進度列預覽畫面，或逐格查看細節。 |
 | **沙盒播放** | 從 4.0 起，Windows、macOS 和 Linux 預設在權限受限的處理程序中預覽及播放本機媒體。 |
 | **畫質增強** | Windows 支援 HDR 輸出。在相容的硬體上，可使用 LSFG4 或 XeFG 補幀，並透過 DLSS NR 提升畫質。 |
 | **媒體管理** | 安裝媒體庫外掛後，瀏覽本機資料夾、Jellyfin、OpenList 和 WebDAV，從上次中斷處繼續觀看。 |
@@ -48,7 +48,7 @@
 
 ## 介面預覽
 
-![OpenPlayer 播放《Arctic Passage》時的畫面與播放列](../../docs/assets/readme/playback.webp)
+![OpenPlayer 播放《雲端之上》，右側展開播放清單，底部顯示進度列](../../docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>展開查看檔案瀏覽器與影片預覽</summary>
@@ -61,7 +61,7 @@
 
 開啟資料夾時，解碼器可能已在讀取影片以產生縮圖。OpenPlayer 將媒體的唯讀存取權交給受限的處理程序，減少解碼器出錯時能存取的資源，也不必等整個檔案掃描完才播放。沙盒無法保證檔案安全，網路串流和外掛程式本身也不在保護範圍內。
 
-Windows 透過 D3D11 共用紋理。macOS 和 Linux 將繪圖與播放控制分開，減少等待。在我們的 Bazzite 測試機上，播放相同的 1080p30 影片時，CPU 使用率比 3.10.5 降低約 49%。實際效果視硬體與驅動程式而定。
+Windows 透過 D3D11 共用紋理。Mac 和 Linux 將繪圖與播放控制分開，避免耗時的播放指令延誤下一幀。在同一台 Linux 電腦上播放同一段 1080p30 影片時，OpenPlayer 4.0.0 的 CPU 使用率比 3.10.5 低約 49%。實際效果視硬體與驅動程式而定。
 
 [隔離範圍、效能實測與升級說明](../releases/v4.0.0.md)
 
@@ -83,6 +83,8 @@ Windows 透過 D3D11 共用紋理。macOS 和 Linux 將繪圖與播放控制分�
 macOS 安裝套件採用臨時簽署，尚未通過 Apple 公證。
 
 在 **設定 → 關於** 檢查更新。Windows 會在本機 libmpv 校驗值相符時自動選擇「輕量更新」。macOS 和 Linux 會下載完整套件。
+
+目前可從 GitHub 下載並直接安裝 OpenPlayer。Microsoft Store（Windows）和 Flathub（Linux 的 Flatpak 版）仍在規劃中，尚未上架。上架後，透過這些管道安裝的版本將由商店或軟體中心管理更新。
 
 ## 外掛生態系
 

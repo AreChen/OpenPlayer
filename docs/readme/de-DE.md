@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer-Website – City of Glass in der Abenddämmerung" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>Ein leistungsstarker, KI-nativer und erweiterbarer Mediaplayer für Windows, macOS und Linux.</strong>
+  <strong>OpenPlayer ist ein quelloffener Video- und Audioplayer für Windows, macOS und Linux.</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | Funktion | Anwendung |
 | --- | --- |
-| **Native Wiedergabe** | Spiele Videos mit libmpv in einer nativen Oberfläche aus Rust und GPUI Fast ab. Nutze die Vorschau auf der Zeitleiste oder gehe Bild für Bild weiter. |
+| **Native Wiedergabe** | Spiele MP4-, MKV- und WebM-Dateien mit libmpv ab. In der nativen Oberfläche aus Rust und GPUI Fast kannst du externe Untertitel laden, Szenen auf der Zeitleiste vorab ansehen und Bild für Bild weitergehen. |
 | **Wiedergabe in der Sandbox** | Ab 4.0 laufen lokale Vorschau und Wiedergabe unter Windows, macOS und Linux standardmäßig in Prozessen mit eingeschränkten Rechten. |
 | **Bildqualität** | Unter Windows steht die HDR-Ausgabe zur Verfügung. Mit passender Hardware erzeugen LSFG4 oder XeFG Zwischenbilder und DLSS NR verbessert die Bildqualität. |
 | **Mediathek** | Durchsuche mit dem Mediathek-Plugin lokale Ordner, Jellyfin, OpenList und WebDAV. Setze Folgen dort fort, wo du aufgehört hast. |
@@ -48,7 +48,7 @@
 
 ## Einblicke
 
-![OpenPlayer bei der Wiedergabe von Arctic Passage mit eingeblendeter Steuerung](../../docs/assets/readme/playback.webp)
+![OpenPlayer spielt Above the Clouds mit geöffneter Wiedergabeliste und sichtbarer Zeitleiste ab](../../docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>Ordner und Videovorschauen im Medienbrowser anzeigen</summary>
@@ -61,7 +61,7 @@
 
 Schon beim Öffnen eines Ordners kann ein Decoder Videos für die Vorschau einlesen. OpenPlayer gibt dem eingeschränkten Prozess nur Lesezugriff auf die jeweilige Datei. So bleibt der Zugriff bei einem Decoderfehler begrenzt und die Wiedergabe kann ohne vollständigen Scan beginnen. Die Sandbox garantiert keine sicheren Dateien. Netzwerkstreams und die Plugins selbst sind ausgenommen.
 
-Windows nutzt gemeinsam verwendete D3D11-Texturen. macOS und Linux trennen die Bildausgabe von der Wiedergabesteuerung, um Wartezeiten zu verkürzen. Auf unserem Bazzite-Testgerät sank die CPU-Last beim gleichen 1080p30-Video gegenüber 3.10.5 um etwa 49 %. Die Ergebnisse hängen von Hardware und Treiber ab.
+Windows nutzt gemeinsam verwendete D3D11-Texturen. Auf dem Mac und unter Linux sind Bildausgabe und Wiedergabesteuerung getrennt, damit langsame Befehle das nächste Bild nicht verzögern. Beim Abspielen desselben 1080p30-Videos auf demselben Linux-Rechner war die CPU-Last mit OpenPlayer 4.0.0 rund 49 % geringer als mit 3.10.5. Die Ergebnisse hängen von Hardware und Treiber ab.
 
 [Schutzumfang, Messwerte und Upgrade](../releases/v4.0.0.md)
 
@@ -83,6 +83,8 @@ Für den Wechsel von 3.x das vollständige Installationspaket verwenden. Linux b
 Die macOS-Disk-Images sind ad hoc signiert und wurden von Apple nicht notarisiert.
 
 Suche unter **Einstellungen → Über** nach Updates. Unter Windows wählt der Player „Kompaktes Update“, wenn die Prüfsumme von libmpv übereinstimmt. macOS und Linux laden das vollständige Paket herunter.
+
+Du kannst OpenPlayer direkt von GitHub herunterladen und installieren. Versionen für den Microsoft Store (Windows) und Flathub (Flatpak für Linux) sind geplant, aber noch nicht verfügbar. Künftig soll der Store oder das Softwarecenter die Updates für diese Versionen übernehmen.
 
 ## Plugins
 

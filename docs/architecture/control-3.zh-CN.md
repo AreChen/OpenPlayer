@@ -1,21 +1,21 @@
-# OpenPlayer 3.0 本地控制
+# OpenPlayer 4.x 本地控制
 
-[English](control-3.md) · [本地验收计划](roadmap-3.0.zh-CN.md) · [SDK 3](../plugins/native-sdk.md)
+[English](control-3.md) · [回归检查](regression-checks.md) · [SDK 3](../plugins/native-sdk.md)
 
 ## 接入与撤回
 
 1. 首次运行时 AI 关闭。要使用外部助手，在 **设置 → AI 接入** 单独选择 Codex、Claude Code、OpenCode 或 Pi。安装操作会配置所选客户端的 MCP 和两个 Skill。Pi 需要能读取其 `mcp.json` 的兼容适配器。播放器不会安装助手或适配器。
-2. 打开总开关即可使用播放控制、设置、历史、本地媒体、字幕、抽帧、录制、导出和已启用插件，无需逐个授权或添加目录。客户端可能将内容发送到云端。无痕媒体和队列保持隐藏。从 3.4.0 起，播放器关闭时也可以让助手直接打开它。旧版桥接程序升级后，如客户端没有自动重连，请重新连接 OpenPlayer MCP。
-3. 让助手安装插件时，使用 `plugin_catalog` 查看官方目录、插件中心已添加的源或本地 `.opplugin` 包。确认来源、版本和权限后，助手可通过 `plugin_install` 安装。3.1默认启用新安装的插件。只想安装时可告诉助手“安装后保持停用”，让它传入 `"enable": false` 并核对返回的 `enabled` 值。已安装的插件不会被覆盖。启用后配套指南会同步到已接入的助手。编写插件可使用 `openplayer-plugin-dev` 的离线 SDK 资料。
+2. 打开总开关即可使用播放控制、设置、历史、本地媒体、字幕、抽帧、录制、导出和已启用插件，无需逐个授权或添加目录。客户端可能将内容发送到云端。无痕媒体和队列保持隐藏。播放器关闭时也可以让助手直接打开它。旧版桥接程序升级后，如客户端没有自动重连，请重新连接 OpenPlayer MCP。
+3. 让助手安装插件时，使用 `plugin_catalog` 查看官方目录、插件中心已添加的源或本地 `.opplugin` 包。确认来源、版本和权限后，助手可通过 `plugin_install` 安装。新安装的插件默认启用。只想安装时可告诉助手“安装后保持停用”，让它传入 `"enable": false` 并核对返回的 `enabled` 值。已安装的插件不会被覆盖。启用后配套指南会同步到已接入的助手。编写插件可使用 `openplayer-plugin-dev` 的离线 SDK 资料。
 4. 关闭总开关会停止播放器的本地控制服务。客户端可保持连接，此时工具清单为空。移除客户端注册及受管 Skill 请使用相应的移除操作。已保存的本地任务独立运行，可在播放计划页取消。
 
-## 3.2 起的连接与升级
+## 连接与升级
 
-在同一配置目录升级时，OpenPlayer 会更新已安装的 MCP 和 Skill。从 3.4.0 起，正式版开启 AI 接入后，还会检查客户端是否仍指向同一用户数据目录下的 OpenPlayer 测试版。仅当测试版安装记录、命令、配置位置和 Skill 文件校验一致时，才将注册迁移到正式版，并按当前启用的插件更新指南。客户端的停用状态和其他设置会保留。已删除的注册不会自动恢复，手动修改过的命令和 Skill 不会被覆盖。
+在同一配置目录升级时，OpenPlayer 会更新已安装的 MCP 和 Skill。正式版开启 AI 接入后，还会检查客户端是否仍指向同一用户数据目录下的 OpenPlayer 测试版。仅当测试版安装记录、命令、配置位置和 Skill 文件校验一致时，才将注册迁移到正式版，并按当前启用的插件更新指南。客户端的停用状态和其他设置会保留。已删除的注册不会自动恢复，手动修改过的命令和 Skill 不会被覆盖。
 
 开启 AI 接入后，即使播放器已关闭，MCP 也会列出核心工具。查询工具和窗口列表不会启动播放器。客户端会收到 `notifications/tools/list_changed` 通知。若客户端缓存了工具列表，可使用 `plugin_list` 和 `plugin_call` 查询和调用当前实例的插件。
 
-从 3.4.1 起，Windows 正式安装版通过资源管理器启动独立窗口。助手退出后，播放器可继续运行。助手重新连接时先查询窗口列表，同一控制会话的 `instanceId` 保持不变。窗口关闭或关闭 AI 接入后，旧 ID 失效。启动请求标识只用于确认哪个新窗口响应了请求，不用它控制播放。
+Windows 正式安装版通过资源管理器启动独立窗口。助手退出后，播放器可继续运行。助手重新连接时先查询窗口列表，同一控制会话的 `instanceId` 保持不变。窗口关闭或关闭 AI 接入后，旧 ID 失效。启动请求标识只用于确认哪个新窗口响应了请求，不用它控制播放。
 
 1. 用 `player_instances` 查看可控制的窗口及其标题、加载状态、播放状态和进度。无痕窗口不显示。
 2. 调用 `player_launch` 并传入 `{}`，启动播放器或复用唯一的实例。需要单独打开另一个播放器时传入 `{"newInstance":true}`。最多等待 20 秒。返回 `ready: true` 后保留 `instanceId`。
@@ -24,11 +24,11 @@
 
 ### 性能监视器
 
-从 3.5.0 起，Windows、macOS 和 Linux 上的 `player_monitor` 与 **Ctrl+Shift+P** 控制同一个面板。传入目标窗口的 `instanceId` 和 `"visible":true` 显示面板，传入 `"visible":false` 隐藏。重复请求不会反转开关。省略 `visible` 可查询开关状态 `enabled` 和实际显示状态 `visible`。多路播放墙和展开的插件工作区会暂时隐藏面板。`player_state.monitorVisible` 也能查询实际显示状态。
+Windows、macOS 和 Linux 上的 `player_monitor` 与 **Ctrl+Shift+P** 控制同一个面板。传入目标窗口的 `instanceId` 和 `"visible":true` 显示面板，传入 `"visible":false` 隐藏。重复请求不会反转开关。省略 `visible` 可查询开关状态 `enabled` 和实际显示状态 `visible`。多路播放墙和展开的插件工作区会暂时隐藏面板。`player_state.monitorVisible` 也能查询实际显示状态。
 
 无需打开面板，就能通过 `player_diagnostics` 读取 `videoBitrateBps` 和 `audioBitrateBps`。两项均为 libmpv 根据近期媒体包估算的码率，单位是比特每秒。视频码率的更新频率取决于关键帧间隔。暂无数据时返回 `null`，面板显示 **—**。面板合计显示呈现和解码丢帧，MCP 分别以 `droppedFrames` 和 `decoderDroppedFrames` 返回。Windows 还会在数据可用时显示 D3D11 输出和呈现指标。
 
-3.5.0 随附桥接程序 3.4.3，在桌面未运行时也会列出 `player_monitor`。旧版桥接需先启动桌面，再刷新工具列表。
+随附的 [MCP 桥接程序](../../crates/openplayer-control/Cargo.toml)在桌面未运行时也会列出 `player_monitor`。旧版桥接需先启动桌面，再刷新工具列表。
 
 Windows 常规升级保留已校验且版本兼容的桥接程序和连接。首次从旧版迁移、桥接程序本身更新或文件损坏时，安装器可能需要断开本安装目录下的连接。届时若客户端没有自动恢复，重新连接 OpenPlayer MCP 即可。
 

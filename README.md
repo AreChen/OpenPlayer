@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer home — City of Glass at dusk" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>A high-performance, AI-native, extensible media player for Windows, macOS and Linux.</strong>
+  <strong>OpenPlayer is an open-source video and audio player for Windows, macOS and Linux.</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | Feature | What you can do |
 | --- | --- |
-| **Native playback** | Play local files with libmpv and a native Rust interface built on GPUI Fast. Step through frames or scrub with thumbnail previews. |
+| **Native playback** | Play MP4, MKV and WebM videos, load external subtitles and preview frames on the timeline. Step through a scene one frame at a time. OpenPlayer combines libmpv with a native Rust interface built on GPUI Fast. |
 | **Sandboxed playback** | OpenPlayer 4.0 runs local previews and playback in restricted processes by default on Windows, macOS and Linux. |
 | **Picture quality** | On Windows, play in HDR or add frame generation with LSFG4 or XeFG and neural rendering with DLSS NR on compatible hardware. |
 | **Media library** | Install the library plugin to browse local folders, Jellyfin, OpenList and WebDAV. Pick up an episode where you left off. |
@@ -48,7 +48,7 @@
 
 ## Inside OpenPlayer
 
-![OpenPlayer playing Arctic Passage with the playback bar visible](docs/assets/readme/playback.webp)
+![OpenPlayer playing Above the Clouds with the playlist and timeline visible](docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>Browse folders with video previews</summary>
@@ -61,7 +61,7 @@
 
 Just opening a folder can make a decoder read a file to draw a thumbnail. OpenPlayer hands a restricted worker read-only access to the selected media, limiting what a faulty decoder can reach. Playback can start without scanning the entire file. The sandbox cannot certify a file as safe. Network streams and plugins themselves are outside its scope.
 
-Windows shares D3D11 textures with the player. macOS and Linux handle drawing separately so a slow playback command need not stall the next frame. On our Bazzite device, CPU time for 1080p30 playback fell by 49% compared with 3.10.5. Results vary by hardware and driver.
+Windows shares D3D11 textures with the player. Mac and Linux handle drawing separately so a slow playback command need not stall the next frame. In a same-machine Linux test, OpenPlayer 4.0.0 used about 49% less CPU than 3.10.5 playing the same 1080p30 clip. Results vary by hardware and driver.
 
 [Scope, performance tests and upgrade guide](docs/releases/v4.0.0.md)
 
@@ -72,7 +72,9 @@ Windows shares D3D11 textures with the player. macOS and Linux handle drawing se
   <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
 </p>
 
-In the release page’s **Assets** list, choose the installer by its filename ending.
+**Available now · GitHub Releases**
+
+Choose a package in **Assets** by its filename ending.
 
 - **Windows x64** · `x64-setup.exe`
 - **macOS** · Apple Silicon `arm64.dmg`
@@ -83,6 +85,10 @@ Upgrade from 3.x with the full installer. Linux requires bubblewrap 0.8 or later
 The macOS disk images are ad hoc signed and have not been notarized by Apple.
 
 Check for updates in **Settings → About**. On Windows, the player selects **Lightweight update** when the installed libmpv checksum matches. macOS and Linux download the full package.
+
+**Planned · Microsoft Store for Windows and Flathub for Linux**
+
+Neither store listing is live yet. The plan is for Microsoft Store to update its Windows package and your software center to update the Linux Flatpak. Direct downloads will remain available. [Distribution roadmap](docs/architecture/roadmap-4.4.md)
 
 ## Plugin ecosystem
 

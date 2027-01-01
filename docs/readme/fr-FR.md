@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="Site d’OpenPlayer · City of Glass au crépuscule" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>Un lecteur multimédia haute performance, extensible et doté d’une IA native, pour Windows, macOS et Linux.</strong>
+  <strong>OpenPlayer est un lecteur vidéo et audio open source pour Windows, macOS et Linux.</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | Fonction | Utilisation |
 | --- | --- |
-| **Lecture native** | Regardez vos vidéos avec libmpv dans une interface native en Rust et GPUI Fast. Prévisualisez les scènes sur la barre de lecture ou avancez image par image. |
+| **Lecture native** | Lisez vos fichiers MP4, MKV et WebM avec libmpv dans une interface native conçue avec Rust et GPUI Fast. Chargez des sous-titres externes, prévisualisez les scènes sur la barre de lecture et avancez image par image. |
 | **Lecture en bac à sable** | Depuis la version 4.0, sous Windows, macOS et Linux, des processus aux droits limités assurent par défaut l’aperçu et la lecture des fichiers locaux. |
 | **Qualité d’image** | Profitez du HDR sous Windows. Avec un GPU compatible, générez des images intermédiaires via LSFG4 ou XeFG et améliorez le rendu avec DLSS NR. |
 | **Médiathèque** | Installez l’extension de médiathèque pour parcourir vos dossiers locaux, Jellyfin, OpenList et WebDAV. Reprenez un épisode là où vous l’avez laissé. |
@@ -48,7 +48,7 @@
 
 ## Aperçu
 
-![Lecture d’Arctic Passage dans OpenPlayer avec la barre de commandes](../../docs/assets/readme/playback.webp)
+![Lecture d’Above the Clouds dans OpenPlayer avec la liste de lecture et la barre de progression](../../docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>Afficher les dossiers et les aperçus vidéo de l’explorateur</summary>
@@ -61,7 +61,7 @@
 
 Ouvrir un dossier peut suffire pour que le décodeur lise une vidéo afin de créer une miniature. OpenPlayer lui transmet le fichier en lecture seule et limite ses accès en cas de défaillance. La lecture peut commencer sans analyse intégrale du fichier. Le bac à sable ne garantit pas l’innocuité des fichiers. Les flux réseau et les extensions elles-mêmes restent hors de son périmètre.
 
-Windows partage les textures D3D11. macOS et Linux séparent le rendu des commandes de lecture pour réduire les délais. Sur notre appareil sous Bazzite, la charge CPU a baissé d’environ 49 % par rapport à la version 3.10.5 pour la même vidéo 1080p30. Les résultats dépendent du matériel et des pilotes.
+Windows partage les textures D3D11. Sur Mac et Linux, le rendu est indépendant des commandes de lecture pour éviter qu’une commande lente ne retarde l’image suivante. Lors de la lecture de la même vidéo 1080p30 sur le même ordinateur sous Linux, OpenPlayer 4.0.0 a utilisé environ 49 % de ressources processeur en moins que la version 3.10.5. Les résultats dépendent du matériel et des pilotes.
 
 [Portée de la protection, mesures et mise à niveau](../releases/v4.0.0.md)
 
@@ -83,6 +83,8 @@ Pour passer de la version 3.x à la version 4.0, utilisez le programme d’insta
 Les images disque pour macOS utilisent une signature ad hoc et ne sont pas notariées par Apple.
 
 Recherchez les mises à jour dans **Paramètres → À propos**. Sous Windows, le lecteur choisit « Mise à jour allégée » si l’empreinte de libmpv correspond. macOS et Linux téléchargent le paquet complet.
+
+Vous pouvez déjà télécharger et installer OpenPlayer directement depuis GitHub. Les versions destinées au Microsoft Store (Windows) et à Flathub (Flatpak pour Linux) sont prévues, mais pas encore disponibles. Le magasin d’applications ou la logithèque en assurera les mises à jour.
 
 ## Extensions
 

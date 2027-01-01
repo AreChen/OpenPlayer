@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer 官网 · 暮色中的《玻璃之城》" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>高性能、AI 原生、可扩展的媒体播放器，支持 Windows、macOS 和 Linux。</strong>
+  <strong>OpenPlayer 是一款适用于 Windows、macOS 和 Linux 的开源视频和音频播放器。</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | 功能 | 使用场景 |
 | --- | --- |
-| **原生播放** | 用 Rust 和 GPUI Fast 构建原生界面，由 libmpv 播放音视频。拖动进度条预览画面，或逐帧查看细节。 |
+| **原生播放** | 播放 MP4、MKV、WebM 视频，加载外挂字幕，在进度条上预览画面或逐帧查看细节。使用 libmpv 播放内核和 Rust、GPUI Fast 构建的原生界面。 |
 | **沙盒播放** | 从 4.0 起，Windows、macOS 和 Linux 默认在受限进程中预览和播放本地媒体。 |
 | **画质增强** | Windows 支持 HDR 输出。在兼容设备上，还可以用 LSFG4 或 XeFG 插帧，用 DLSS NR 增强画质。 |
 | **媒体管理** | 安装媒体库插件后，浏览本地文件夹、Jellyfin、OpenList 和 WebDAV，从上次停下的位置继续观看。 |
@@ -48,7 +48,7 @@
 
 ## 界面预览
 
-![OpenPlayer 播放《Arctic Passage》时的画面与播放栏](docs/assets/readme/playback.webp)
+![OpenPlayer 播放《云端之上》，右侧展开播放列表，底部显示进度条](docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>展开查看资源浏览器与视频预览</summary>
@@ -61,7 +61,7 @@
 
 打开一个文件夹时，解码器可能已经在读取视频生成缩略图。OpenPlayer 只把相应媒体的只读访问权交给受限进程，减少解码器出错时能触及的资源，也无需等整段视频扫描完才能播放。沙盒不能证明文件安全，网络播放和插件自身也不在这层保护范围内。
 
-Windows 通过 D3D11 共享画面纹理。macOS 和 Linux 将渲染与播放控制分开，减少慢命令造成的画面等待。在我们的 Bazzite 测试机上，播放同一段 1080p30 视频的 CPU 占用比 3.10.5 降低约 49%。实际效果取决于硬件和驱动。
+Windows 通过 D3D11 共享画面纹理。Mac 和 Linux 将渲染与播放控制分开，减少慢命令造成的画面等待。Linux 同机测试中，4.0.0 播放同一段 1080p30 视频的 CPU 占用比 3.10.5 降低约 49%。实际效果取决于硬件和驱动。
 
 [查看沙盒边界、性能实测与升级说明](docs/releases/v4.0.0.md)
 
@@ -71,6 +71,8 @@ Windows 通过 D3D11 共享画面纹理。macOS 和 Linux 将渲染与播放控�
   <a href="https://github.com/AreChen/OpenPlayer/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88-7652C5?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="下载最新版"></a>
   <a href="https://github.com/AreChen/OpenPlayer/releases/latest/download/release-assets.json"><img src="https://img.shields.io/badge/SHA--256-292436?style=for-the-badge&amp;logo=shieldsdotio&amp;logoColor=white" alt="SHA-256"></a>
 </p>
+
+**现在可用 · GitHub 直接下载**
 
 在发布页的 **Assets** 中，按文件名后缀选择安装包。
 
@@ -83,6 +85,10 @@ Windows 通过 D3D11 共享画面纹理。macOS 和 Linux 将渲染与播放控�
 macOS 安装包使用临时签名，尚未经过 Apple 公证。
 
 在 **设置 → 关于** 检查更新。Windows 会在本机 libmpv 校验值匹配时自动选择「轻量更新」。macOS 和 Linux 下载完整包。
+
+**筹备中 · Windows 微软商店和 Linux Flathub**
+
+两个商店版本均未上架。上架后，Windows 商店版计划由 Microsoft Store 更新，Linux Flatpak 版可通过软件中心更新。GitHub 直接下载会继续保留。[查看分发计划](docs/architecture/roadmap-4.4.zh-CN.md)
 
 ## 插件生态
 

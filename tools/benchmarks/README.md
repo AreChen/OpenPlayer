@@ -1,5 +1,7 @@
 # Playback measurements
 
+[4.4.0 measurement plan](4.4.0-plan.md) covers playback monitor overhead, frame delivery on Apple silicon, Linux and Windows checks, and the 4.3.0 catalog baseline.
+
 [4.3.0 compared with 4.2.0](4.3.0.md) covers playback on all three platforms, Windows effects, the setup wizard and desktop thumbnail checks.
 
 [Vulkan rendering on Windows and Linux](vulkan-renderer.md) compares adapter selection, memory use and frame processing, including neural rendering and frame generation.
@@ -87,7 +89,7 @@ cargo test --locked --release -p openplayer-desktop --lib measure_large_director
 
 ## Playback
 
-Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [4.0.0 local media isolation](windows-4.0.0.md) · [2.1.0 candidate results](windows-2.1.0.md) · [Initial 2.0.5 comparison](windows-2.0.5.md)
+Compare builds on one Windows machine. Keep display settings, power mode, background load, input and the libmpv binary consistent. Results are observations only. There is no pass threshold. [4.0.0 local media isolation](windows-4.0.0.md) · [Archived 2.x measurements](https://github.com/AreChen/OpenPlayer/tree/v4.3.0/tools/benchmarks)
 
 Run from the checkout root in PowerShell 7. Each run briefly opens a player window with fresh data under `target/benchmarks/`. The script closes only the process it started. Use a silent local test clip longer than the measurement period. The player writes its normal test history into the isolated directory, so use synthetic media.
 

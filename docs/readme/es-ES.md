@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="Sitio de OpenPlayer · City of Glass al atardecer" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>Reproductor multimedia de alto rendimiento con IA nativa y funciones ampliables mediante plugins para Windows, macOS y Linux.</strong>
+  <strong>OpenPlayer es un reproductor de vídeo y audio de código abierto para Windows, macOS y Linux.</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | Función | Qué puedes hacer |
 | --- | --- |
-| **Reproducción nativa** | Reproduce vídeos con libmpv en una interfaz nativa creada con Rust y GPUI Fast. Previsualiza escenas en la barra de progreso o avanza fotograma a fotograma. |
+| **Reproducción nativa** | Reproduce archivos MP4, MKV y WebM con libmpv en una interfaz nativa creada con Rust y GPUI Fast. Carga subtítulos externos, previsualiza escenas en la barra de progreso y avanza fotograma a fotograma. |
 | **Reproducción aislada** | Desde la versión 4.0, Windows, macOS y Linux usan por defecto procesos con permisos limitados para la vista previa y la reproducción local. |
 | **Calidad de imagen** | Disfruta de HDR en Windows. Con hardware compatible, genera fotogramas con LSFG4 o XeFG y mejora la imagen con DLSS NR. |
 | **Biblioteca** | Instala el plugin de biblioteca para explorar carpetas locales, Jellyfin, OpenList y WebDAV. Retoma el episodio donde lo dejaste. |
@@ -48,7 +48,7 @@
 
 ## Capturas de pantalla
 
-![OpenPlayer con la barra de reproducción durante Arctic Passage](../../docs/assets/readme/playback.webp)
+![OpenPlayer reproduce Above the Clouds con la lista de reproducción y la barra de progreso visibles](../../docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>Ver el explorador con carpetas y vistas previas de los vídeos</summary>
@@ -61,7 +61,7 @@
 
 Con solo abrir una carpeta, el decodificador puede leer un vídeo para generar una miniatura. OpenPlayer entrega el archivo en modo de solo lectura y limita el acceso del proceso en caso de fallo. La reproducción puede empezar sin analizar todo el archivo. El aislamiento no garantiza que un archivo sea seguro. Las transmisiones de red y los propios complementos quedan fuera de su alcance.
 
-Windows comparte texturas D3D11. macOS y Linux separan el renderizado de los controles de reproducción para reducir las esperas. En nuestro equipo con Bazzite, el uso de CPU al reproducir el mismo vídeo 1080p30 bajó alrededor de un 49 % frente a 3.10.5. El resultado depende del equipo y los controladores.
+Windows comparte texturas D3D11. En Mac y Linux el renderizado y los controles de reproducción funcionan por separado para evitar que una orden lenta retrase el siguiente fotograma. Al reproducir el mismo vídeo 1080p30 en el mismo equipo con Linux, OpenPlayer 4.0.0 usó alrededor de un 49 % menos de CPU que la versión 3.10.5. El resultado depende del equipo y los controladores.
 
 [Protección, pruebas de rendimiento y actualización](../releases/v4.0.0.md)
 
@@ -83,6 +83,8 @@ Para actualizar desde 3.x, usa el instalador completo. Linux requiere bubblewrap
 Las imágenes de disco para macOS llevan una firma ad hoc y no están notarizadas por Apple.
 
 Busca actualizaciones en **Ajustes → Acerca de**. En Windows, si coincide el hash de libmpv, se selecciona «Actualización ligera». En macOS y Linux se descarga el paquete completo.
+
+Ya puedes descargar e instalar OpenPlayer directamente desde GitHub. Tenemos previsto publicarlo en Microsoft Store (Windows) y Flathub (Flatpak para Linux), pero aún no está disponible en estas tiendas. Esas versiones se actualizarán desde la tienda o el centro de software.
 
 ## Ecosistema de plugins
 

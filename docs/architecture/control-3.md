@@ -1,19 +1,19 @@
-# Local control in OpenPlayer 3.0
+# Local control in OpenPlayer 4.x
 
-[中文](control-3.zh-CN.md) · [Acceptance plan](roadmap-3.0.md) · [SDK 3](../plugins/native-sdk.md)
+[中文](control-3.zh-CN.md) · [Regression checks](regression-checks.md) · [SDK 3](../plugins/native-sdk.md)
 
 ## Connect and revoke
 
 1. AI access starts disabled. In **Settings → AI access**, register Codex, Claude Code, OpenCode or Pi individually. Registration writes MCP settings and two Skills. Pi requires an adapter that reads its `mcp.json`. Obtain the client and adapter separately.
-2. Turn on AI access to allow playback, settings, history, local media, subtitles, frame reads, recording, exports and enabled plugins. No additional folder or plugin grants are required. External clients may send content to cloud services. Private media and queues stay hidden. Starting with 3.4.0, your assistant can open the player when closed. Reconnect OpenPlayer MCP if the client misses a bridge upgrade.
-3. Inspect official or configured catalogs or a local `.opplugin` with `plugin_catalog`. Check source, version and permissions before requesting `plugin_install`. In OpenPlayer 3.1, `plugin_install` enables new plugins by default. To install without enabling, ask your assistant to pass `"enable": false`. Check the returned `enabled` value. Existing packages cannot be overwritten. Guides sync on activation. Use `openplayer-plugin-dev` for offline SDK material.
+2. Turn on AI access to allow playback, settings, history, local media, subtitles, frame reads, recording, exports and enabled plugins. No additional folder or plugin grants are required. External clients may send content to cloud services. Private media and queues stay hidden. Your assistant can open the player when closed. Reconnect OpenPlayer MCP if the client misses a bridge upgrade.
+3. Inspect official or configured catalogs or a local `.opplugin` with `plugin_catalog`. Check source, version and permissions before requesting `plugin_install`. `plugin_install` enables new plugins by default. To install without enabling, ask your assistant to pass `"enable": false`. Check the returned `enabled` value. Existing packages cannot be overwritten. Guides sync on activation. Use `openplayer-plugin-dev` for offline SDK material.
 4. Turning off access stops the desktop control service. Connected clients see an empty tool list. Use Remove for the corresponding registration and managed Skills. Cancel saved local tasks separately under Plans.
 
-## Connections and upgrades since 3.2
+## Connections and upgrades
 
 When AI access is enabled, the MCP bridge advertises core tools even while the player is closed. Discovery never opens a window. The bridge sends `notifications/tools/list_changed` for live changes. Clients that cache discovery can use `plugin_list` and `plugin_call` for the target instance.
 
-Starting with 3.4.1, regular Windows installations use Explorer to open an independent player. Playback can continue after the assistant exits. On reconnect, list windows first. Each live control session keeps its `instanceId` until the window closes or AI access is disabled. A separate launch request ID matches the window to the request that opened it.
+Regular Windows installations use Explorer to open an independent player. Playback can continue after the assistant exits. On reconnect, list windows first. Each live control session keeps its `instanceId` until the window closes or AI access is disabled. A separate launch request ID matches the window to the request that opened it.
 
 1. Use `player_instances` to list controllable windows with their titles, loading and playback state, and position. Private windows are omitted.
 2. Call `player_launch` with `{}` to start the player or reuse a single instance. Use `{"newInstance":true}` to open another independent player. Wait up to 20 seconds for `ready: true` and retain the returned `instanceId`.
@@ -22,13 +22,13 @@ Starting with 3.4.1, regular Windows installations use Explorer to open an indep
 
 ### Performance monitor
 
-In 3.5.0, `player_monitor` controls the same overlay as **Ctrl+Shift+P** on Windows, macOS and Linux. Pass the chosen `instanceId` and `"visible":true` to show it or `"visible":false` to hide it. Repeating a request is safe. Omit `visible` to query `enabled` and `visible`. The video wall and expanded plugin workspaces temporarily hide an enabled monitor. `player_state.monitorVisible` reports the effective visibility.
+`player_monitor` controls the same overlay as **Ctrl+Shift+P** on Windows, macOS and Linux. Pass the chosen `instanceId` and `"visible":true` to show it or `"visible":false` to hide it. Repeating a request is safe. Omit `visible` to query `enabled` and `visible`. The video wall and expanded plugin workspaces temporarily hide an enabled monitor. `player_state.monitorVisible` reports the effective visibility.
 
 `player_diagnostics` reads `videoBitrateBps` and `audioBitrateBps` without opening the overlay. These are recent packet rates from libmpv in bits per second. Video updates depend on keyframe spacing. Unavailable measurements return `null` and display as **—**. The overlay adds presentation and decoder drops together. MCP reports them separately as `droppedFrames` and `decoderDroppedFrames`. Windows also shows D3D11 output and presentation data when available.
 
-Upgrades within a profile refresh managed MCP registrations and Skills. Starting with 3.4.0, enabling AI access in the regular desktop also checks for clients registered by an OpenPlayer test profile under the same user data directory. A transfer requires a matching receipt, command, configuration paths and Skill hashes. It updates plugin guides for the current profile and preserves disabled clients and unrelated settings. Deleted registrations stay deleted. Edited commands and Skills are left untouched.
+Upgrades within a profile refresh managed MCP registrations and Skills. Enabling AI access in the regular desktop also checks for clients registered by an OpenPlayer test profile under the same user data directory. A transfer requires a matching receipt, command, configuration paths and Skill hashes. It updates plugin guides for the current profile and preserves disabled clients and unrelated settings. Deleted registrations stay deleted. Edited commands and Skills are left untouched.
 
-OpenPlayer 3.5.0 ships bridge 3.4.3 to list `player_monitor` even while the desktop is closed. With older bridges, start the desktop and refresh the tool list first.
+The bundled [MCP bridge](../../crates/openplayer-control/Cargo.toml) lists `player_monitor` even while the desktop is closed. With older bridges, start the desktop and refresh the tool list first.
 
 Routine Windows upgrades preserve verified, compatible bridge binaries and their connections. Migration from legacy builds, bridge updates and repairs can disconnect clients using that installation. Reconnect OpenPlayer MCP if your client does not reconnect automatically.
 

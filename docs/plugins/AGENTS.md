@@ -1,16 +1,13 @@
 # Plugin documentation guide
 
-The Rust SDK 2 guide describes the GPUI player's typed host actions, permissions and optional Wasm guests. Keep the documented permissions and actions aligned with the SDK manifest, native dispatch and official catalog in the sibling `openplayer-plugins/native` workspace. State platform restrictions, user activation steps and what has been verified on hardware. [Rust SDK 2 guide](native-sdk.md)
+## Native player (4.x)
 
-The SDK 1.6 material describes the previous WebView-based plugin host.
+Use the [Rust SDK guide](native-sdk.md) for released features. OpenPlayer 4.3.0 uses SDK 3.10.0 and accepts API 2 and API 3. Track the player version, SDK crate version, manifest API and each package version independently.
 
-- Keep [the SDK developer guide](sdk-1.6-developer-guide.md) aligned with the host bridge and the SDK types in the sibling `openplayer-plugins` repository.
-- Document the actual manifest validator, permission allowlists, declared event subscriptions and host-owned redb storage. Use capability checks for optional features and distinguish experiments from released APIs.
-- Prefer `sidePanel` for playlist-style views. Use a semi-transparent themed surface, expose `frameOpacitySetting` for user-tunable opacity, and reuse the host's theme tokens and classes.
-- Start new subtitle integrations with `openplayer.subtitle.documents.create` and the document API. Older generated-subtitle helpers are compatibility aliases.
-- Use `openplayer.artifacts.list`, `info`, `remove` and `clear` for managed clips and captures. Audio clip access requires `audio.extract`, and frame capture access requires `mpv.capture`.
-- Do not invent `ai.*`, `transcription.*`, `translation.*` or provider-specific host permissions. Compose existing media, subtitle, export and task APIs or add the missing primitive.
-- Verify historical host behavior against the [1.6.10 source tree](https://github.com/AreChen/OpenPlayer/tree/v1.6.10). Test official examples in the plugin repository when they change.
+- Check the [SDK types](../../crates/openplayer-plugin-sdk/src/), [runtime validators](../../crates/openplayer-plugin-runtime/src/), desktop dispatch and official catalog in the sibling `openplayer-plugins/native` workspace. State the minimum host version, target platforms, activation steps, permissions and what has been verified on hardware.
+- Document shared operations by capability. Keep package identity for ownership, consent and compatibility. Check existing packages and a separate third-party fixture before describing a new operation as generally available.
+- Preserve API 2 and API 3 behavior. Document cancellation, revocation, private playback and host-managed data boundaries. Distinguish [service process access](services.md) from local media isolation.
+- Keep proposed contracts in the [roadmap](../architecture/roadmap.md) and linked design notes until the host and SDK ship them. Verify new relative links and run `rtk proxy git diff --check`.
 
 ## Subagent Workflow
 

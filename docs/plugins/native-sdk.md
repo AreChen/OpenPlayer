@@ -1,10 +1,10 @@
 # Rust plugin SDK 3
 
-[Marketplace submission, preview images and the host-managed cache](marketplace.md)
+[Marketplace submission, preview images and the host-managed cache](marketplace.md) · [SDK 3.11 proposal](sdk-3.11-plan.md)
 
-OpenPlayer 4.0 continues to accept API 2 and API 3. SDK 3.9.1 recognizes 4.x host requirements for views, services and tools. Keep the lowest host version that provides the capabilities a package actually uses. No plugin rebuild is needed to opt into [Windows media isolation](../architecture/windows-isolation.md). The existing native video ABI remains available in the effects process.
+OpenPlayer 4.3.0 ships with [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml) and accepts API 2 and API 3. Keep the lowest host version that provides the capabilities a package actually uses. No plugin rebuild is needed to opt into [Windows media isolation](../architecture/windows-isolation.md). The existing native video ABI remains available in the effects process.
 
-This guide describes the local SDK 3 development build. For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
+For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
 ## Licensing
 
@@ -12,7 +12,7 @@ The SDK crate in OpenPlayer 3.6.0 uses [GPL-3.0-only](../../LICENSE), as does th
 
 ## Platform compatibility
 
-OpenPlayer 3.6 accepts an optional `platforms` array in API 2 and API 3 manifests. For example, `"platforms": ["macos-x64", "macos-arm64"]` restricts a Wasm package to macOS. Use each target at most once, with the exact spelling shown below.
+Since OpenPlayer 3.6, API 2 and API 3 manifests accept an optional `platforms` array. The table lists recognized manifest values. OpenPlayer 4.3.0 distributes desktop builds for `windows-x64`, `macos-arm64` and `linux-x64`. Use each target at most once, with the exact spelling shown below.
 
 | OS | x64 | ARM64 |
 | --- | --- | --- |
@@ -134,7 +134,7 @@ Use a unique action ID and localized plain text. The label is limited to 48 char
 
 The host handles focus, IME and editing. Tab and Shift+Tab move between fields. Escape leaves a field before dismissing its panel. A number can be typed or stepped. Color accepts `#RRGGBB`. Dragging previews locally and commits on release. Avoid network calls from the render path and per-frame guest polling. Use a known percentage only for measured progress. Buttons in a busy view must not retain active feedback.
 
-The [offline UI Gallery](../../tools/plugin-cli/examples/ui-gallery/src/lib.rs) 3.5.1 runs on hosts from 3.5.0. It uses only `nativeView`. The bilingual sample exercises 18 of the 19 component variants, all 11 widgets and the four page layouts (list, grid, posters and landscape). The remaining component, `SessionRow`, needs a real video session. Test it with Multi-stream Wall using the [Windows probes](../architecture/regression-checks.md#35-native-plugin-cards-on-windows). Run the following from the repository root with the Wasm target installed.
+The [offline UI Gallery](../../tools/plugin-cli/examples/ui-gallery/src/lib.rs) 3.5.1 runs on hosts from 3.5.0. It uses only `nativeView`. The bilingual sample exercises 18 of the 19 component variants, all 11 widgets and the four page layouts (list, grid, posters and landscape). The remaining component, `SessionRow`, needs a real video session. Test it with Multi-stream Wall using the [Windows probes](../architecture/regression-checks.md#native-plugin-cards-on-windows). Run the following from the repository root with the Wasm target installed.
 
 ```sh
 cargo test --locked --manifest-path tools/plugin-cli/examples/ui-gallery/Cargo.toml
@@ -682,8 +682,6 @@ The official catalog emits `dlssnr.opplugin.json` with package ID `dev.openplaye
 | RTX 30 optimized | `749daadb43f11b2fc0bf39d92a67809978f27b9e96150b631d50fc8d1ec9e3ca` |
 
 The Windows implementation calls NGX API `0x15`, feature ID `18` from Rust. Rendering and presentation share GPU resources on the playback adapter. A paused RTX 3080 Ti test measured changes in 6,644 of the 20,566 sampled pixels after enabling NR at the same timestamp and output size.
-
-For old packages and their JavaScript API, see the [SDK 1.6 reference](README.md).
 
 ## Static themes and icon packs (3.7)
 

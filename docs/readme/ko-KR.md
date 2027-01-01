@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer 홈페이지 · 해 질 녘의 유리 도시" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>Windows, macOS, Linux에서 사용할 수 있는 고성능 AI 네이티브 미디어 플레이어입니다. 플러그인으로 기능을 확장할 수 있습니다.</strong>
+  <strong>OpenPlayer는 Windows, macOS, Linux용 오픈 소스 동영상 및 오디오 플레이어입니다.</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | 기능 | 활용 방법 |
 | --- | --- |
-| **네이티브 재생** | Rust와 GPUI Fast로 만든 네이티브 환경에서 libmpv로 영상을 재생합니다. 탐색 막대에서 장면을 미리 보거나 한 프레임씩 이동하세요. |
+| **네이티브 재생** | Rust와 GPUI Fast로 만든 네이티브 인터페이스에서 libmpv로 MP4, MKV, WebM 파일을 재생합니다. 외부 자막을 불러오고 탐색 막대에서 장면을 미리 보거나 한 프레임씩 이동할 수 있습니다. |
 | **샌드박스 재생** | 4.0부터 Windows, macOS, Linux에서 로컬 미디어 미리보기와 재생을 기본적으로 권한이 제한된 프로세스에서 실행합니다. |
 | **화질 개선** | Windows에서 HDR을 출력할 수 있습니다. 호환 기기에서는 LSFG4 또는 XeFG로 프레임을 생성하고 DLSS NR로 화질을 개선할 수 있습니다. |
 | **미디어 라이브러리** | 라이브러리 플러그인을 설치하면 로컬 폴더, Jellyfin, OpenList, WebDAV를 탐색하고 지난번에 멈춘 지점부터 이어 볼 수 있습니다. |
@@ -48,7 +48,7 @@
 
 ## 화면 미리 보기
 
-![OpenPlayer에서 Arctic Passage를 재생하는 화면과 재생 막대](../../docs/assets/readme/playback.webp)
+![OpenPlayer에서 Above the Clouds를 재생하는 모습과 오른쪽 재생 목록, 하단 탐색 막대](../../docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>폴더와 동영상 미리 보기 펼치기</summary>
@@ -61,7 +61,7 @@
 
 폴더만 열어도 디코더가 썸네일을 만들기 위해 영상을 읽을 수 있습니다. OpenPlayer는 해당 파일의 읽기 권한만 제한된 프로세스에 전달해 디코더 오류의 영향을 줄입니다. 전체 파일 검사를 기다리지 않고 재생할 수 있습니다. 샌드박스는 파일의 안전을 보장하지 않으며 네트워크 재생과 플러그인 자체는 보호 범위에서 제외됩니다.
 
-Windows는 D3D11 텍스처를 공유하며 macOS와 Linux는 렌더링과 재생 제어를 분리해 대기 시간을 줄입니다. Bazzite 테스트 기기에서 동일한 1080p30 영상 재생 시 CPU 사용률이 3.10.5보다 약 49% 낮았습니다. 하드웨어와 드라이버에 따라 결과가 달라집니다.
+Windows에서는 D3D11 텍스처를 공유합니다. Mac과 Linux에서는 재생 명령 처리가 늦어져도 다음 프레임을 그릴 수 있도록 렌더링과 재생 제어를 분리했습니다. 같은 Linux 컴퓨터에서 동일한 1080p30 영상을 재생했을 때 OpenPlayer 4.0.0의 CPU 사용률은 3.10.5보다 약 49% 낮았습니다. 하드웨어와 드라이버에 따라 결과가 달라집니다.
 
 [보호 범위, 성능 측정 및 업그레이드 안내](../releases/v4.0.0.md)
 
@@ -83,6 +83,8 @@ Windows는 D3D11 텍스처를 공유하며 macOS와 Linux는 렌더링과 재생
 macOS용 디스크 이미지는 임시 서명되었으며 Apple 공증을 받지 않았습니다.
 
 **설정 → 정보**에서 업데이트를 확인하세요. Windows에서는 libmpv 해시가 일치하면 ‘경량 업데이트’를 선택합니다. macOS와 Linux에서는 전체 패키지를 다운로드합니다.
+
+현재 GitHub에서 OpenPlayer를 내려받아 직접 설치할 수 있습니다. Microsoft Store(Windows)와 Flathub(Linux용 Flatpak)에도 배포할 계획이지만 아직 등록되지 않았습니다. 출시 후에는 해당 버전을 스토어나 소프트웨어 센터에서 업데이트할 수 있습니다.
 
 ## 플러그인 생태계
 

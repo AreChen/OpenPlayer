@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-orbit.webp" alt="OpenPlayer" width="100%"></a>
+  <a href="https://player.playones.com/"><img src="../../docs/assets/readme/openplayer-cinema.webp" alt="OpenPlayer 公式サイト · 夕暮れの『ガラスの街』" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>高性能な AI ネイティブのメディアプレーヤー。プラグインで機能を拡張でき、Windows、macOS、Linux に対応します。</strong>
+  <strong>OpenPlayer は Windows、macOS、Linux に対応したオープンソースの動画・音楽プレーヤーです。</strong>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 
 | 機能 | できること |
 | --- | --- |
-| **ネイティブ再生** | Rust と GPUI Fast で構築したネイティブ UI で libmpv を使って再生。シークバーでのプレビューやコマ送りができます。 |
+| **ネイティブ再生** | Rust と GPUI Fast で構築したネイティブ UI で、libmpv を使って MP4、MKV、WebM などを再生できます。外部字幕の読み込み、シークバーでのプレビュー、コマ送りに対応しています。 |
 | **サンドボックス再生** | 4.0 では Windows、macOS、Linux で、ローカルメディアのプレビューと再生を既定で権限の限られたプロセスに分離します。 |
 | **高画質化** | Windows で HDR 出力に対応。対応機器では LSFG4 または XeFG によるフレーム生成や、DLSS NR による高画質化が可能です。 |
 | **メディアライブラリ** | ライブラリプラグインでローカルフォルダー、Jellyfin、OpenList、WebDAV を閲覧し、前回の続きから再生できます。 |
@@ -48,7 +48,7 @@
 
 ## 画面イメージ
 
-![OpenPlayer で Arctic Passage を再生中の画面と操作バー](../../docs/assets/readme/playback.webp)
+![OpenPlayer で「Above the Clouds」を再生中。右にプレイリスト、下部にシークバーを表示](../../docs/assets/readme/openplayer-playlist.webp)
 
 <details>
 <summary>フォルダーと動画のプレビューを表示</summary>
@@ -61,7 +61,7 @@
 
 フォルダーを開くだけで、デコーダーがサムネイル用に動画を読み込むことがあります。OpenPlayer は対象ファイルを読み取り専用で渡し、デコーダーに問題が生じた際の影響を抑えます。再生前にファイル全体をスキャンする必要はありません。ファイルの安全性を保証する機能ではなく、ネットワーク再生やプラグイン自体は対象外です。
 
-Windows では D3D11 テクスチャを共有し、macOS と Linux では描画と再生制御を分けて待ち時間を短縮します。Bazzite のテスト機で同じ 1080p30 動画を再生したところ、CPU 使用率が 3.10.5 比で約 49% 低下しました。結果は機器やドライバーによって異なります。
+Windows では D3D11 テクスチャを共有します。Mac と Linux では描画と再生制御を分け、操作の処理に時間がかかっても次のフレームを描画できるようにしています。同じ Linux マシンで同じ 1080p30 動画を再生したところ、OpenPlayer 4.0.0 の CPU 使用率は 3.10.5 より約 49% 低くなりました。結果は機器やドライバーによって異なります。
 
 [保護の範囲、性能測定、更新方法](../releases/v4.0.0.md)
 
@@ -83,6 +83,8 @@ Windows では D3D11 テクスチャを共有し、macOS と Linux では描画�
 macOS 版はアドホック署名を使用しており、Apple の公証は受けていません。
 
 更新は **設定 → このアプリについて** から確認できます。Windows では libmpv のハッシュが一致すると「軽量アップデート」が選ばれます。macOS と Linux では完全版をダウンロードします。
+
+現在は GitHub からダウンロードして直接インストールできます。Microsoft Store（Windows）と Flathub（Linux 向け Flatpak）での配布を計画していますが、まだ公開していません。公開後は、各ストア版をストアまたはソフトウェアセンターから更新できるようにする予定です。
 
 ## プラグイン
 

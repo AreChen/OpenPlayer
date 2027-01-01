@@ -145,7 +145,7 @@ Each GPU run allocated two shared slots and stayed on the shared path. VA-API's 
 
 ### Vulkan Video session memory
 
-[FFmpeg 9.1](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/vulkan_decode.c) asks for the device maximum coded extent. That reservation is expensive on this RADV device. The [experimental patch](../../apps/desktop/scripts/linux/ffmpeg-vulkan-extent.patch) bounds the [Vulkan video session](https://docs.vulkan.org/refpages/latest/refpages/source/VkVideoSessionCreateInfoKHR.html) to the negotiated frame pool, rounded up to 64-pixel units within device limits. It checks picture dimensions at submission. Only RADV H.264 and HEVC sessions use this change. The original resolution, reference limits, decoder bit depth and output dimensions stay the same.
+[FFmpeg 9.1](https://github.com/FFmpeg/FFmpeg/blob/n9.1/libavcodec/vulkan_decode.c) asks for the device maximum coded extent. That reservation is expensive on this RADV device. The [4.1 experimental patch](https://github.com/AreChen/OpenPlayer/blob/v4.1.0/apps/desktop/scripts/linux/ffmpeg-vulkan-extent.patch) bounds the [Vulkan video session](https://docs.vulkan.org/refpages/latest/refpages/source/VkVideoSessionCreateInfoKHR.html) to the negotiated frame pool, rounded up to 64-pixel units within device limits. It checks picture dimensions at submission. Only RADV H.264 and HEVC sessions use this change. The original resolution, reference limits, decoder bit depth and output dimensions stay the same.
 
 In a paired run with the same application and only the decoder library exchanged, 1080p60 DRM residency fell from 393–400 to 213 MiB. At 2160p60 it fell from 570 to 455–467 MiB. The table above uses the fully rebuilt AppImage.
 
