@@ -1,6 +1,6 @@
 # OpenPlayer for Windows · Privacy notice / 隐私说明
 
-Draft for publisher review. Confirm the public contact, current service behavior, applicable requirements and publication date before publishing.
+Published January 1, 2027 · 发布于 2027 年 1 月 1 日
 
 ## English
 
@@ -12,7 +12,7 @@ Draft for publisher review. Confirm the public contact, current service behavior
 
 **Optional AI and extensions.** Review plugin permissions and the provider's policy before enabling a service. The optional local transcription workflow processes audio on this device. When you configure online subtitle translation, the provider receives subtitle text and the authentication needed for the request. Saved credentials for this translation workflow use Windows Credential Manager. An AI client you connect may receive information and control playback within its approved permissions. Do not share service keys, private file paths or media in public reports.
 
-**Questions.** Use the [project support page](https://github.com/AreChen/OpenPlayer/issues) for general questions. Issues are public. Use the verified publisher contact in the Store listing for private inquiries.
+**Questions.** Use the [project support page](https://github.com/AreChen/OpenPlayer/issues) for general questions. Issues are public. For private support or privacy questions, email [cmx18682659373@gmail.com](mailto:cmx18682659373@gmail.com).
 
 ## 简体中文
 
@@ -24,4 +24,4 @@ Draft for publisher review. Confirm the public contact, current service behavior
 
 **可选的 AI 和扩展。** 启用服务前请核对插件权限和供应商政策。本地听写流程在本机处理音频。选择在线翻译时，字幕文本及必要的认证信息会发送给你配置的供应商。该翻译流程使用 Windows 凭据管理器保存你选择记住的密钥。你连接的 AI 客户端可按授权范围获取信息或控制播放。
 
-**联系。** 一般问题可通过[项目支持页](https://github.com/AreChen/OpenPlayer/issues)反馈。工单公开可见，请勿提交私密文件、路径或密钥。涉及隐私的事项请使用商店页面列出的已核实发行方联系方式。
+**联系。** 一般问题可通过[项目支持页](https://github.com/AreChen/OpenPlayer/issues)反馈。工单公开可见，请勿提交私密文件、路径或密钥。需要私下联系或咨询隐私问题时，请发送邮件至 [cmx18682659373@gmail.com](mailto:cmx18682659373@gmail.com)。
