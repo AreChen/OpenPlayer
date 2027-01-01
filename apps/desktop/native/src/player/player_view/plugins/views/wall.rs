@@ -163,6 +163,7 @@ impl PlayerView {
     pub(in crate::player::player_view) fn control_wall(
         &mut self,
         plugin: &str,
+        action: &str,
         sources: Option<(openplayer_plugin_sdk::View, Vec<String>)>,
         index: usize,
         cx: &mut Context<Self>,
@@ -172,7 +173,7 @@ impl PlayerView {
                 index < urls.len() && urls.len() <= MAX_VIDEO_SESSIONS,
                 "Invalid wall layout"
             );
-            self.open_guest_view(plugin.into(), "open".into(), spec, ViewEvent::Open, cx);
+            self.open_guest_view(plugin.into(), action.into(), spec, ViewEvent::Open, cx);
             ensure!(
                 self.plugins
                     .view

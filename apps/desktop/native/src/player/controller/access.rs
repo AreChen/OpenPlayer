@@ -22,7 +22,9 @@ pub(in crate::player) struct MediaAccess {
 
 impl MediaAccess {
     pub(super) fn restore(&mut self, stored: &BTreeMap<&str, String>) {
-        self.next = if stored.get(MEDIA_ACCESS).is_some_and(|s| s == ACCEPTED) {
+        self.next = if !crate::distribution::current().requires_media_sandbox()
+            && stored.get(MEDIA_ACCESS).is_some_and(|s| s == ACCEPTED)
+        {
             AccessMode::FullAccess
         } else {
             AccessMode::Sandbox

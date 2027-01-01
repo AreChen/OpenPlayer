@@ -44,6 +44,17 @@ impl PlayerView {
                         card.child(div().text_color(palette.accent).child(ui.label(key)))
                     }),
             );
+        if !crate::distribution::current().direct() {
+            return panel.child(
+                card(palette)
+                    .child(heading(label("clients"), palette))
+                    .child(
+                        div()
+                            .text_color(palette.muted)
+                            .child(label("manualClients")),
+                    ),
+            );
+        }
         let mut clients = card(palette)
             .child(heading(label("clients"), palette))
             .child(div().text_color(palette.muted).child(label("clientHint")));

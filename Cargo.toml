@@ -29,7 +29,7 @@ exclude = ["vendor/gpui-fast-apple"]
 gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
 
 [workspace.package]
-version = "4.3.0"
+version = "4.4.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["OpenPlayer contributors"]

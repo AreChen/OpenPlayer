@@ -231,9 +231,20 @@ pub(super) fn launch(
             Sid::new(role)?
         } else {
             let sid = Sid::ensure_profile(role)?;
-            for image in [&exe, &dll] {
-                if let Err(e) = security::allow_image(image, &sid) {
-                    eprintln!("Media image access for {role:?}: {e}");
+            // MSIX image ACLs are managed by Windows. Never try to rewrite them.
+            // The worker token and the job are still checked below.
+            let mut len = 0;
+            if unsafe {
+                windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName(
+                    &mut len,
+                    null_mut(),
+                )
+            } == APPMODEL_ERROR_NO_PACKAGE
+            {
+                for image in [&exe, &dll] {
+                    if let Err(e) = security::allow_image(image, &sid) {
+                        eprintln!("Media image access for {role:?}: {e}");
+                    }
                 }
             }
             done.push(role);

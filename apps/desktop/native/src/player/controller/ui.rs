@@ -1,3 +1,5 @@
+pub(super) mod transfer;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -1031,6 +1033,12 @@ impl Controller {
                 if let Some(action) = value.as_str() {
                     self.action(action, Value::Null)?;
                 }
+            }
+            #[cfg(windows)]
+            "storeUpdates"
+                if crate::distribution::current() == crate::distribution::Distribution::Store =>
+            {
+                shell_open("ms-windows-store://downloadsandupdates/")?;
             }
             "externalUrl" => {
                 if let Some(url @ (REPOSITORY | RELEASES | CONTRIBUTORS | LICENSE)) = value.as_str()

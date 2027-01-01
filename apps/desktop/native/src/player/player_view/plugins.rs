@@ -247,7 +247,10 @@ impl PlayerView {
         let staging = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
         #[cfg(not(windows))]
         let staging = dirs::cache_dir();
-        if first_load && let Some(local) = staging {
+        if first_load
+            && crate::distribution::current().direct()
+            && let Some(local) = staging
+        {
             cx.background_executor()
                 .spawn(async move {
                     crate::updater::clean_staging(&local.join("OpenPlayer").join("updates"));

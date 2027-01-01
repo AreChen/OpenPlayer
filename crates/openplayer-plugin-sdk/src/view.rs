@@ -324,8 +324,23 @@ pub enum ViewCommand {
     CallCapability {
         request: crate::CapabilityRequest,
     },
+    /// API 3, host 4.4+. Invoke this package's bound host tool on a user click.
+    /// This command does not grant assistant access or select another package.
+    #[cfg(feature = "host-operations")]
+    InvokeTool {
+        request: crate::ToolRequest,
+    },
     Catalog {
         request: Box<crate::CatalogRequest>,
+    },
+    /// Return a PlaybackDiagnostics JSON payload in Completed.text.
+    #[cfg(feature = "diagnostics")]
+    ReadDiagnostics {},
+    /// API 3, host 4.4+. A private collection, independent of the media library.
+    /// The next Completed.text contains a serialized IndexResult.
+    #[cfg(feature = "index")]
+    Index {
+        request: Box<crate::IndexRequest>,
     },
     ListMedia {
         folder: String,
@@ -716,12 +731,22 @@ impl ViewResponse {
         }
         let library = permissions.contains(&Permission::MediaList);
         let catalog = matches!(self.command, Some(ViewCommand::Catalog { .. }));
+        #[cfg(feature = "index")]
+        let initial_index = matches!(request.event, ViewEvent::Open)
+            && matches!(&self.command, Some(ViewCommand::Index { request })
+                if matches!(**request, crate::IndexRequest::Query { .. }));
+        #[cfg(not(feature = "index"))]
+        let initial_index = false;
         let folder_open = matches!((&request.event,&self.command),
             (ViewEvent::BrowserOpen { path, folder:true }, Some(ViewCommand::ListMedia {folder,..})) if path == folder);
         let library_save = library && matches!(request.event, ViewEvent::Completed { .. });
         if !matches!(request.event, ViewEvent::Click { .. })
             && !tool
-            && ((self.command.is_some() && !initial_layout && !folder_open && !catalog)
+            && ((self.command.is_some()
+                && !initial_layout
+                && !folder_open
+                && !catalog
+                && !initial_index)
                 || (self.save.is_some() && !library_save))
         {
             return Err("action requires a user gesture".into());
@@ -754,8 +779,44 @@ impl ViewResponse {
                     return Err("invalid local capability request".into());
                 }
             }
+            #[cfg(feature = "host-operations")]
+            Some(ViewCommand::InvokeTool { request: call }) => {
+                require(Permission::NativeView)?;
+                if !matches!(request.event, ViewEvent::Click { .. })
+                    || self.save.is_some()
+                    || !crate::manifest::identifier(&call.tool)
+                    || !call.input.is_object()
+                    || serde_json::to_vec(&call.input)
+                        .map_err(|e| e.to_string())?
+                        .len()
+                        > crate::tool_schema::MAX_DATA_BYTES
+                {
+                    return Err("expected a bounded host tool invocation from a click".into());
+                }
+            }
             Some(ViewCommand::Catalog { request: catalog }) => {
                 catalog.validate(&request.event, permissions)?
+            }
+            #[cfg(feature = "index")]
+            Some(ViewCommand::Index { request: index }) => {
+                require(Permission::NativeView)?;
+                require(Permission::Storage)?;
+                if self.save.is_some()
+                    || !(initial_index || matches!(request.event, ViewEvent::Click { .. }))
+                {
+                    return Err("index commands require an interactive view and no save".into());
+                }
+                index.validate()?;
+            }
+            #[cfg(feature = "diagnostics")]
+            Some(ViewCommand::ReadDiagnostics {}) => {
+                require(Permission::NativeView)?;
+                require(Permission::PlaybackRead)?;
+                if !matches!(request.event, ViewEvent::Click { .. }) || self.save.is_some() {
+                    return Err(
+                        "reading diagnostics requires an explicit click without a save".into(),
+                    );
+                }
             }
             Some(ViewCommand::ListMedia { folder, limit, .. }) => {
                 require(Permission::MediaList)?;

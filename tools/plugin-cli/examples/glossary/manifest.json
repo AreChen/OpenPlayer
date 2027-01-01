@@ -1,0 +1,60 @@
+{
+  "apiVersion": 3,
+  "id": "example.glossary",
+  "version": "1.0.0",
+  "minimumHostVersion": "4.4.0",
+  "name": {
+    "en": "Media glossary",
+    "zhCn": "媒体词汇表",
+    "zhHant": "媒體詞彙表",
+    "ja": "メディア用語集",
+    "ko": "미디어 용어집",
+    "es": "Glosario multimedia",
+    "ptBr": "Glossário de mídia",
+    "fr": "Glossaire multimédia",
+    "de": "Medienglossar"
+  },
+  "description": {
+    "en": "Search a small multilingual glossary stored on this device.",
+    "zhCn": "在本机检索多语言媒体词汇。",
+    "zhHant": "在本機搜尋多語言媒體詞彙。",
+    "ja": "デバイスに保存した多言語のメディア用語を検索します。",
+    "ko": "이 기기에 저장된 다국어 미디어 용어를 검색합니다.",
+    "es": "Busca en un glosario multilingüe guardado en este dispositivo.",
+    "ptBr": "Pesquise um glossário multilíngue salvo neste dispositivo.",
+    "fr": "Parcourez un glossaire multilingue enregistré sur cet appareil.",
+    "de": "Ein mehrsprachiges Glossar auf diesem Gerät durchsuchen."
+  },
+  "author": "OpenPlayer contributors",
+  "ai": {
+    "supported": false
+  },
+  "runtime": "wasm",
+  "permissions": [
+    "nativeView",
+    "storage"
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": {
+        "en": "Media glossary",
+        "zhCn": "媒体词汇表",
+        "zhHant": "媒體詞彙表",
+        "ja": "メディア用語集",
+        "ko": "미디어 용어집",
+        "es": "Glosario multimedia",
+        "ptBr": "Glossário de mídia",
+        "fr": "Glossaire multimédia",
+        "de": "Medienglossar"
+      },
+      "command": {
+        "type": "openView",
+        "view": {
+          "minimumHostVersion": "4.4.0",
+          "localized": true
+        }
+      }
+    }
+  ]
+}

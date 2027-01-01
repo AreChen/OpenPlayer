@@ -11,23 +11,12 @@ pub(super) struct Request<'a> {
     pub network: bool,
 }
 
-impl Store {
-    pub fn update(&self, id: &str, op: impl FnOnce(&mut Record) -> Result<()>) -> Result<()> {
-        self.change(|old, patch| {
-            let mut next = old.entry(id)?.clone();
-            op(&mut next)?;
-            patch.put(next);
-            Ok(())
-        })
-    }
-}
-
 impl Request<'_> {
     pub fn check_scope(&self) -> Result<()> {
         let store = self.scan.store;
         if let Some(roots) = self.roots {
             // No cross-library leakage to a tool after its caller removes an approved folder.
-            let index = store.read()?;
+            let index = store.visible(None)?;
             ensure!(
                 index
                     .config
@@ -228,7 +217,7 @@ impl Request<'_> {
             }
             Favorite { id, value } => {
                 let (source, record) = {
-                    let index = store.read()?;
+                    let index = store.visible(Some(id))?;
                     let row = index.entry(id)?;
                     (index.source(&row.source)?.clone(), row.clone())
                 };
@@ -532,7 +521,7 @@ impl Request<'_> {
             }
         }
         self.scan.checkpoint(0)?;
-        let mut page = store.read()?.page(&q, lang)?;
+        let mut page = store.page(&q, lang, &self.scan, self.private)?;
         if self.roots.is_some() && q.section == Section::Detail {
             let index = store.read()?;
             let row = index.entry(&q.item)?;

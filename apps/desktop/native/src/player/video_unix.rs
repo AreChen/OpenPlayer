@@ -121,6 +121,7 @@ impl VideoFrame {
 /// works on Wayland, where clients cannot embed another client's native window.
 pub(super) struct VideoRenderer {
     pub(super) viewport: Option<gpui::Bounds<gpui::Pixels>>,
+    pub(super) submissions: openplayer_renderer::submissions::SubmissionMeter,
     render: SoftwareRenderer,
     frame: Option<VideoFrame>,
     #[cfg(target_os = "linux")]
@@ -128,6 +129,21 @@ pub(super) struct VideoRenderer {
 }
 
 impl VideoRenderer {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn set_video_timeline(&mut self, generation: Option<u64>) {
+        self.render.timeline = generation;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn render_path(&self) -> &'static str {
+        match &self.frame {
+            #[cfg(target_arch = "aarch64")]
+            Some(VideoFrame::Surface(_)) => "IOSurface → Metal",
+            Some(VideoFrame::Image(_)) => "BGRA → Metal",
+            None => "—",
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn render_path(&self) -> &'static str {
         // Only a frame actually imported by the display is a DMA-BUF frame.
@@ -152,6 +168,7 @@ impl VideoRenderer {
             Self {
                 viewport: None,
                 render,
+                submissions: Default::default(),
                 frame: None,
                 #[cfg(target_os = "linux")]
                 texture_failed: false,
@@ -225,8 +242,13 @@ impl VideoRenderer {
         let bgra = match bgra {
             worker::Pixels::Memory(bytes) => bytes,
             worker::Pixels::Surface(frame) => {
+                // A coalesced notification may have covered both frames, even at pause.
+                if self.render.more_pending {
+                    window.request_animation_frame();
+                }
                 self.detach(window);
                 self.frame = Some(VideoFrame::Surface(frame));
+                self.submissions.delivered(self.render.overwritten);
                 return Ok(());
             }
         };
@@ -236,6 +258,8 @@ impl VideoRenderer {
             dmabuf::Pixels::Shared(slot) => {
                 if let Err(err) = slot.present(window, &mut self.frame, width, height) {
                     self.render.fallback(err);
+                } else {
+                    self.submissions.delivered(self.render.overwritten);
                 }
                 return Ok(());
             }
@@ -243,7 +267,10 @@ impl VideoRenderer {
         #[cfg(target_os = "linux")]
         if !self.texture_failed {
             match self.upload(window, width, height, &bgra) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    self.submissions.delivered(self.render.overwritten);
+                    return Ok(());
+                }
                 Err(err) => {
                     // Display this very frame and avoid retrying a rejected
                     // upload on every subsequent frame of the same renderer.
@@ -258,6 +285,7 @@ impl VideoRenderer {
         self.frame = Some(VideoFrame::Image(Arc::new(RenderImage::new([Frame::new(
             buffer,
         )]))));
+        self.submissions.delivered(self.render.overwritten);
 
         Ok(())
     }

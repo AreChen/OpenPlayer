@@ -1,6 +1,9 @@
-//! Ctrl+Shift+P and MCP share one per-window sample of the playing streams.
+//! Ctrl+Shift+P, Wasm tools and MCP share one per-window sample of the playing streams.
 use super::*;
 use openplayer_backend_mpv::Mpv;
+use openplayer_plugin_sdk::SubmissionDiagnostics;
+mod sampling;
+pub(super) use sampling::Observations;
 
 #[cfg(windows)]
 mod memory;
@@ -11,6 +14,12 @@ const INTERVAL: Duration = Duration::from_millis(800);
 
 pub(super) struct DecodeStats {
     at: Instant,
+    generation: u64,
+    timeline: u64,
+    renderer: Option<&'static str>,
+    submissions: Option<SubmissionDiagnostics>,
+    #[cfg(unix)]
+    ram: [Option<u64>; 2],
     decoder: Option<String>,
     resolution: Option<String>,
     pub(super) video_bps: Option<u64>,
@@ -28,40 +37,6 @@ fn bitrate(value: Option<u64>) -> String {
     }
 }
 
-impl DecodeStats {
-    fn sample(mpv: &Mpv) -> Self {
-        let count = |key| u64::try_from(mpv.get_property::<i64>(key).ok()?).ok();
-        let positive = |key| count(key).filter(|n| *n > 0);
-        // mpv estimates packet rates over recent keyframe intervals. A missing
-        // estimate must never fall back to the file or track average.
-        Self {
-            at: Instant::now(),
-            video_bps: positive("video-bitrate"),
-            audio_bps: positive("audio-bitrate"),
-            dropped: count("frame-drop-count"),
-            decoder_dropped: count("decoder-frame-drop-count"),
-            resolution: positive("width")
-                .zip(positive("height"))
-                .map(|(w, h)| format!("{w}×{h}")),
-            decoder: mpv
-                .get_property::<String>("hwdec-current")
-                .ok()
-                .filter(|hw| !hw.is_empty())
-                .map(|hw| {
-                    if hw == "no" {
-                        "CPU".into()
-                    } else {
-                        hw.to_uppercase()
-                    }
-                }),
-        }
-    }
-
-    fn expired(&self) -> bool {
-        self.at.elapsed() >= INTERVAL
-    }
-}
-
 // Seeking changes both the timeline generation and the advancing flag. Neither
 // changes the stream or warrants another set of synchronous mpv property reads.
 fn stream_changed(previous: &UiState, state: &UiState) -> bool {
@@ -71,22 +46,12 @@ fn stream_changed(previous: &UiState, state: &UiState) -> bool {
         || (!Arc::ptr_eq(&previous.tracks, &state.tracks) && previous.tracks != state.tracks)
 }
 
-#[cfg(windows)]
-fn presentation_row_count(ui: &UiState, height: f32, memory_rows: usize) -> usize {
-    // A seek briefly stalls the clock. Keep the last completed sample in place
-    // while the header says "Sampling", but hide the rows on a real pause.
-    if !ui.playing {
-        return 0;
-    }
-    let available = ((height - 263.) / 18.).max(0.) as usize;
-    available.saturating_sub(memory_rows)
-}
-
 impl PlayerView {
     pub(super) fn set_monitor(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.monitor != enabled {
             self.monitor = enabled;
-            self.decode_stats = None;
+            self.observations.scroll.set_offset(Default::default());
+            self.sync_sampling(cx);
             cx.notify();
         }
     }
@@ -95,42 +60,36 @@ impl PlayerView {
         self.monitor && !self.workspace_expanded() && self.wall_state().is_none()
     }
 
+    pub(super) fn video_monitor_visible(&self) -> bool {
+        self.ui.loaded && !self.ui.audio_only && self.monitor_visible()
+    }
+
     // DirectComposition presents plain video independently. Request a UI
     // update at the sample cadence instead of forcing one for every frame.
     pub(super) fn update_monitor(&mut self, state: &UiState) -> bool {
-        if self.decode_stats.is_some() && stream_changed(&self.ui, state) {
+        if stream_changed(&self.ui, state) {
+            self.observations.invalidate();
             self.decode_stats = None;
+            return self.monitor_visible();
         }
-        state.loaded
-            && self.decode_stats.as_ref().is_none_or(DecodeStats::expired)
-            && self.monitor_visible()
+        self.monitor_visible()
+            && (self.ui.playing, self.ui.advancing) != (state.playing, state.advancing)
     }
 
-    pub(super) fn refresh_decode_stats(&mut self) -> bool {
-        if self.decode_stats.as_ref().is_some_and(|s| !s.expired()) {
-            return false;
-        }
-        self.decode_stats = self
-            .controller
-            .plugin_media()
-            .map(|(mpv, _)| DecodeStats::sample(&mpv));
-        self.decode_stats.is_some()
-    }
-
-    pub(super) fn performance_monitor(&mut self, window: &Window) -> Div {
-        self.refresh_decode_stats();
+    pub(super) fn performance_monitor(&self, window: &Window) -> Div {
         let size = window.viewport_size();
         let width = (f32::from(size.width) - 32.).clamp(0., 436.);
-        let compact = width < 380.;
-        #[cfg(any(windows, target_os = "linux"))]
         let height = f32::from(size.height);
+        let top = if window.is_fullscreen() { 16. } else { 51. };
+        let compact = width < 380. || height < 600.;
+        let line = if compact { 16. } else { 18. };
         let p = self.palette;
         let ui = &self.ui;
         let status = if !ui.loaded {
             "monitor.idle"
         } else if !ui.playing {
             "plugins.feedPaused"
-        } else if !ui.advancing {
+        } else if !ui.advancing || self.sampling() {
             "monitor.sampling"
         } else {
             "plugins.feedPlaying"
@@ -139,21 +98,28 @@ impl PlayerView {
             .flex()
             .items_center()
             .justify_between()
+            .gap_2()
             .border_b_1()
             .border_color(p.line)
             .pb_1()
             .mb_1()
             .child(
                 div()
+                    .truncate()
                     .font_weight(FontWeight::BOLD)
                     .text_color(p.accent)
                     .child(ui.label("shortcuts.actions.performanceMonitor")),
             )
-            .child(div().text_color(p.muted).child(ui.label(status)));
-        let mut panel = div()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(p.muted)
+                    .child(ui.label(status)),
+            );
+        let panel = div()
             .absolute()
             .left(px(16.))
-            .top(px(if window.is_fullscreen() { 16. } else { 51. }))
+            .top(px(top))
             .w(px(width))
             .rounded(px(11.))
             .border_1()
@@ -162,12 +128,55 @@ impl PlayerView {
             .p_3()
             .text_color(p.text)
             .text_size(px(if compact { 11. } else { 12. }))
-            .line_height(px(if compact { 16. } else { 18. }))
+            .line_height(px(line))
             .child(title);
+        let Some(stats) = &self.decode_stats else {
+            return panel;
+        };
+        // Keep the title pinned. A short viewport can scroll to every row
+        // without changing the player's volume at either end of the list.
+        let scroll = self.observations.scroll.clone();
+        let body = div()
+            .id("monitor-content")
+            .max_h(px((height - top - line - 52.).max(0.)))
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&scroll)
+            .child(self.monitor_rows(stats, width < 352.));
+        panel.child(
+            div()
+                .relative()
+                .mr(px(-10.))
+                .pr(px(12.))
+                .on_scroll({
+                    let scroll = scroll.clone();
+                    move |_, _, cx| {
+                        if scroll.max_offset().y > px(0.) {
+                            cx.stop_propagation();
+                        }
+                    }
+                })
+                .child(body)
+                .child(crate::player::widgets::scrollbar(
+                    "monitor-scroll",
+                    scroll,
+                    p,
+                )),
+        )
+    }
+
+    fn monitor_rows(&self, stats: &DecodeStats, single_column: bool) -> Div {
+        let ui = &self.ui;
+        let p = self.palette;
+        let mut panel = div();
         let cell = |key: &str, value: SharedString| {
             let color = match key {
                 "monitor.videoRate" | "monitor.audioRate" => p.accent,
-                "plugins.drops" if &*value != "0" && &*value != "—" => p.danger,
+                "monitor.decodeDrops" | "monitor.outputDrops"
+                    if &*value != "0" && &*value != "—" =>
+                {
+                    p.danger
+                }
                 _ => p.text,
             };
             div()
@@ -187,17 +196,13 @@ impl PlayerView {
                 )
         };
         let shared_row = |[(a, av), (b, bv)]: [(&str, SharedString); 2]| {
-            div().flex().gap_4().child(cell(a, av)).child(cell(b, bv))
+            div()
+                .when(!single_column, |row| row.flex().gap_4())
+                .child(cell(a, av))
+                .child(cell(b, bv))
         };
         let row =
             |values: [(&str, String); 2]| shared_row(values.map(|(key, text)| (key, text.into())));
-        #[cfg(windows)]
-        if let Some(memory) = &self.memory_monitor {
-            panel = panel.children(memory.rows.iter().cloned().map(shared_row));
-        }
-        let Some(stats) = &self.decode_stats else {
-            return panel;
-        };
         let codec = |kind: &str| {
             ui.tracks
                 .iter()
@@ -211,46 +216,118 @@ impl PlayerView {
                 ("monitor.audioRate", bitrate(stats.audio_bps)),
             ]));
         }
-        let drops = match (stats.dropped, stats.decoder_dropped) {
-            (None, None) => "—".into(),
-            (a, b) => (a.unwrap_or_default() + b.unwrap_or_default()).to_string(),
-        };
+        let count = |n: Option<u64>| n.map_or_else(|| "—".to_owned(), |n| n.to_string());
+        let delivered = stats.submissions.as_ref();
+        let fps = |n: Option<f64>| n.map_or_else(|| "—".into(), |n| format!("{n:.2} fps"));
+        let interval = |n: Option<f64>| n.map_or_else(|| "—".into(), |n| format!("{n:.2} ms"));
         panel = panel
-            .child(row([
-                ("monitor.videoRate", bitrate(stats.video_bps)),
-                ("monitor.audioRate", bitrate(stats.audio_bps)),
-            ]))
-            .child(row([
-                (
-                    "media.properties.resolution",
-                    stats.resolution.clone().unwrap_or_else(|| "—".into()),
-                ),
-                (
-                    "media.properties.frameRate",
-                    ui.fps.map_or_else(|| "—".into(), |v| format!("{v:.2} fps")),
-                ),
-            ]))
-            .child(row([
-                ("media.properties.video", codec("video")),
-                ("media.properties.audio", codec("audio")),
-            ]))
             .child(row([
                 (
                     "media.properties.decoder",
                     stats.decoder.clone().unwrap_or_else(|| "—".into()),
                 ),
-                ("plugins.drops", drops),
+                ("monitor.interval95", interval(delivered.map(|s| s.p95_ms))),
+            ]))
+            .child(row([
+                ("media.properties.frameRate", fps(ui.fps)),
+                ("monitor.handoff", fps(delivered.map(|s| s.fps))),
+            ]))
+            .child(row([
+                ("monitor.decodeDrops", count(stats.decoder_dropped)),
+                ("monitor.outputDrops", count(stats.dropped)),
             ]));
-        #[cfg(any(windows, target_os = "linux"))]
-        if height >= 280.
-            && let Some(renderer) = &self.renderer
+        panel = panel
+            .child(cell(
+                "monitor.renderer",
+                stats.renderer.unwrap_or("—").into(),
+            ))
+            .child(row([
+                (
+                    "media.properties.resolution",
+                    stats.resolution.clone().unwrap_or_else(|| "—".into()),
+                ),
+                ("media.properties.video", codec("video")),
+            ]))
+            .child(row([
+                ("monitor.videoRate", bitrate(stats.video_bps)),
+                ("monitor.audioRate", bitrate(stats.audio_bps)),
+            ]));
+        panel = panel.child(row([
+            ("monitor.interval99", interval(delivered.map(|s| s.p99_ms))),
+            ("monitor.sourceCount", count(delivered.map(|s| s.handoffs))),
+        ]));
+        #[cfg(windows)]
         {
-            panel = panel.child(cell("monitor.renderer", renderer.render_path().into()));
+            panel = panel.child(row([
+                (
+                    "monitor.generatedCount",
+                    count(delivered.and_then(|s| s.generated)),
+                ),
+                ("monitor.repeats", count(delivered.and_then(|s| s.repeats))),
+            ]));
+        }
+        #[cfg(unix)]
+        {
+            panel = panel.child(cell(
+                "monitor.overwritten",
+                count(delivered.and_then(|s| s.overwritten)).into(),
+            ));
+        }
+        let bars = &self.observations.history;
+        let scale = bars
+            .iter()
+            .copied()
+            .fold(ui.fps.unwrap_or(1.).max(1.), f64::max);
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(22.))
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(p.muted)
+                        .truncate()
+                        .child(ui.label("monitor.trend")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(3.))
+                        .items_end()
+                        .children((0..12).map(|idx| {
+                            let value = (idx + bars.len())
+                                .checked_sub(12)
+                                .and_then(|pos| bars.get(pos));
+                            let h = value.map_or(2., |v| (16. * v / scale).clamp(2., 16.) as f32);
+                            div()
+                                .w(px(7.))
+                                .h(px(h))
+                                .rounded(px(2.))
+                                .bg(if value.is_some() { p.accent } else { p.line })
+                        })),
+                ),
+        );
+        #[cfg(unix)]
+        {
+            let ram = |v: Option<u64>| {
+                v.map_or_else(
+                    || "—".to_string(),
+                    |b| format!("{:.1} MiB", b as f64 / 1048576.),
+                )
+            };
+            panel = panel.child(row([
+                ("monitor.hostMemory", ram(stats.ram[0])),
+                ("monitor.workerMemory", ram(stats.ram[1])),
+            ]));
         }
         #[cfg(windows)]
-        if height >= 280.
-            && let Some(renderer) = &self.renderer
-        {
+        if let Some(memory) = &self.memory_monitor {
+            panel = panel.children(memory.rows.iter().cloned().map(shared_row));
+        }
+        #[cfg(windows)]
+        if let Some(renderer) = &self.renderer {
             // mpv may reconfigure tracks during a seek. Reserve both lines
             // while the renderer refreshes its color description.
             let source = renderer.source_label();
@@ -263,9 +340,9 @@ impl PlayerView {
                     "settings.picture.output",
                     renderer.output_label().unwrap_or("—").into(),
                 ));
-            let memory_rows = self.memory_monitor.as_ref().map_or(0, |m| m.rows.len());
-            let count = presentation_row_count(ui, height, memory_rows);
-            if count > 0
+            // Keep the last completed counters across transient seek stalls.
+            // Only an actual pause stops reporting live presentation rates.
+            if ui.playing
                 && let Some(rows) = renderer.monitor_rows()
             {
                 panel = panel.child(
@@ -274,7 +351,7 @@ impl PlayerView {
                         .border_color(p.line)
                         .mt_1()
                         .pt_1()
-                        .children(rows.iter().take(count).cloned().map(shared_row)),
+                        .children(rows.iter().cloned().map(shared_row)),
                 );
             }
         }
@@ -301,13 +378,10 @@ mod tests {
             state.timeline_generation = generation;
             state.advancing = generation % 2 == 0;
             assert!(!stream_changed(&previous, &state));
-            #[cfg(windows)]
-            assert_eq!(presentation_row_count(&state, 480., 2), 10);
         }
         state.playing = false;
         state.advancing = false;
-        #[cfg(windows)]
-        assert_eq!(presentation_row_count(&state, 480., 2), 0);
+        assert!(!stream_changed(&previous, &state));
         state.queue_index = Some(1);
         assert!(stream_changed(&previous, &state));
         state.queue_index = Some(0);

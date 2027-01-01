@@ -223,55 +223,64 @@ impl Scan<'_> {
         self.checkpoint(0)?;
         source.status.clear();
         source.refreshed = now();
-        self.store.change(|data, changes| {
-            self.checkpoint(0)?;
-            ensure!(
-                source.account.is_empty() || data.config.sources.contains_key(&source.account),
-                "Source removed"
-            );
-            for prev in data
-                .records
-                .values()
-                .filter(|r| r.source == source.id && !r.missing && !seen.contains(&r.id))
-            {
-                let mut entry = prev.clone();
-                entry.missing = true;
-                changes.put(entry);
-            }
-            for mut row in updates {
-                if changes.config.excluded.contains(&row.id) {
-                    continue;
+        self.store.change_checked(
+            // The last checkpoint before opening redb handles pause requests.
+            // Within the transaction, abort on cancellation without sleeping
+            // while holding an exclusive handle on the catalog.
+            || {
+                ensure!(!self.cancelled.load(Ordering::Acquire), "Cancelled");
+                Ok(())
+            },
+            |data, changes| {
+                self.checkpoint(0)?;
+                ensure!(
+                    source.account.is_empty() || data.config.sources.contains_key(&source.account),
+                    "Source removed"
+                );
+                for prev in data
+                    .records
+                    .values()
+                    .filter(|r| r.source == source.id && !r.missing && !seen.contains(&r.id))
+                {
+                    let mut entry = prev.clone();
+                    entry.missing = true;
+                    changes.put(entry);
                 }
-                if let Some(prev) = data.records.get(&row.id) {
-                    row.manual_series = prev.manual_series;
-                    if row.manual_series {
-                        row.meta.series.clone_from(&prev.meta.series);
-                        row.meta.season = prev.meta.season;
-                        row.meta.episode = prev.meta.episode;
+                for mut row in updates {
+                    if changes.config.excluded.contains(&row.id) {
+                        continue;
                     }
-                    row.manual_title.clone_from(&prev.manual_title);
-                    row.manual_notes.clone_from(&prev.manual_notes);
-                    row.ai_title.clone_from(&prev.ai_title);
-                    row.ai_notes.clone_from(&prev.ai_notes);
-                    row.custom_cover.clone_from(&prev.custom_cover);
-                    row.custom_backdrop.clone_from(&prev.custom_backdrop);
-                    row.tags.clone_from(&prev.tags);
-                    if prev.played > row.played {
-                        row.position = prev.position;
-                        row.duration = prev.duration;
-                        row.played = prev.played;
+                    if let Some(prev) = data.records.get(&row.id) {
+                        row.manual_series = prev.manual_series;
+                        if row.manual_series {
+                            row.meta.series.clone_from(&prev.meta.series);
+                            row.meta.season = prev.meta.season;
+                            row.meta.episode = prev.meta.episode;
+                        }
+                        row.manual_title.clone_from(&prev.manual_title);
+                        row.manual_notes.clone_from(&prev.manual_notes);
+                        row.ai_title.clone_from(&prev.ai_title);
+                        row.ai_notes.clone_from(&prev.ai_notes);
+                        row.custom_cover.clone_from(&prev.custom_cover);
+                        row.custom_backdrop.clone_from(&prev.custom_backdrop);
+                        row.tags.clone_from(&prev.tags);
+                        if prev.played > row.played {
+                            row.position = prev.position;
+                            row.duration = prev.duration;
+                            row.played = prev.played;
+                        }
+                        if source.local() || !source.sync {
+                            row.favorite = prev.favorite;
+                            row.watched = prev.watched;
+                        }
                     }
-                    if source.local() || !source.sync {
-                        row.favorite = prev.favorite;
-                        row.watched = prev.watched;
-                    }
+                    changes.put(row);
                 }
-                changes.put(row);
-            }
-            changes.shows = shows.map(|s| (source.id.clone(), s));
-            changes.config.sources.insert(source.id.clone(), source);
-            Ok(())
-        })?;
+                changes.shows = shows.map(|s| (source.id.clone(), s));
+                changes.config.sources.insert(source.id.clone(), source);
+                Ok(())
+            },
+        )?;
         self.progress.store(100, Ordering::Release);
         Ok(())
     }

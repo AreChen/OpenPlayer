@@ -51,6 +51,9 @@ impl InstalledPackage {
     }
 
     pub(super) fn detect() -> Option<Self> {
+        if !crate::distribution::current().direct() {
+            return None;
+        }
         let executable = std::env::current_exe().ok()?;
         #[cfg(target_os = "macos")]
         {

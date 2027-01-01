@@ -83,7 +83,7 @@ pub(super) fn prepare(
         ensure!(network, "Network access disabled");
         store.resolve_remote(account, id, private)?
     } else {
-        let data = store.read()?;
+        let data = store.visible(Some(id))?;
         let record = data.entry(id)?;
         (data.source(&record.source)?.clone(), record.clone())
     };
@@ -164,8 +164,8 @@ fn prepare_record(
     follow_series: bool,
 ) -> Result<PreparedMedia> {
     ensure!(!record.missing, "Unavailable media");
-    let (next, tracks, mut markers) = {
-        let data = store.read()?;
+    let (autoplay, reveal, tracks, mut markers) = {
+        let data = store.visible(None)?;
         let group = record.group();
         let option = |key: &str| {
             data.config
@@ -174,23 +174,26 @@ fn prepare_record(
                 .map(String::as_str)
                 .unwrap_or_default()
         };
-        let next = if !follow_series || option("autoplay") == "off" {
-            None
-        } else {
-            following(data.records.values(), &record).map(|r| {
-                (
-                    r.id.clone(),
-                    r.display(&source, option("spoilers") == "show", false)
-                        .title,
-                )
-            })
-        };
+        let autoplay = follow_series && !group.is_empty() && option("autoplay") != "off";
         let saved = |key: &str| option(&format!("{group}.{key}")).to_owned();
         let markers = (option("skip") != "off").then(|| Markers {
             intro: (0, saved("intro").parse().unwrap_or(0)),
             credits: saved("end").parse().unwrap_or(0),
         });
-        (next, [saved("audio"), saved("sub")], markers)
+        (
+            autoplay,
+            option("spoilers") == "show",
+            [saved("audio"), saved("sub")],
+            markers,
+        )
+    };
+    let next = if autoplay {
+        // A cover page alone cannot tell which episode follows this one.
+        let data = store.read()?;
+        following(data.records.values(), &record)
+            .map(|r| (r.id.clone(), r.display(&source, reveal, false).title))
+    } else {
+        None
     };
     let resume = if restart || record.done() {
         0
@@ -374,8 +377,7 @@ impl Report {
         if self.private || (self.duration == 0 && self.position == 0) {
             return Ok(());
         }
-        store.change(|index, patch| {
-            let mut item = index.entry(id)?.clone();
+        store.update_with_options(id, |item, options| {
             item.position = self.position;
             if self.duration != 0 {
                 item.duration = self.duration;
@@ -383,14 +385,10 @@ impl Report {
             item.played = store::now();
             item.watched |= self.done;
             let group = item.group();
-            patch.put(item);
             if !group.is_empty() {
                 for (key, value) in KINDS.iter().zip(&self.tracks) {
                     if !value.is_empty() {
-                        patch
-                            .config
-                            .options
-                            .insert(format!("{group}.{key}"), value.clone());
+                        options.insert(format!("{group}.{key}"), value.clone());
                     }
                 }
             }
@@ -750,6 +748,60 @@ mod tests {
         assert_eq!(preference(&tracks, "sub"), None);
         tracks[0].kind = "sub".into();
         assert_eq!(preference(&tracks, "sub").as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn cold_playback_and_progress_use_one_record_until_autoplay_needs_a_series() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let open = || Store::get(&root.join("plugins"), "projected-playback");
+        let mut movie = episode("one", 0);
+        movie.meta = Default::default();
+        let first = episode("one", 1);
+        let next = episode("one", 2);
+        for item in [&movie, &first, &next] {
+            fs::write(root.join(&item.locator), [])?;
+        }
+        open().change(|_, patch| {
+            patch.config.sources.insert(
+                "one".into(),
+                Source {
+                    id: "one".into(),
+                    protocol: "local".into(),
+                    root: root.to_string_lossy().into_owned(),
+                    ..Default::default()
+                },
+            );
+            for item in [&movie, &first, &next] {
+                patch.put(item.clone());
+            }
+            Ok(())
+        })?;
+        let store = open();
+        let load = |row: &Record| prepare(&store, &row.id, false, false, "", false);
+        assert!(load(&movie)?.next.is_none());
+        let mut report = Report {
+            position: 8_000,
+            duration: 60_000,
+            tracks: ["en".into(), "off".into()],
+            ..Default::default()
+        };
+        report.save_local(&store, &first.id)?;
+        report.position = 12_000;
+        report.save_local(&store, &first.id)?;
+        let saved = store.visible(Some(&first.id))?;
+        assert_eq!(saved.records.len(), 1);
+        assert_eq!(saved.entry(&first.id)?.position, 12_000);
+        assert_eq!(
+            saved.config.options[&format!("{}.audio", first.group())],
+            "en"
+        );
+        drop(saved);
+        let playing = load(&first)?;
+        assert_eq!(playing.resume, 12_000);
+        assert_eq!(playing.next.unwrap().0, next.id);
+        assert_eq!(store.read()?.records.len(), 3);
+        Ok(())
     }
 
     #[test]

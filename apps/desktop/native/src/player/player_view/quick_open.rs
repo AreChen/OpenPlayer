@@ -5,6 +5,8 @@ mod folder;
 mod listing;
 mod locations;
 mod motion;
+#[cfg(target_os = "linux")]
+mod portal;
 mod preview_state;
 pub(super) mod previews;
 mod search;
@@ -163,6 +165,7 @@ impl PlayerView {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
         let locations = home_directory()
+            .filter(|_| !locations::use_portal())
             .map(|path| vec![(QuickLocation::Home, path)])
             .unwrap_or_default();
         let work = cx.background_executor().spawn(async { system_locations() });

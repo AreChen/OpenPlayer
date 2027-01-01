@@ -116,6 +116,9 @@ impl Server {
             self.clients.get(&client).ok_or_else(failed)?
         };
         match op {
+            Operation::DecodeMetrics => {
+                return Ok(Value::DecodeMetrics(crate::read_decode_metrics(mpv)));
+            }
             Operation::CaptionSample { speech } => {
                 return Ok(Value::CaptionSample(crate::read_caption_sample(
                     mpv, speech,

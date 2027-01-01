@@ -85,9 +85,19 @@ fn known_folder(id: GUID) -> Option<PathBuf> {
     }
 }
 
+pub(super) fn use_portal() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::distribution::current() == crate::distribution::Distribution::Flatpak;
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 #[cfg(unix)]
 pub(super) fn system_locations() -> (Vec<(QuickLocation, PathBuf)>, Vec<PathBuf>) {
     use QuickLocation::*;
+    if use_portal() {
+        return (Vec::new(), Vec::new());
+    }
     let places = [
         (Home, dirs::home_dir()),
         (Desktop, dirs::desktop_dir()),

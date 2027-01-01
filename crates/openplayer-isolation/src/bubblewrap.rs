@@ -259,7 +259,14 @@ fn playback_devices(cmd: &mut Command) {
     ] {
         cmd.args(["--ro-bind-try", path, path]);
     }
-    // Render nodes are enough for VA-API. Do not grant modesetting or input.
+    for node in render_nodes() {
+        cmd.arg("--dev-bind-try").arg(&node).arg(&node);
+    }
+}
+
+// Render nodes are enough for VA-API. Do not grant modesetting or input.
+pub(super) fn render_nodes() -> Vec<std::path::PathBuf> {
+    let mut nodes = Vec::new();
     for (dir, prefix) in [("/dev/dri", "renderD"), ("/dev", "nvidia")] {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
@@ -269,14 +276,13 @@ fn playback_devices(cmd: &mut Command) {
                     .and_then(|n| n.strip_prefix(prefix))
                     .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
                 {
-                    cmd.arg("--dev-bind-try")
-                        .arg(entry.path())
-                        .arg(entry.path());
+                    nodes.push(entry.path());
                 }
             }
         }
     }
     for path in ["/dev/nvidiactl", "/dev/nvidia-uvm"] {
-        cmd.args(["--dev-bind-try", path, path]);
+        nodes.push(path.into());
     }
+    nodes
 }

@@ -23,8 +23,10 @@ pub(super) mod controls;
 mod editor;
 mod feed;
 mod fields;
+pub(super) mod index;
 pub(in crate::player::player_view) mod library;
 mod live;
+mod operations;
 mod panel;
 #[cfg(all(test, windows))]
 mod probe;
@@ -43,6 +45,7 @@ struct Work {
     paused: AtomicBool,
     cancelled: Arc<AtomicBool>,
     progress: Arc<AtomicU8>,
+    index_session: Option<(u64, bool)>,
 }
 
 pub(in crate::player::player_view) struct Session {
@@ -351,6 +354,14 @@ impl PlayerView {
         let Some(view) = &mut self.plugins.view else {
             return;
         };
+        if let Some(job) = &view.job
+            && let Some((media, private)) = job.index_session
+            && (self.plugins.busy
+                || media != self.controller.media_generation()
+                || private != self.controller.control_blocked())
+        {
+            job.cancelled.store(true, Ordering::Release);
+        }
         for event in events {
             if matches!(event, PlaybackEvent::Loaded | PlaybackEvent::Ended)
                 && view.export_options.is_some()
@@ -410,8 +421,8 @@ impl PlayerView {
         let Some(registry) = self.plugins.registry.clone() else {
             return;
         };
-        let click =
-            matches!(event, ViewEvent::Click { .. }).then(|| capability::Scope::capture(self));
+        let click = matches!(event, ViewEvent::Click { .. } | ViewEvent::Open)
+            .then(|| capability::Scope::capture(self));
         let Some(view) = &mut self.plugins.view else {
             return;
         };
@@ -522,6 +533,76 @@ impl PlayerView {
         cx.notify();
     }
 
+    fn read_view_diagnostics(
+        &mut self,
+        scope: capability::Scope,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        ensure!(
+            scope.valid(self) && !self.controller.private_session(),
+            "Diagnostics unavailable"
+        );
+        self.request_diagnostics(cx);
+        let snapshot = self.diagnostics();
+        if !snapshot.sampling || !self.ui.loaded {
+            self.scoped_guest_event(
+                ViewEvent::Completed {
+                    text: serde_json::to_string(&snapshot)?,
+                },
+                Some(scope),
+                cx,
+            );
+            return Ok(());
+        }
+        // A cold reader waits off the render thread for one sampling period.
+        // An empty or partial reply is valid, e.g. while buffering.
+        let registry = self
+            .plugins
+            .registry
+            .clone()
+            .context("Registry unavailable")?;
+        let work = Arc::new(Work::default());
+        self.plugins.view.as_mut().context("View closed")?.job = Some(work.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(950))
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let valid = scope.valid(v)
+                    && !v.controller.private_session()
+                    && !work.cancelled.load(Ordering::Acquire)
+                    && v.plugins
+                        .registry
+                        .as_ref()
+                        .is_some_and(|reg| Arc::ptr_eq(reg, &registry));
+                let Some(view) = v
+                    .plugins
+                    .view
+                    .as_mut()
+                    .filter(|view| view.job.as_ref().is_some_and(|j| Arc::ptr_eq(j, &work)))
+                else {
+                    return;
+                };
+                view.job = None;
+                if valid
+                    && registry.approval_key(&view.plugin) == Some(view.approval.as_str())
+                    && v.controller.plugin_enabled(&view.approval, false)
+                {
+                    if let Ok(text) = serde_json::to_string(&v.diagnostics()) {
+                        v.scoped_guest_event(ViewEvent::Completed { text }, Some(scope), cx);
+                    } else {
+                        v.guest_event(ViewEvent::Failed, cx);
+                    }
+                } else {
+                    v.guest_event(ViewEvent::Cancelled, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
     fn apply_guest_response(
         &mut self,
         response: ViewResponse,
@@ -534,6 +615,8 @@ impl PlayerView {
             response.command,
             Some(
                 ViewCommand::CallCapability { .. }
+                    | ViewCommand::InvokeTool { .. }
+                    | ViewCommand::ReadDiagnostics {}
                     | ViewCommand::WriteClipboard { .. }
                     | ViewCommand::Queue { .. }
             )
@@ -542,10 +625,23 @@ impl PlayerView {
             self.guest_event(ViewEvent::Cancelled, cx);
             return Ok(());
         }
+        let click = if let Some(ViewCommand::Index { request }) = &response.command {
+            let scope = click.context("Missing index gesture")?.for_index(request);
+            if !scope.valid(self) || !self.index_granted() {
+                self.guest_event(ViewEvent::Cancelled, cx);
+                return Ok(());
+            }
+            Some(scope)
+        } else {
+            click
+        };
         let view = self.plugins.view.as_mut().context("View closed")?;
         if view.library.is_some()
             || view.catalog.is_some()
-            || matches!(response.command, Some(ViewCommand::Queue { .. }))
+            || matches!(
+                response.command,
+                Some(ViewCommand::Queue { .. } | ViewCommand::ReadDiagnostics {})
+            )
         {
             ensure!(
                 !self.plugins.busy
@@ -679,11 +775,21 @@ impl PlayerView {
                 );
                 return Ok(());
             }
+            ViewCommand::ReadDiagnostics {} => {
+                return self.read_view_diagnostics(click.context("Missing user click")?, cx);
+            }
+            ViewCommand::InvokeTool { request } => {
+                self.call_host_operation(request, click.context("Missing user click")?, cx);
+                return Ok(());
+            }
             ViewCommand::CallCapability { request } => {
                 self.call_local_capability(request, click.context("Missing user click")?, cx);
                 return Ok(());
             }
             ViewCommand::Catalog { .. } => unreachable!(),
+            ViewCommand::Index { request } => {
+                return self.request_index(*request, click.context("Missing index gesture")?, cx);
+            }
             ViewCommand::ListMedia {
                 folder,
                 offset,

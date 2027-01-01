@@ -2,7 +2,7 @@
 
 [English](roadmap.md) · [当前架构图与构建](README.md) · [4.4.0 开发计划](roadmap-4.4.zh-CN.md) · [插件 SDK](../plugins/native-sdk.md) · [回归检查](regression-checks.md)
 
-**已发布基线为 [4.3.0](../releases/v4.3.0.md)。[4.4.0](roadmap-4.4.zh-CN.md) 处于规划阶段。** 播放器、SDK 和插件独立版本化。4.3.0 使用 [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml)，兼容 API 2 和 API 3。
+**已发布基线为 [4.3.0](../releases/v4.3.0.md)。[4.4.0](roadmap-4.4.zh-CN.md) 已进入本地候选验证阶段。** 播放器、SDK 和插件独立版本化。4.3.0 使用 [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml)，兼容 API 2 和 API 3。
 
 ## 4.x 已交付
 
@@ -13,7 +13,9 @@
 | [4.2.0](../releases/v4.2.0.md) | 播放顺序与结束行为可组合，插件和 AI 可按授权操作队列 | 无痕期间阻止外部队列读写 |
 | [4.3.0](../releases/v4.3.0.md) | 连按方向键更快反馈，续播与启动提速，Mac 可直接采样共享画面，Linux 可复用画面布局 | 播放历史和媒体库使用不同的读取路径。媒体库重开仍会加载完整索引 |
 
-## 4.4.0 计划
+## 4.4.0 候选验证
+
+[实测结果与限制](../../tools/benchmarks/4.4.0.md) · [插件接口预览](../plugins/sdk-3.11-plan.md) · [商店资料](../store/windows/README.md)
 
 4.4 的重点是让 Windows 和 Linux 用户从软件商店安装并持续更新。两个渠道和原有 4.x 核心工作并行验证，GitHub 保留现有安装与升级方式。
 

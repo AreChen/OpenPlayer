@@ -1,6 +1,8 @@
 //! Only this staging directory is writable by the sandbox. A worker may
 //! replace any directory entry there, so never reopen or publish its path.
-use anyhow::{Context, Result, ensure};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use std::{
     fs::File,
     io::{self, Read, Seek},
@@ -24,19 +26,13 @@ impl Staging {
             .suffix(&format!(".{extension}"))
             .tempfile_in(directory)?;
         #[cfg(target_os = "linux")]
-        let name = source
-            .path()
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("Invalid staging name")?;
+        let guest = openplayer_isolation::output_path(source.path())?;
         #[cfg(target_os = "macos")]
         let guest = source
             .path()
             .to_str()
             .context("Invalid staging path")?
             .to_owned();
-        #[cfg(not(target_os = "macos"))]
-        let guest = format!("/run/openplayer-output/{name}");
         Ok(Self {
             source,
             guest,

@@ -1,6 +1,16 @@
 //! Playback data shared by the session, the desktop and the mpv adapter.
 use std::path::Path;
 
+/// Transport decision for an absolute seek on the current timeline.
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
+pub enum SeekMode {
+    Exact,
+    // A continuation already passed the seekability check on this timeline.
+    ContinueExact,
+    Preview,
+    Coalesce,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Media {
     pub source: String,

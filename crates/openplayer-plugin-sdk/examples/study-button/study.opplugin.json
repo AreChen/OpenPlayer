@@ -1,0 +1,36 @@
+{
+  "apiVersion": 3,
+  "minimumHostVersion": "4.4.0",
+  "id": "example.study.button",
+  "version": "1.0.0",
+  "name": {"en":"Reading size","zhCn":"字幕阅读大小"},
+  "runtime": "wasm",
+  "permissions": ["nativeView", "subtitleStyle"],
+  "actions": [
+    {
+      "id":"open",
+      "label":{"en":"Reading size","zhCn":"字幕阅读大小"},
+      "command":{"type":"openView","view":{"minimumHostVersion":"4.4.0"}}
+    },
+    {
+      "id":"style",
+      "label":{"en":"Subtitle settings","zhCn":"字幕设置"},
+      "command":{"type":"openPanel","panel":"subtitleStyle"}
+    }
+  ],
+  "ai": {"supported":false},
+  "tools": [
+    {
+      "id":"study-size",
+      "action":"style",
+      "description":{"en":"Set the subtitle scale","zhCn":"调整字幕大小"},
+      "permissions":["subtitleStyle"],
+      "inputSchema":{"type":"object","properties":{"scale":{"type":"number"}},"required":["scale"],"additionalProperties":false},
+      "outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false},
+      "examples":[{"input":{"scale":1.25},"output":{"ok":true}}]
+    }
+  ],
+  "provides": [
+    {"capability":"openplayer.host.typography.scale","version":"1.0.0","tool":"study-size"}
+  ]
+}

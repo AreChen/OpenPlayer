@@ -21,7 +21,8 @@ pub(in crate::shell_preview) fn open_default_apps_settings() -> Result<(), Strin
 
 /// True only when Windows accepted the per-user application link.
 pub(super) fn open_default_page() -> Result<bool, String> {
-    if supports_app_settings_link()
+    if crate::distribution::current().direct()
+        && supports_app_settings_link()
         && is_openplayer_registered()
         && SettingsPage::OpenPlayer.launch().is_ok()
     {

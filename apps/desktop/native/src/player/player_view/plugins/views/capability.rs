@@ -18,6 +18,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct Scope {
     media: u64,
     blocked: bool,
+    busy: bool,
+    index_read: bool,
     revoked: Arc<AtomicBool>,
 }
 
@@ -25,20 +27,38 @@ impl Scope {
     pub(super) fn capture(view: &PlayerView) -> Self {
         Self {
             media: view.controller.media_generation(),
-            blocked: view.controller.control_blocked() || view.plugins.busy,
+            blocked: view.controller.control_blocked(),
+            busy: view.plugins.busy,
+            index_read: false,
             revoked: view.control.approval_epoch(),
         }
     }
 
+    /// Permit reading a previously saved record during private playback.
+    /// Still reject changes of session, privacy or plugin authorization.
+    pub(super) fn for_index(mut self, request: &openplayer_plugin_sdk::IndexRequest) -> Self {
+        use openplayer_plugin_sdk::IndexRequest;
+        self.index_read = matches!(
+            request,
+            IndexRequest::Query { .. } | IndexRequest::Get { .. }
+        );
+        self
+    }
+
     pub(super) fn valid(&self, view: &PlayerView) -> bool {
-        self.current(
-            view.controller.media_generation(),
-            view.controller.control_blocked() || view.plugins.busy,
-        )
+        !self.busy
+            && !view.plugins.busy
+            && self.current(
+                view.controller.media_generation(),
+                view.controller.control_blocked(),
+            )
     }
 
     fn current(&self, media: u64, blocked: bool) -> bool {
-        !self.blocked && !blocked && !self.revoked.load(Ordering::Acquire) && self.media == media
+        self.blocked == blocked
+            && (!blocked || self.index_read)
+            && !self.revoked.load(Ordering::Acquire)
+            && self.media == media
     }
 }
 
@@ -195,6 +215,8 @@ fn late_output_cannot_cross_media_permissions_or_private_sessions() {
     let mut scope = Scope {
         media: 5,
         blocked: false,
+        busy: false,
+        index_read: false,
         revoked: Arc::default(),
     };
     assert!(scope.current(5, false));
@@ -202,6 +224,18 @@ fn late_output_cannot_cross_media_permissions_or_private_sessions() {
     assert!(!scope.current(5, true));
     scope.blocked = true;
     assert!(!scope.current(5, false));
+    assert!(!scope.current(5, true));
+    scope = scope.for_index(&openplayer_plugin_sdk::IndexRequest::Query {
+        collection: "terms".into(),
+        query: Default::default(),
+    });
+    assert!(scope.current(5, true));
+    assert!(!scope.current(5, false));
+    scope = scope.for_index(&openplayer_plugin_sdk::IndexRequest::ClearSource {
+        collection: "terms".into(),
+        source: "demo".into(),
+    });
+    assert!(!scope.current(5, true));
     scope.blocked = false;
     scope.revoked.store(true, Ordering::Release);
     assert!(!scope.current(5, false));

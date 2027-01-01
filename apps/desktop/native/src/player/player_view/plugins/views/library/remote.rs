@@ -55,7 +55,7 @@ impl Store {
         } else {
             &source.account
         };
-        let account = self.read()?.source(id)?.clone();
+        let account = self.visible(None)?.source(id)?.clone();
         ensure!(
             account.connection()
                 && account.id == account_key(&account)

@@ -3,13 +3,11 @@ use gpui::{Context, Task};
 use openplayer_control::Reply;
 use openplayer_plugin_runtime::network;
 use openplayer_plugin_sdk::{
-    Permission as P, SubtitleStyleSetting, ToolDeclaration, ToolRequest, ViewEvent,
+    HostOperation as Op, Permission as P, SubtitleStyleSetting, ToolDeclaration, ToolRequest,
+    ViewEvent,
 };
 use serde_json::{Value, json};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 fn channels(text: &str, queries: &[String], limit: usize, many: bool) -> Reply {
     let mut title = "";
@@ -54,6 +52,56 @@ fn channels(text: &str, queries: &[String], limit: usize, many: bool) -> Reply {
 }
 
 impl PlayerView {
+    /// The worker can only create an unpublished temporary file. Finalize it
+    /// after a fresh main-thread approval and media check. An expired or
+    /// cancelled call drops the file even if the encoder finishes later.
+    fn save_tool_output<T: Send + 'static>(
+        &self,
+        id: &str,
+        active: impl Fn() -> bool + Send + 'static,
+        stage: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+        publish: impl FnOnce(T) -> anyhow::Result<std::path::PathBuf> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Reply> {
+        let generation = self.controller.media_generation();
+        let registry = self.plugins.registry.clone();
+        let id = id.to_owned();
+        let encode = cx.background_executor().spawn(async move {
+            if !active() {
+                return Err("Cancelled");
+            }
+            let file = stage().map_err(|_| "Could not prepare output")?;
+            Ok((file, active))
+        });
+        cx.spawn(async move |this, cx| {
+            let (file, active) = encode.await?;
+            let valid = this
+                .update(cx, |this, _| {
+                    !this.controller.control_blocked()
+                        && !this.plugins.busy
+                        && this.controller.media_generation() == generation
+                        && this
+                            .plugins
+                            .registry
+                            .as_ref()
+                            .zip(registry.as_ref())
+                            .is_some_and(|(r, snapshot)| {
+                                Arc::ptr_eq(r, snapshot) && this.is_plugin_enabled(r, &id)
+                            })
+                })
+                .unwrap_or(false);
+            cx.background_executor()
+                .spawn(async move {
+                    if !valid || !active() {
+                        return Err("Cancelled".into());
+                    }
+                    publish(file).map_err(|_| "Could not save output")?;
+                    Ok(json!({"ok": true}))
+                })
+                .await
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::player::player_view) fn run_authorized_tool(
         &mut self,
@@ -63,9 +111,17 @@ impl PlayerView {
         decl: &ToolDeclaration,
         action: HostAction,
         cancel: Arc<AtomicBool>,
+        active: impl Fn() -> bool + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Result<Task<Reply>, String> {
-        let op = request.tool.as_str();
+        let registry = self.plugins.registry.clone().ok_or("No plugin registry")?;
+        let operation = registry.host_operation(id, approval, &request.tool)?;
+        if let Some(operation) = operation {
+            if !operation.accepts(&action, &decl.permissions) {
+                return Err("Missing host operation grants".into());
+            }
+            operation.validate_input(&request.input)?;
+        }
         let input = &request.input;
         let require = |needs: &[P]| {
             if needs.iter().all(|p| decl.permissions.contains(p)) {
@@ -75,9 +131,8 @@ impl PlayerView {
             }
         };
         let ok = json!({"ok":true});
-        let result = match (id, op) {
-            ("dev.openplayer.iptv", "search" | "search-many") => {
-                require(&[P::NativeView, P::Network, P::Storage])?;
+        let result = match operation {
+            Some(Op::ChannelSearch | Op::ChannelSearchMany) => {
                 let preference = self
                     .controller
                     .plugin_preference(approval)
@@ -87,7 +142,7 @@ impl PlayerView {
                     .as_str()
                     .ok_or("Missing IPTV source")?
                     .to_owned();
-                let many = op == "search-many";
+                let many = operation == Some(Op::ChannelSearchMany);
                 let queries: Vec<String> = if many {
                     serde_json::from_value(input["queries"].clone())
                         .map_err(|_| "Expected channel names")?
@@ -104,39 +159,35 @@ impl PlayerView {
                     channels(&list, &queries, limit, many)
                 }));
             }
-            ("dev.openplayer.iptv" | "dev.openplayer.network.stream", "open") => {
-                require(&[P::OpenStream])?;
-                let url = self.stream_input(&input["url"])?;
+            Some(Op::OpenStream) => {
+                let url = input["url"].as_str().ok_or("Missing stream URL")?;
                 self.controller
                     .control_setting("submitStream", json!(url))
                     .map_err(|_| "Failed to open stream")?;
                 self.after_command(cx);
                 json!({"status":"accepted"})
             }
-            ("dev.openplayer.multi.stream.wall", "open" | "focus") => {
-                require(&[P::NativeView, P::VideoSessions])?;
+            Some(Op::OpenWall | Op::FocusWall) => {
                 let HostAction::OpenView { view } = action else {
                     return Err("Missing wall view".into());
                 };
-                let sources = if op == "open" {
-                    require(&[P::OpenStream])?;
+                let sources = if operation == Some(Op::OpenWall) {
                     let urls = input["streams"]
                         .as_array()
                         .ok_or("Expected streams")?
                         .iter()
-                        .map(|url| self.stream_input(url))
+                        .map(|url| url.as_str().map(str::to_owned).ok_or("Missing stream URL"))
                         .collect::<Result<Vec<_>, _>>()?;
                     Some((view, urls))
                 } else {
                     None
                 };
                 let index = input["audioIndex"].as_u64().ok_or("Expected audioIndex")? as usize;
-                self.control_wall(id, sources, index, cx)
+                self.control_wall(id, &decl.action, sources, index, cx)
                     .map_err(|e| e.to_string())?;
                 ok
             }
-            ("dev.openplayer.capture.tools", _) => {
-                require(&[P::Capture])?;
+            Some(kind @ (Op::Screenshot | Op::StartRecording | Op::StopRecording)) => {
                 let mut opts = self.controller.capture_options().clone();
                 let mut output = json!(opts.output);
                 for key in ["source", "subtitles", "maxFps"] {
@@ -147,8 +198,8 @@ impl PlayerView {
                 opts.output =
                     serde_json::from_value(output).map_err(|_| "Invalid capture settings")?;
                 opts.output.validate()?;
-                match op {
-                    "screenshot" if !self.ui.audio_only => {
+                match kind {
+                    Op::Screenshot if !self.ui.audio_only => {
                         let (mpv, _) = self.controller.plugin_media().ok_or("Load video first")?;
                         let source = mpv
                             .get_property::<String>("path")
@@ -159,16 +210,15 @@ impl PlayerView {
                         let directory = opts
                             .output_directory()
                             .map_err(|_| "Output folder unavailable")?;
-                        return Ok(cx.background_executor().spawn(async move {
-                            if cancel.load(Ordering::Acquire) {
-                                return Err("Cancelled".into());
-                            }
-                            shot.save(&mpv, &source, &directory, opts.image_format)
-                                .map_err(|_| "Could not save screenshot")?;
-                            Ok(ok)
-                        }));
+                        return Ok(self.save_tool_output(
+                            id,
+                            active,
+                            move || shot.stage(&mpv, &source, &directory, opts.image_format),
+                            |file| file.publish(),
+                            cx,
+                        ));
                     }
-                    "start" => {
+                    Op::StartRecording => {
                         let source = self.controller.plugin_media().map(|(_, s)| s.to_owned());
                         self.start_recording(
                             id,
@@ -181,7 +231,7 @@ impl PlayerView {
                         .map_err(|e| e.to_string())?;
                         ok
                     }
-                    "stop" if self.controller.recording_plugin() == Some(id) => {
+                    Op::StopRecording if self.controller.recording_plugin() == Some(id) => {
                         self.controller.stop_capture_recording();
                         self.schedule_samples(cx);
                         ok
@@ -189,8 +239,7 @@ impl PlayerView {
                     _ => return Err("Capture operation not available".into()),
                 }
             }
-            ("dev.openplayer.segment.export", "queue") => {
-                require(&[P::Export, P::PlaybackRead])?;
+            Some(Op::ExportQueue) => {
                 let job_id = input["jobId"].as_u64().ok_or("Missing jobId")?;
                 if let Some(action) = input.get("action") {
                     let action = serde_json::from_value(action.clone())
@@ -209,8 +258,7 @@ impl PlayerView {
                     .ok_or("Unknown export")?;
                 json!({"jobId":job_id,"state":entry.state,"progress":entry.progress()})
             }
-            ("dev.openplayer.segment.export", "export") => {
-                require(&[P::Export, P::PlaybackRead])?;
+            Some(Op::ExportSegment) => {
                 let (_, source) = self.controller.plugin_media().ok_or("Open a video first")?;
                 let spec = serde_json::from_value(input.clone())
                     .map_err(|_| "Invalid video export options")?;
@@ -238,8 +286,7 @@ impl PlayerView {
                     Ok(ok)
                 }));
             }
-            ("dev.openplayer.subtitle.typography", "scale") => {
-                require(&[P::SubtitleStyle])?;
+            Some(Op::SubtitleScale) => {
                 let value = input["scale"].as_f64().ok_or("Missing scale")?;
                 self.controller
                     .set_subtitle_style(SubtitleStyleSetting::Scale { value })
@@ -247,26 +294,45 @@ impl PlayerView {
                 self.schedule_samples(cx);
                 ok
             }
-            ("dev.openplayer.ai.subtitles", _) => {
-                require(&[P::Service])?;
-                require(match op {
-                    "recognize" => &[P::AudioRead, P::PlaybackRead, P::SubtitleWrite],
-                    "translate" => &[P::Network, P::SubtitleRead, P::SubtitleWrite],
-                    "segments" => &[P::SubtitleRead],
-                    "export" => &[P::Export, P::SubtitleRead],
-                    _ => return Err("Unsupported subtitle tool".into()),
-                })?;
-                self.control_subtitles(id, op, input, cx)
-                    .map_err(|e| e.to_string())?
+            Some(Op::ReadSegments) => {
+                let transcript = self
+                    .plugins
+                    .studio
+                    .tool_transcript(id, &self.controller, self.ui.subtitle_delay)
+                    .map_err(|_| "No transcript")?;
+                return Ok(cx.background_executor().spawn(async move {
+                    if !active() {
+                        return Err("Cancelled".into());
+                    }
+                    let lines = transcript.lines().map_err(|_| "No transcript")?;
+                    if lines.len() > 512 {
+                        return Err("Use subtitle_read for longer tracks".into());
+                    }
+                    Ok(json!({"segments":lines.iter().map(|c|json!({
+                        "startMs":c.start_ms,"endMs":c.end_ms,"text":c.text
+                    })).collect::<Vec<_>>()}))
+                }));
             }
-            (_, "status" | "set")
-                if matches!(
+            Some(Op::ExportSubtitles) => {
+                let stage = self
+                    .plugins
+                    .studio
+                    .subtitle_export(id)
+                    .map_err(|_| "No active transcript for this service")?;
+                return Ok(self.save_tool_output(id, active, stage, |file| file.publish(), cx));
+            }
+            Some(op @ (Op::Recognize | Op::Translate)) => self
+                .control_subtitles(id, op, input, cx)
+                .map_err(|e| e.to_string())?,
+            None if matches!(request.tool.as_str(), "status" | "set")
+                && matches!(
                     action.panel(),
                     Some(
                         openplayer_plugin_sdk::NativePanel::FrameGeneration
                             | openplayer_plugin_sdk::NativePanel::NeuralRendering
                     )
-                ) && self
+                )
+                && self
                     .plugins
                     .registry
                     .as_ref()
@@ -282,7 +348,7 @@ impl PlayerView {
                 ])?;
                 #[cfg(windows)]
                 {
-                    let change = if op == "set" {
+                    let change = if request.tool == "set" {
                         Some(input["enabled"].as_bool().ok_or("Missing enabled")?)
                     } else {
                         None
@@ -295,7 +361,7 @@ impl PlayerView {
                     return Err("Requires Windows x64 with a supported GPU runtime".into());
                 }
             }
-            _ if self
+            None if self
                 .plugins
                 .registry
                 .as_ref()
@@ -304,8 +370,7 @@ impl PlayerView {
             {
                 return self.library_tool(id, request.clone(), cancel, cx);
             }
-            _ if matches!(action, HostAction::OpenView { .. }) => {
-                let registry = self.plugins.registry.clone().ok_or("No plugin registry")?;
+            None if matches!(action, HostAction::OpenView { .. }) => {
                 let response = registry
                     .dispatch_tool_view(
                         id,
@@ -345,7 +410,7 @@ impl PlayerView {
                     _ => return Err("Plugin declined the request".into()),
                 }
             }
-            _ => return Err("Unsupported tool action".into()),
+            None => return Err("Unsupported tool action".into()),
         };
         cx.notify();
         Ok(Task::ready(Ok(result)))

@@ -20,12 +20,46 @@ pub(super) use crate::player::isolation::software::apple::Pixels;
 type Pixels = Vec<u8>;
 type Frame = Result<(Size, Pixels)>;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "apple_mailbox.rs"]
+mod apple_mailbox;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use apple_mailbox::Mailbox;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[derive(Default)]
+struct Mailbox {
+    latest: Option<Frame>,
+    overwritten: u64,
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+impl Mailbox {
+    fn replace(&mut self, frame: Frame) {
+        if self.latest.replace(frame).is_some_and(|v| v.is_ok()) {
+            self.overwritten = self.overwritten.saturating_add(1);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn release_slot(&mut self) {
+        if self.latest.take().is_some_and(|v| v.is_ok()) {
+            self.overwritten = self.overwritten.saturating_add(1);
+        }
+    }
+}
+
 // mpv waits for render acknowledgements. Running the software render API on
 // the UI thread can block it behind a window paint or a property request.
-// Only the latest frame or shared slot crosses threads. GPUI owns all image handles.
+// Only pending frames cross threads. GPUI owns all image handles.
 pub(in crate::player) struct SoftwareRenderer {
     size: watch::Sender<Option<Size>>,
-    latest: Arc<Mutex<Option<Frame>>>,
+    latest: Arc<Mutex<Mailbox>>,
+    /// Producer count copied during the existing frame pickup. No extra locking.
+    pub(super) overwritten: u64,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) more_pending: bool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) timeline: Option<u64>,
     worker: Option<JoinHandle<()>>,
     #[cfg(target_os = "linux")]
     connection: Arc<Connection>,
@@ -39,7 +73,7 @@ impl SoftwareRenderer {
         let (size, mut viewport) = watch::channel(Some((0, 0)));
         let (notify, updates) = async_mpsc::channel(1);
         let (ready, started) = mpsc::sync_channel(1);
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new(Mailbox::default()));
         let output = latest.clone();
         let worker = thread::Builder::new()
             .name("mpv-software".into())
@@ -105,10 +139,12 @@ impl SoftwareRenderer {
                         // unsent frame. Never wait for a GUI paint on resize.
                         #[cfg(target_os = "linux")]
                         if pool.busy() {
-                            output.lock().unwrap().take();
+                            output.lock().unwrap().release_slot();
                         }
                         #[cfg(target_os = "linux")]
                         let result = pool.draw(&mut render, &link, width, height);
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        output.lock().unwrap().before_render();
                         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                         let result = render.draw_for_window(width, height);
                         #[cfg(not(any(
@@ -125,7 +161,7 @@ impl SoftwareRenderer {
                             Err(error) => Err(error),
                         };
                         let failed = frame.is_err();
-                        *output.lock().unwrap() = Some(frame);
+                        output.lock().unwrap().replace(frame);
                         let _ = notify.try_send(());
                         if failed {
                             break;
@@ -142,6 +178,11 @@ impl SoftwareRenderer {
             Self {
                 size,
                 latest,
+                overwritten: 0,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                more_pending: false,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                timeline: None,
                 worker: Some(worker),
                 #[cfg(target_os = "linux")]
                 connection,
@@ -172,14 +213,41 @@ impl SoftwareRenderer {
             *old = Some(size);
             true
         });
-        Ok(self
-            .latest
-            .lock()
-            .unwrap()
-            .take()
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let frame = {
+            let mut mailbox = self.latest.lock().unwrap();
+            let (frame, more) = mailbox.take_for(size, self.timeline);
+            self.overwritten = mailbox.overwritten;
+            self.more_pending = more;
+            frame
+        };
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let frame = {
+            let mut mailbox = self.latest.lock().unwrap();
+            self.overwritten = mailbox.overwritten;
+            mailbox.latest.take()
+        };
+        Ok(frame
             .transpose()?
             .and_then(|(rendered, pixels)| (rendered == size).then_some(pixels)))
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn replacement_counts_each_unconsumed_frame_once() {
+    let mut queue = Mailbox::default();
+    let picture = || Ok(((1, 1), Pixels::Memory(vec![0; 4])));
+    queue.replace(picture());
+    queue.replace(picture());
+    assert_eq!(queue.overwritten, 1);
+    queue.release_slot();
+    queue.release_slot();
+    assert_eq!(queue.overwritten, 2);
+    queue.replace(picture());
+    let _ = queue.latest.take();
+    queue.replace(picture());
+    assert_eq!(queue.overwritten, 2);
 }
 
 impl Drop for SoftwareRenderer {

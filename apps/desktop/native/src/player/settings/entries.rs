@@ -516,18 +516,20 @@ impl PlayerView {
             );
         }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        rows.push(Entry::new(
-            ui,
-            Playback,
-            "settings.access.mode",
-            Target::MediaAccess,
-            json!(self.controller.media_access.full_requested()),
-            json!(false),
-            Options(vec![
-                OptionItem::new(json!(false), ui.label("settings.access.sandbox")),
-                OptionItem::new(json!(true), ui.label("settings.access.full")),
-            ]),
-        ));
+        if !crate::distribution::current().requires_media_sandbox() {
+            rows.push(Entry::new(
+                ui,
+                Playback,
+                "settings.access.mode",
+                Target::MediaAccess,
+                json!(self.controller.media_access.full_requested()),
+                json!(false),
+                Options(vec![
+                    OptionItem::new(json!(false), ui.label("settings.access.sandbox")),
+                    OptionItem::new(json!(true), ui.label("settings.access.full")),
+                ]),
+            ));
+        }
         for (menu, section) in [(false, Toolbar), (true, Menu)] {
             rows.push(Entry::new(
                 ui,

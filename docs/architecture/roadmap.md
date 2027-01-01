@@ -2,7 +2,7 @@
 
 [简体中文](roadmap.zh-CN.md) · [Current architecture and builds](README.md) · [4.4.0 plan](roadmap-4.4.md) · [Plugin SDK](../plugins/native-sdk.md) · [Regression checks](regression-checks.md)
 
-**[4.3.0](../releases/v4.3.0.md) is the released baseline. [4.4.0](roadmap-4.4.md) is in planning.** The player, SDK and plugins have independent versions. OpenPlayer 4.3.0 supports [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml) and API 2 and API 3 packages.
+**[4.3.0](../releases/v4.3.0.md) is the released baseline. [4.4.0](roadmap-4.4.md) is under local candidate testing.** The player, SDK and plugins have independent versions. OpenPlayer 4.3.0 supports [Rust SDK 3.10.0](../../crates/openplayer-plugin-sdk/Cargo.toml) and API 2 and API 3 packages.
 
 ## Shipped in 4.x
 
@@ -13,7 +13,9 @@
 | [4.2.0](../releases/v4.2.0.md) | Combine playback order and end behavior. Let authorized plugins and AI clients manage the queue | Private playback blocks external queue reads and writes |
 | [4.3.0](../releases/v4.3.0.md) | Faster feedback during repeated seeks, faster startup and resume, direct surface sampling on Mac and layout reuse on Linux | History and library reads use separate paths. Reopening the library still loads the full index |
 
-## Proposed for 4.4.0
+## 4.4.0 candidate checks
+
+[Measurements and limits](../../tools/benchmarks/4.4.0.md) · [SDK preview](../plugins/sdk-3.11-plan.md) · [Store assets](../store/windows/README.md)
 
 The 4.4 priority is installation and updates through software stores on Windows and Linux. Validate both channels alongside the existing 4.x core work. Keep GitHub downloads and updates available.
 

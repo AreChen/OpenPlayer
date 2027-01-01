@@ -10,6 +10,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod projection;
+
 const RECORDS: TableDefinition<&str, &[u8]> = TableDefinition::new("media");
 const SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("preferences");
 
@@ -174,6 +176,9 @@ impl Record {
         self.watched
             || (self.duration > 0 && self.position >= self.duration.saturating_mul(95) / 100)
     }
+    pub fn in_progress(&self) -> bool {
+        self.position > 0 && !self.done() && !self.missing
+    }
     pub fn course(&self) -> bool {
         self.meta.kind == Kind::Course
     }
@@ -249,11 +254,21 @@ pub(super) struct Index {
 }
 
 impl Index {
+    fn decode(config: &Config, id: &str, data: &[u8]) -> Result<Record> {
+        let record: Record = serde_json::from_slice(data)?;
+        record.validate()?;
+        ensure!(
+            id == record.id && config.sources.contains_key(&record.source),
+            "Invalid index"
+        );
+        Ok(record)
+    }
+
     fn load(path: &Path) -> Result<Self> {
         if !path.try_exists()? {
             return Ok(Self::default());
         }
-        let db = Database::open(path)?;
+        let db = openplayer_storage::read_database(path)?;
         let txn = db.begin_read()?;
         let mut index = Self::default();
         let settings = txn.open_table(SETTINGS)?;
@@ -276,12 +291,7 @@ impl Index {
         let len = records.len()?.try_into()?;
         index.records.reserve(len);
         let decode = |id: &str, data: &[u8]| -> Result<Record> {
-            let mut record: Record = serde_json::from_slice(data)?;
-            record.validate()?;
-            ensure!(
-                id == record.id && index.config.sources.contains_key(&record.source),
-                "Invalid index"
-            );
+            let mut record = Self::decode(&index.config, id, data)?;
             record.rebuild();
             Ok(record)
         };
@@ -361,6 +371,7 @@ impl Changes {
 pub(super) struct Store {
     pub path: PathBuf,
     index: OnceLock<RwLock<Index>>,
+    visible: Mutex<Option<projection::Window>>,
     writer: Mutex<()>,
     pub jobs: Mutex<HashMap<String, std::sync::Weak<Work>>>,
     pub reports: playback::ReportQueues,
@@ -385,6 +396,7 @@ impl Store {
         let store = Arc::new(Self {
             path: path.clone(),
             index: OnceLock::new(),
+            visible: Mutex::new(None),
             writer: Mutex::new(()),
             jobs: Default::default(),
             reports: Default::default(),
@@ -407,6 +419,10 @@ impl Store {
             return Ok(index);
         }
         let loaded = Index::load(&self.path)?;
+        self.visible
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         Ok(self.index.get_or_init(|| RwLock::new(loaded)))
     }
     pub fn read(&self) -> Result<RwLockReadGuard<'_, Index>> {
@@ -415,6 +431,13 @@ impl Store {
             .map_err(|_| anyhow::anyhow!("Catalog unavailable"))
     }
     pub fn change(&self, update: impl FnOnce(&Index, &mut Changes) -> Result<()>) -> Result<()> {
+        self.change_checked(|| Ok(()), update)
+    }
+    pub fn change_checked(
+        &self,
+        check: impl Fn() -> Result<()>,
+        update: impl FnOnce(&Index, &mut Changes) -> Result<()>,
+    ) -> Result<()> {
         let index = self.index()?;
         let _guard = self
             .writer
@@ -437,7 +460,6 @@ impl Store {
             .filter(|id| !patch.config.sources.contains_key(*id))
             .cloned()
             .collect();
-        drop(old);
         fs::create_dir_all(self.path.parent().context("Missing catalog directory")?)?;
         let db = Database::create(&self.path)?;
         let txn = db.begin_write()?;
@@ -457,7 +479,10 @@ impl Store {
         }
         {
             let mut table = txn.open_table(RECORDS)?;
-            for (id, record) in &patch.edits {
+            for (n, (id, record)) in patch.edits.iter().enumerate() {
+                if n.is_multiple_of(2048) {
+                    check()?;
+                }
                 if let Some(record) = record {
                     record.validate()?;
                     ensure!(
@@ -470,6 +495,11 @@ impl Store {
                 }
             }
         }
+        projection::write(&txn, &old, &patch, projection::Build::Changed)?;
+        drop(old);
+        // Uninstall, permission changes or a cancelled scan can arrive while
+        // preparing a large projection. Never publish part of a cancelled scan.
+        check()?;
         txn.commit()?;
         let mut current = index
             .write()

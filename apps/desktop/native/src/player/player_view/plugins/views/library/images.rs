@@ -6,7 +6,7 @@ use openplayer_metadata::{ArtworkCache, DEFAULT_DISK_BYTES, tmdb_image};
 
 fn cache(store: &Store) -> Result<ArtworkCache> {
     let limit = store
-        .read()?
+        .visible(None)?
         .config
         .options
         .get("cache")
@@ -95,7 +95,7 @@ fn load(catalog: &bridge::Active, id: &str) -> Result<Image> {
     let key = handle.strip_prefix('s').unwrap_or(handle);
     let series = key != handle;
     let (source, record, tag) = {
-        let data = store.read()?;
+        let data = store.visible(Some(key))?;
         let row = data.entry(key)?;
         let source = data.source(&row.source)?;
         ensure!(!series || !row.meta.series.is_empty(), "Invalid series");

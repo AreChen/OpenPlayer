@@ -1,3 +1,4 @@
+mod distribution;
 mod media_paths;
 use openplayer_storage::playback_store;
 mod player;

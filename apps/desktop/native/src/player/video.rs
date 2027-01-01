@@ -62,6 +62,7 @@ pub(super) struct VideoRenderer {
     benchmark_stages: bool,
     cadence: Option<openplayer_renderer::Cadence>,
     benchmark_frames: bool,
+    pub(super) submissions: openplayer_renderer::submissions::SubmissionMeter,
     pub(super) submitted_video: bool,
     #[cfg(test)]
     pub(super) probe_resizes: usize,
@@ -76,6 +77,7 @@ pub(super) struct VideoRenderer {
 pub(super) struct SourceProbe {
     last: Option<std::time::Instant>,
     pub(super) longest: std::time::Duration,
+    pub(super) gaps: Vec<std::time::Duration>,
     pub(super) local: usize,
     pub(super) enhanced: usize,
 }
@@ -86,6 +88,9 @@ impl SourceProbe {
         let now = std::time::Instant::now();
         if let Some(last) = self.last.replace(now) {
             self.longest = self.longest.max(now - last);
+            if self.gaps.len() < self.gaps.capacity() {
+                self.gaps.push(now - last);
+            }
         }
         if enhanced {
             self.enhanced += 1;
@@ -450,6 +455,7 @@ impl PreparedVideo {
                 benchmark_stages: metrics::benchmark_enabled(),
                 cadence: openplayer_renderer::Cadence::from_environment(),
                 benchmark_frames: openplayer_renderer::Cadence::benchmark_enabled(),
+                submissions: Default::default(),
                 submitted_video: false,
                 #[cfg(test)]
                 probe_resizes: 0,
@@ -642,6 +648,11 @@ impl VideoRenderer {
                 if !self.submitted_video && picture {
                     let _ = self.render.prime(true);
                 }
+                if source {
+                    self.submissions.submitted();
+                } else if info.is_some_and(|f| f.repeat) {
+                    self.submissions.repeated();
+                }
                 self.submitted_video |= picture;
                 if first_picture {
                     openplayer_renderer::Cadence::mark_startup("first_submit");
@@ -654,21 +665,16 @@ impl VideoRenderer {
                     probe.record_source_present(false);
                 }
             }
-            // The performance monitor and the optional cadence trace can share
-            // one driver query for this submission.
-            let stats = submission
-                .as_ref()
-                .map(|_| metrics::sample(&surface.swap_chain));
-            if let (Some(metrics), Some(sample), Some(submission)) =
-                (&mut self.metrics, stats, submission)
-            {
-                metrics.submitted(sample, source, false, 0, false, submission);
+            // The monitor needs DXGI only at sample boundaries. A separate
+            // cadence trace may request it per submission. Share that read.
+            let id = surface.swap_chain.as_raw() as usize;
+            let stats = std::cell::LazyCell::new(|| metrics::sample(&surface.swap_chain));
+            if let (Some(metrics), Some(submission)) = (&mut self.metrics, submission) {
+                metrics.submitted((id, || *stats), source, false, 0, false, submission);
             }
             self.render.report_swap();
             if let Some(cadence) = &mut self.cadence {
-                cadence.submitted_sample(
-                    stats.unwrap_or_else(|| metrics::sample(&surface.swap_chain)),
-                );
+                cadence.submitted_sample((id, *stats));
             }
         }
         Ok(())

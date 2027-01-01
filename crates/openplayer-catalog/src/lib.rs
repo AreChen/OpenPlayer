@@ -4,6 +4,8 @@
 
 use std::{cmp::Reverse, collections::HashMap, hash::Hash, sync::Mutex};
 
+pub mod order;
+
 pub trait Entry {
     fn source(&self) -> &str;
     fn added(&self) -> u64;

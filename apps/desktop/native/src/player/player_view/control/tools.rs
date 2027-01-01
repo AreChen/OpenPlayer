@@ -108,16 +108,15 @@ impl PlayerView {
                 let effects = self.effect_diagnostics();
                 #[cfg(unix)]
                 let effects = Value::Null;
-                if self.refresh_decode_stats() && self.monitor_visible() {
-                    cx.notify();
-                }
+                self.request_diagnostics(cx);
+                let diagnostic = self.diagnostics();
                 let stats = self.decode_stats.as_ref();
                 return Ok(json!({
                     "effects":effects, "version":env!("CARGO_PKG_VERSION"),
                     "platform":std::env::consts::OS, "architecture":std::env::consts::ARCH,
                     "fps":self.ui.fps, "softwareDecode":self.ui.software_decode,
                     "audioCodec":self.ui.audio_codec, "playbackError":self.ui.error.is_some(),
-                    "monitorVisible":self.monitor_visible(),
+                    "monitorVisible":self.monitor_visible(), "sample":diagnostic,
                     "droppedFrames":stats.and_then(|s| s.dropped),
                     "decoderDroppedFrames":stats.and_then(|s| s.decoder_dropped),
                     "videoBitrateBps":stats.and_then(|s| s.video_bps),

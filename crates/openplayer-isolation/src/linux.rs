@@ -112,7 +112,11 @@ impl Worker {
         let (grants, inbox) = UnixDatagram::pair()?;
         let input = File::from(control.as_fd().try_clone_to_owned()?);
         let output = input.try_clone()?;
-        let (mut command, scratch) = bubblewrap::command(role, access_mode(), harness)?;
+        let (mut command, scratch) = if flatpak::active()? {
+            flatpak::command(role)?
+        } else {
+            bubblewrap::command(role, access_mode(), harness)?
+        };
         if harness {
             let entry = if cfg!(test) {
                 "linux::tests::worker_entry"
@@ -172,6 +176,9 @@ impl Pipe {
         };
         let (role, mode) = io.recv::<(Role, AccessMode)>()?;
         configure_access(mode)?;
+        if flatpak::active()? {
+            flatpak::restrict(role).inspect_err(|e| eprintln!("Flatpak media worker: {e:#}"))?;
+        }
         let inbox = Inbox {
             socket,
             pending: HashMap::new(),
@@ -183,6 +190,30 @@ impl Pipe {
         io.send(&(role, mode))?;
         Ok((role, io))
     }
+}
+
+/// Only broker-created staging files may be referenced by the playback worker.
+/// Flatpak exposes that private directory at its original path.
+pub fn output_path(source: &Path) -> Result<String> {
+    let name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid staging name")?;
+    if flatpak::active()? {
+        flatpak::check_output(source.parent().context("Invalid staging path")?)?;
+        Ok(source.to_str().context("Invalid staging path")?.to_owned())
+    } else {
+        Ok(format!("/run/openplayer-output/{name}"))
+    }
+}
+
+/// Remuxing is optional. Never try to run an unconfined ffmpeg on the host.
+pub fn recording_remux() -> Result<Command> {
+    ensure!(
+        !flatpak::active()?,
+        "Flatpak recording recovery is unavailable"
+    );
+    bubblewrap::recording_remux()
 }
 
 impl Process {
@@ -426,19 +457,19 @@ mod tests {
     use super::*;
 
     #[derive(Serialize, Deserialize)]
-    enum PlaybackTest {
+    enum Request {
         Ping(u32),
         Stall,
+        Grants(usize, usize, usize, usize),
+        Policy(flatpak::tests::Probe),
     }
 
     #[test]
     #[ignore = "private worker, launched by the broker only"]
     fn worker_entry() -> Result<()> {
         let (role, mut io) = Pipe::accept()?;
-        match role {
-            Role::Preview => {
-                let (first, second, writable, notify) =
-                    io.recv::<(usize, usize, usize, usize)>()?;
+        match (role, io.recv::<Request>()?) {
+            (Role::Preview, Request::Grants(first, second, writable, notify)) => {
                 let signal = Signal::receive(notify)?;
                 ensure!(receive_file(writable).is_err(), "accepted a writable file");
                 let b = io::read_to_string(receive_file(second)?)?;
@@ -449,14 +480,20 @@ mod tests {
                 // Keep the peer open until the host sees a real wakeup, not EOF.
                 io.recv::<()>()?;
             }
-            Role::Playback => match io.recv::<PlaybackTest>()? {
-                PlaybackTest::Ping(value) => io.send(&value)?,
-                PlaybackTest::Stall => loop {
-                    std::thread::park();
-                },
+            (Role::Playback, Request::Ping(value)) => io.send(&value)?,
+            (Role::Playback, Request::Stall) => loop {
+                std::thread::park();
             },
+            (_, Request::Policy(probe)) => io.send(&probe.check(role)?)?,
+            _ => anyhow::bail!("unexpected request for {role:?}"),
         }
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an installed Flatpak with its Spawn portal"]
+    fn flatpak_sandbox_workers() -> Result<()> {
+        flatpak::tests::check(Request::Policy)
     }
 
     #[test]
@@ -481,7 +518,8 @@ mod tests {
         let (listener, notify) = Subscription::new(&worker.process, move || {
             let _ = tx.send(());
         })?;
-        let reply: (String, String) = worker.request(&(first, second, writable, notify))?;
+        let reply: (String, String) =
+            worker.request(&Request::Grants(first, second, writable, notify))?;
         assert_eq!(reply, ("first".into(), "second".into()));
         rx.recv_timeout(Duration::from_secs(2))?;
         drop(listener);
@@ -495,7 +533,7 @@ mod tests {
         let worker = std::thread::spawn(|| Worker::start(Role::Playback, true))
             .join()
             .expect("preloader panicked")?;
-        let reply: u32 = worker.request(&PlaybackTest::Ping(42))?;
+        let reply: u32 = worker.request(&Request::Ping(42))?;
         assert_eq!(reply, 42);
         assert!(worker.process.exit_status(true)?.unwrap().success());
         Ok(())
@@ -505,7 +543,7 @@ mod tests {
     fn deadline_terminates_a_blocked_worker() -> Result<()> {
         let worker = Worker::start(Role::Playback, true)?;
         let stalled: Result<()> = worker.with_pipe(Duration::from_millis(150), |io| {
-            io.send(&PlaybackTest::Stall)?;
+            io.send(&Request::Stall)?;
             io.recv()
         });
         assert!(stalled.is_err());
@@ -517,7 +555,7 @@ mod tests {
     #[test]
     fn expired_idle_worker_cannot_be_reserved_again() -> Result<()> {
         let worker = Worker::start(Role::Playback, true)?;
-        worker.with_pipe(Duration::from_secs(2), |io| io.send(&PlaybackTest::Stall))?;
+        worker.with_pipe(Duration::from_secs(2), |io| io.send(&Request::Stall))?;
         worker.process.set_idle_deadline(Some(Instant::now()));
         let limit = Instant::now() + Duration::from_secs(3);
         while !worker.process.stopping() {

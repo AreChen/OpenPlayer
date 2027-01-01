@@ -1,5 +1,6 @@
 //! Playback decisions shared by the desktop controller and headless tests.
 
+pub mod key_seek;
 mod queue;
 use openplayer_media::ClockSample;
 pub use queue::PlaybackQueue;

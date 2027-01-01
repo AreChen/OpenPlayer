@@ -109,6 +109,7 @@ struct ExternalDrag {
 
 pub(super) struct PlayerView {
     monitor: bool,
+    observations: monitor::Observations,
     decode_stats: Option<monitor::DecodeStats>,
     #[cfg(windows)]
     memory_monitor: Option<monitor::MemoryMonitor>,
@@ -357,6 +358,7 @@ impl PlayerView {
         let now = Instant::now();
         let mut view = Self {
             monitor: false,
+            observations: Default::default(),
             decode_stats: None,
             #[cfg(windows)]
             memory_monitor: None,
@@ -779,8 +781,9 @@ impl PlayerView {
     }
 
     fn draw_video(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> anyhow::Result<()> {
+        self.observe_submissions();
         #[cfg(windows)]
-        let monitor = self.ui.loaded && !self.ui.audio_only && self.monitor_visible();
+        let monitor = self.video_monitor_visible();
         #[cfg(windows)]
         if let Some(renderer) = &mut self.renderer {
             renderer.monitor(monitor);
@@ -825,6 +828,11 @@ impl PlayerView {
             self.restore_effect_subtitles(window)?;
         }
         if let Some(renderer) = &mut self.renderer {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            renderer.set_video_timeline(
+                (self.ui.loaded && !self.ui.loading && self.ui.advancing)
+                    .then_some(self.ui.timeline_generation),
+            );
             renderer.draw(window)?;
             #[cfg(windows)]
             if renderer.submitted_video {
@@ -834,7 +842,12 @@ impl PlayerView {
         Ok(())
     }
 
-    fn apply(&mut self, state: Arc<UiState>, cx: &mut Context<Self>, from_command: bool) {
+    pub(super) fn apply(
+        &mut self,
+        state: Arc<UiState>,
+        cx: &mut Context<Self>,
+        from_command: bool,
+    ) {
         if !state.timeline_preview
             || state.incognito != self.ui.incognito
             || !state.loaded
@@ -2214,12 +2227,10 @@ impl Render for PlayerView {
                 .child(self.stage(window, cx))
                 .children(self.service_caption(show_chrome));
         }
+        self.sync_sampling(cx);
         let show_monitor = self.monitor && !wall_open && !expanded;
         #[cfg(windows)]
-        self.monitor_memory(
-            show_monitor && f32::from(window.viewport_size().height) >= 280.,
-            cx,
-        );
+        self.monitor_memory(self.video_monitor_visible(), cx);
         if show_monitor {
             overlay = overlay.child(self.performance_monitor(window));
         }
@@ -2375,7 +2386,12 @@ impl Render for PlayerView {
                 )
             });
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        // Keep first-run information pending while it would cover the
+        // monitor. Actual access failures must still be visible immediately.
         if self.controller.media_access.notice
+            && (!show_monitor
+                || window.viewport_size().width >= px(864.)
+                || self.controller.media_access.status().is_some())
             && !modal
             && self.ui.settings.is_none()
             && self.ui.error.is_none()

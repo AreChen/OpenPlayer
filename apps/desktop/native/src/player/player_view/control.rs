@@ -61,7 +61,7 @@ pub(in crate::player) struct Control {
     draft: Option<themes::Draft>,
     theme_busy: bool,
     media_busy: bool,
-    streams: BTreeMap<String, String>,
+    streams: BTreeMap<String, extensions::StreamGrant>,
     jobs: Vec<std::sync::Weak<AtomicBool>>,
     server: Option<Server>,
 }
@@ -213,6 +213,26 @@ impl PlayerView {
             return Err("Finish recording and exports before closing OpenPlayer.".into());
         }
         Ok(())
+    }
+
+    // In-process test of the MCP request path. No listener or persisted opt-in.
+    #[cfg(all(test, windows))]
+    pub(super) fn monitor_probe_call(&mut self, cx: &mut Context<Self>) -> anyhow::Result<Value> {
+        let (response, mut rx) = tokio::sync::oneshot::channel();
+        let enabled = std::mem::replace(&mut self.control.policy.enabled, true);
+        self.control_call(
+            Call {
+                request: Request::Call {
+                    name: "player_diagnostics".into(),
+                    arguments: json!({}),
+                },
+                response,
+                delivered: None,
+            },
+            cx,
+        );
+        self.control.policy.enabled = enabled;
+        rx.try_recv()?.map_err(anyhow::Error::msg)
     }
 
     fn control_call(&mut self, call: Call, cx: &mut Context<Self>) {
@@ -380,6 +400,11 @@ impl PlayerView {
         selected: Option<Harness>,
         cx: &mut Context<Self>,
     ) {
+        // External clients cannot follow a versioned MSIX path or execute the
+        // Flatpak's private /app binary. Never overwrite another channel's entry.
+        if !crate::distribution::current().direct() {
+            return;
+        }
         if self.control.syncing {
             self.control.deferred_sync |= op == "sync";
             return;

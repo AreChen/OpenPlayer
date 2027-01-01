@@ -19,7 +19,7 @@ pub fn local(mpv: &Mpv) -> &libmpv2::Mpv {
     mpv
 }
 use libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF;
-use openplayer_media::{ClockSample, Media, Track};
+use openplayer_media::{ClockSample, Media, SeekMode, Track};
 
 pub const LOCAL_RECORDING_PREROLL: &str = "4MiB";
 
@@ -284,6 +284,25 @@ fn load_options(media: &Media, resume: f64) -> Option<String> {
     }
 }
 
+pub fn can_seek(mpv: &Mpv, mode: SeekMode) -> bool {
+    mode != SeekMode::Exact || mpv.get_property::<bool>("seekable").unwrap_or(false)
+}
+
+fn seek_flags(mode: SeekMode) -> Option<&'static str> {
+    match mode {
+        SeekMode::Exact | SeekMode::ContinueExact => Some("absolute+exact"),
+        SeekMode::Preview => Some("absolute+keyframes"),
+        SeekMode::Coalesce => None,
+    }
+}
+
+pub fn dispatch_seek(mpv: &Mpv, target: f64, mode: SeekMode) -> libmpv2::Result<()> {
+    if let Some(flags) = seek_flags(mode) {
+        mpv.command("seek", &[&target.to_string(), flags])?;
+    }
+    Ok(())
+}
+
 pub fn loadfile(mpv: &Mpv, media: &Media, resume: f64) -> libmpv2::Result<()> {
     match load_options(media, resume) {
         Some(options) if loadfile_has_playlist_index() => {
@@ -497,6 +516,44 @@ pub fn caption_sample(mpv: &Mpv, speech: bool) -> Option<CaptionSample> {
     read_caption_sample(local(mpv), speech)
 }
 
+/// Fixed, read-only worker query. Call on a low-frequency background sampler.
+/// Packet rates are recent estimates. Never substitute the file average.
+#[cfg_attr(
+    any(windows, target_os = "linux", target_os = "macos"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
+#[derive(Default, Debug)]
+pub struct DecodeMetrics {
+    pub video_bps: Option<u64>,
+    pub audio_bps: Option<u64>,
+    pub dropped: Option<u64>,
+    pub decoder_dropped: Option<u64>,
+    pub resolution: Option<(u32, u32)>,
+    pub decoder: Option<String>,
+}
+
+fn read_decode_metrics(mpv: &libmpv2::Mpv) -> DecodeMetrics {
+    let count = |key| u64::try_from(mpv.get_property::<i64>(key).ok()?).ok();
+    let positive = |key| count(key).filter(|n| *n > 0);
+    let dimension = |key| u32::try_from(positive(key)?).ok();
+    DecodeMetrics {
+        video_bps: positive("video-bitrate"),
+        audio_bps: positive("audio-bitrate"),
+        dropped: count("frame-drop-count"),
+        decoder_dropped: count("decoder-frame-drop-count"),
+        resolution: dimension("width").zip(dimension("height")),
+        decoder: mpv.get_property::<String>("hwdec-current").ok(),
+    }
+}
+
+pub fn decode_metrics(mpv: &Mpv) -> Option<DecodeMetrics> {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if mpv.isolated() {
+        return mpv.remote_decode_metrics();
+    }
+    Some(read_decode_metrics(local(mpv)))
+}
+
 pub fn clock(mpv: &Mpv, ended: bool) -> ClockSample {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if mpv.isolated() {
@@ -519,6 +576,23 @@ pub fn clock(mpv: &Mpv, ended: bool) -> ClockSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translates_only_dispatched_positions() {
+        assert_eq!(
+            super::seek_flags(super::SeekMode::Exact),
+            Some("absolute+exact")
+        );
+        assert_eq!(
+            super::seek_flags(super::SeekMode::ContinueExact),
+            Some("absolute+exact")
+        );
+        assert_eq!(
+            super::seek_flags(super::SeekMode::Preview),
+            Some("absolute+keyframes")
+        );
+        assert_eq!(super::seek_flags(super::SeekMode::Coalesce), None);
+    }
 
     #[test]
     fn a_new_seek_invalidates_an_earlier_restart_in_the_same_poll() {

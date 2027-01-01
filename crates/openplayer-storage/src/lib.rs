@@ -1,5 +1,8 @@
 //! Persistent data shared by playback and the desktop. Keep the database open
 //! only for the duration of a read or transaction.
+pub mod blocks;
+pub mod index;
+pub mod ordered;
 pub mod playback_store;
 mod store_schema;
 
@@ -10,7 +13,7 @@ const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings_kv"
 
 // A writable redb open can update the file on close even without a commit.
 // Only acquire a writer here if redb requires recovery after an unclean exit.
-fn read_database(path: &Path) -> Result<redb::ReadOnlyDatabase, redb::DatabaseError> {
+pub fn read_database(path: &Path) -> Result<redb::ReadOnlyDatabase, redb::DatabaseError> {
     use redb::DatabaseError::{DatabaseAlreadyOpen, RepairAborted};
     let mut delay = 1;
     let mut repaired = false;

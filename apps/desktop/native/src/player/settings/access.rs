@@ -14,7 +14,8 @@ impl PlayerView {
         let Some(full) = full else {
             return false;
         };
-        if !self.settings_in(window)
+        if crate::distribution::current().requires_media_sandbox()
+            || !self.settings_in(window)
             || self.preferences.confirming_access
             || self.controller.media_access.full_requested() == full
         {
@@ -122,11 +123,15 @@ impl PlayerView {
                             .text_size(px(13.))
                             .line_height(px(19.))
                             .text_color(p.muted)
-                            .child(ui.label(warning.unwrap_or(if cfg!(target_os = "linux") {
-                                "settings.access.linuxSandboxBody"
-                            } else {
-                                "settings.access.sandboxBody"
-                            }))),
+                            .child(ui.label(warning.unwrap_or(
+                                if crate::distribution::current().requires_media_sandbox() {
+                                    "settings.about.flatpakSandbox"
+                                } else if cfg!(target_os = "linux") {
+                                    "settings.access.linuxSandboxBody"
+                                } else {
+                                    "settings.access.sandboxBody"
+                                },
+                            ))),
                     )
                     .child(
                         div().flex_none().flex().justify_end().child(

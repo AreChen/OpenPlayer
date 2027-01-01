@@ -4,7 +4,7 @@
 #[cfg(target_os = "linux")]
 mod bubblewrap;
 #[cfg(target_os = "linux")]
-pub use bubblewrap::recording_remux;
+mod flatpak;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -12,7 +12,10 @@ pub use macos::{Output, Process, Signal, Subscription, receive_file};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{Process, Signal, Subscription, read_surface, receive_fd, receive_file};
+pub use linux::{
+    Process, Signal, Subscription, output_path, read_surface, receive_fd, receive_file,
+    recording_remux,
+};
 #[cfg(windows)]
 mod notice;
 #[cfg(windows)]
@@ -82,6 +85,12 @@ pub fn configure_access(mode: AccessMode) -> Result<()> {
     let active = ACCESS.get_or_init(|| {
         #[cfg(windows)]
         if mode == AccessMode::FullAccess && security::launch_token().is_err() {
+            return AccessMode::Sandbox;
+        }
+        // The store package must not inherit an unrestricted worker setting
+        // from a profile imported from a direct installation.
+        #[cfg(target_os = "linux")]
+        if mode == AccessMode::FullAccess && flatpak::active().unwrap_or(true) {
             return AccessMode::Sandbox;
         }
         mode
@@ -310,7 +319,18 @@ impl Worker {
         #[cfg(windows)]
         let worker = Self::launch(role, harness, None)?;
         worker.process.supervise()?;
-        worker.handshake(role)?;
+        let hello = worker.handshake(role);
+        #[cfg(target_os = "linux")]
+        let hello = hello.map_err(|error| {
+            if flatpak::active().unwrap_or(false) {
+                error.context(format!(
+                    "Flatpak {role:?} isolation failed (requires the Spawn portal and Landlock ABI 3)"
+                ))
+            } else {
+                error
+            }
+        });
+        hello?;
         Ok(worker)
     }
 

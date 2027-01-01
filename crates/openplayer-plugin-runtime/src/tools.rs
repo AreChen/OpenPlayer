@@ -1,7 +1,9 @@
 //! Tools and guides are always resolved against the active, approved snapshot.
+mod legacy;
 use super::{MAX_SKILL, Package, PluginRegistry, read_file};
 use openplayer_plugin_sdk::{
-    CapabilityRequest, HostAction, Permission, PlaybackContext, PluginManifest, ToolRequest,
+    CapabilityRequest, HostAction, HostOperation, Permission, PlaybackContext, PluginManifest,
+    ToolRequest,
 };
 use std::{fs, path::Path};
 
@@ -64,6 +66,26 @@ impl PluginRegistry {
         self.approved_package(id, approved).ok()?.skill.as_deref()
     }
 
+    /// Resolve a binding on the approved snapshot. No caller-supplied
+    /// operation name, plugin ID alone, or skill can redirect a tool.
+    pub fn host_operation(
+        &self,
+        id: &str,
+        approved: &str,
+        name: &str,
+    ) -> Result<Option<HostOperation>, String> {
+        let manifest = &self.approved_package(id, approved)?.manifest;
+        let tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.id == name)
+            .ok_or("unknown tool")?;
+        if let Some(operation) = manifest.host_operation(name) {
+            return Ok(Some(operation));
+        }
+        legacy::lookup(manifest, tool)
+    }
+
     /// Validate an approved request without allowing a guest to redirect it.
     /// The host must separately check media scope and tool grants at dispatch.
     pub fn resolve_tool(
@@ -75,6 +97,14 @@ impl PluginRegistry {
     ) -> Result<HostAction, String> {
         let manifest = &self.approved_package(id, approved)?.manifest;
         let tool = manifest.validate_request(request)?;
+        let operation = self.host_operation(id, approved, &request.tool)?;
+        // Explicit operations were checked by validate_request. A legacy
+        // request has no explicit binding, so apply the same semantic checks.
+        if manifest.host_operation(&request.tool).is_none()
+            && let Some(op) = operation
+        {
+            op.validate_input(&request.input)?;
+        }
         let context = if tool.permissions.contains(&Permission::PlaybackRead) {
             context
         } else {
@@ -83,7 +113,10 @@ impl PluginRegistry {
         let (selected, command) = self
             .resolve(id, &tool.action, context)?
             .ok_or("tool action declined")?;
-        if selected != tool.action || !tool.permissions.contains(&command.permission()) {
+        if selected != tool.action
+            || !tool.permissions.contains(&command.permission())
+            || operation.is_some_and(|op| !op.accepts(&command, &tool.permissions))
+        {
             return Err("tool action changed".into());
         }
         Ok(command)
@@ -114,15 +147,11 @@ impl PluginRegistry {
             .iter()
             .find(|offer| requirement.matches(offer))
             .ok_or("incompatible capability provider")?;
-        let tool = target
-            .tools
-            .iter()
-            .find(|t| t.id == offer.tool)
-            .ok_or("unknown provider tool")?;
-        tool.validate_input(&request.input)?;
-        Ok(ToolRequest {
+        let call = ToolRequest {
             tool: offer.tool.clone(),
             input: request.input.clone(),
-        })
+        };
+        target.validate_request(&call)?;
+        Ok(call)
     }
 }

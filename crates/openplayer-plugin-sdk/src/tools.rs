@@ -1,5 +1,8 @@
 //! API 3 declarations and data messages. The host owns caller identity, authorization,
 //! media scope, deadlines and cancellation. A request cannot supply any of those.
+mod operations;
+pub use operations::HostOperation;
+
 use std::collections::HashSet;
 
 use semver::{Version, VersionReq};
@@ -59,10 +62,12 @@ pub struct CapabilityRequirement {
 
 impl CapabilityRequirement {
     pub fn matches(&self, provider: &CapabilityProvider) -> bool {
-        self.capability == provider.capability
-            && VersionReq::parse(&self.version).is_ok_and(|req| {
-                Version::parse(&provider.version).is_ok_and(|version| req.matches(&version))
-            })
+        self.capability == provider.capability && self.accepts_version(&provider.version)
+    }
+
+    fn accepts_version(&self, version: &str) -> bool {
+        VersionReq::parse(&self.version)
+            .is_ok_and(|req| Version::parse(version).is_ok_and(|v| req.matches(&v)))
     }
 }
 
@@ -152,6 +157,9 @@ impl PluginManifest {
             .find(|t| self.api_version == API_VERSION_3 && t.id == request.tool)
             .ok_or("unknown tool")?;
         tool.validate_input(&request.input)?;
+        if let Some(operation) = self.host_operation(&request.tool) {
+            operation.validate_input(&request.input)?;
+        }
         Ok(tool)
     }
 
@@ -206,13 +214,34 @@ impl PluginManifest {
             tool.validate(self)?;
         }
         let mut capabilities = HashSet::new();
+        let mut bound = HashSet::new();
         for provider in &self.provides {
             if !identifier(&provider.capability)
                 || !capabilities.insert(&provider.capability)
                 || !tools.contains(&provider.tool)
+                || provider.capability == "openplayer.host"
                 || Version::parse(&provider.version).is_err()
             {
                 return Err("invalid capability provider".into());
+            }
+            if provider.capability.starts_with(operations::PREFIX) {
+                if version < Version::new(4, 4, 0) || !bound.insert(&provider.tool) {
+                    return Err(
+                        "expected one host operation per tool and minimumHostVersion >= 4.4.0"
+                            .into(),
+                    );
+                }
+                let operation = HostOperation::from_capability(&provider.capability)
+                    .ok_or("unknown host operation")?;
+                let tool = self
+                    .tools
+                    .iter()
+                    .find(|t| t.id == provider.tool)
+                    .ok_or("unknown tool")?;
+                if provider.version != HostOperation::VERSION {
+                    return Err("unsupported host operation version".into());
+                }
+                operation.validate_declaration(self, tool)?;
             }
         }
         capabilities.clear();
@@ -220,6 +249,11 @@ impl PluginManifest {
             if !identifier(&requirement.capability)
                 || !capabilities.insert(&requirement.capability)
                 || VersionReq::parse(&requirement.version).is_err()
+                || requirement.capability == "openplayer.host"
+                || (requirement.capability.starts_with(operations::PREFIX)
+                    && (version < Version::new(4, 4, 0)
+                        || HostOperation::from_capability(&requirement.capability).is_none()
+                        || !requirement.accepts_version(HostOperation::VERSION)))
             {
                 return Err("invalid capability requirement".into());
             }

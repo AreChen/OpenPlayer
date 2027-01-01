@@ -145,6 +145,7 @@ impl Control {
 #[derive(Serialize, Deserialize)]
 enum Operation {
     Clock(bool),
+    DecodeMetrics,
     CaptionSample { speech: bool },
     Tracks,
     Get(String, Kind),
@@ -162,6 +163,7 @@ enum Operation {
 #[derive(Serialize, Deserialize)]
 pub enum Value {
     CaptionSample(Option<crate::CaptionSample>),
+    DecodeMetrics(crate::DecodeMetrics),
     Clock {
         eof: bool,
         paused: bool,
@@ -443,6 +445,16 @@ impl Mpv {
         };
         (tracks.len() <= crate::MAX_TRACKS as usize)
             .then(|| tracks.into_iter().map(|t| t.0).collect())
+    }
+
+    pub(crate) fn remote_decode_metrics(&self) -> Option<crate::DecodeMetrics> {
+        let Inner::Remote(remote) = &self.0 else {
+            return None;
+        };
+        match remote.call(Operation::DecodeMetrics).ok()? {
+            Value::DecodeMetrics(metrics) => Some(metrics),
+            _ => None,
+        }
     }
 
     pub(crate) fn remote_caption_sample(&self, speech: bool) -> Option<crate::CaptionSample> {

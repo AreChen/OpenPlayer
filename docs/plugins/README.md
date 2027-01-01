@@ -8,4 +8,8 @@ Start with the [Rust plugin SDK](native-sdk.md) and [plugin CLI](../../tools/plu
 - [AI tools and cross-plugin calls](native-sdk.md#api-3-manifests-and-tools) · [Media library](media-library-tools.md) · [Themes and icons](native-sdk.md#static-themes-and-icon-packs-37)
 - [Service processes](services.md) · [Native video providers](video-providers.md)
 
+### Test the 4.4 candidate
+
+[SDK 3.11 preview](sdk-3.11-plan.md) · [Host operations](operations-3.11.md) · [Searchable indexes](index-3.11.md) · [Frame delivery](diagnostics-3.11.md)
+
 [Archived SDK 1.6 guide for the WebView host](https://github.com/AreChen/OpenPlayer/blob/v4.3.0/docs/plugins/sdk-1.6-developer-guide.md)

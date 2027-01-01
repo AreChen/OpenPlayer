@@ -1,6 +1,14 @@
-# SDK 3.11 proposal for OpenPlayer 4.4
+# SDK 3.11 development preview for OpenPlayer 4.4
 
-**Design proposal.** The SDK version is provisional. Use the [released SDK guide](native-sdk.md) for working manifests and the [4.4 roadmap](../architecture/roadmap-4.4.md) for sequencing. Existing API 2 and API 3 packages should keep working without a rebuild.
+**Local candidate.** The 4.4.0 tree contains SDK 3.11.0. The published host remains 4.3.0 with SDK 3.10.0. Use the [released SDK guide](native-sdk.md) for working manifests and the [4.4 roadmap](../architecture/roadmap-4.4.md) for sequencing. Existing API 2 and API 3 packages should keep working without a rebuild.
+
+## Test against the candidate
+
+- [Host operations](operations-3.11.md) includes the manifest, button sample, legacy coverage and permissions for each action.
+- [Document indexes](index-3.11.md) shows an independent glossary, owner boundaries, limits and cursor expiry.
+- [Playback diagnostics](diagnostics-3.11.md) demonstrates a click-only frame sample and partial results.
+
+Use those pages for the implemented scope and examples. The following sections describe the design goals and remaining verification.
 
 ## What works in 4.3
 

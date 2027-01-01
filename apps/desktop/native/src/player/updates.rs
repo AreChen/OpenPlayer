@@ -106,10 +106,11 @@ impl UpdateStatus {
     }
 
     pub(super) fn can_check(&self) -> bool {
-        matches!(
-            self,
-            Self::Idle | Self::Current | Self::Available(..) | Self::Failed(_)
-        )
+        crate::distribution::current().direct()
+            && matches!(
+                self,
+                Self::Idle | Self::Current | Self::Available(..) | Self::Failed(_)
+            )
     }
 }
 

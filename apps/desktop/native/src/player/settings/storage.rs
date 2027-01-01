@@ -1,5 +1,6 @@
 //! Only the media browser's disposable, versioned cache belongs here.
 //! Never recurse through arbitrary paths or touch library, runtime or model data.
+mod transfer;
 use super::*;
 use crate::player::player_view::browser_cache_bytes;
 
@@ -11,6 +12,7 @@ enum Clear {
 #[derive(Default)]
 pub(super) struct Storage {
     confirm: Option<Clear>,
+    transfer: transfer::Transfer,
     bytes: Option<Result<u64, ()>>,
     running: Option<gpui::Task<()>>,
 }
@@ -47,6 +49,7 @@ impl PlayerView {
     }
     pub(in crate::player) fn reset_confirmation(&mut self) {
         self.preferences.storage.confirm = None;
+        self.preferences.storage.transfer = Default::default();
     }
     pub(super) fn storage_settings(&self, cx: &Context<Self>) -> Div {
         let ui = &self.ui;
@@ -151,5 +154,6 @@ impl PlayerView {
                     .child(ui.label("preferences.cacheHelp")),
             )
             .child(clear(Clear::History))
+            .child(self.transfer_settings(cx))
     }
 }

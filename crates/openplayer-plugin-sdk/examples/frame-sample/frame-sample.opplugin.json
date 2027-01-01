@@ -1,0 +1,17 @@
+{
+  "apiVersion": 3,
+  "minimumHostVersion": "4.4.0",
+  "id": "example.frame.sample",
+  "version": "1.0.0",
+  "name": {"en":"Frame delivery","zhCn":"画面交付"},
+  "runtime": "wasm",
+  "permissions": ["nativeView", "playbackRead"],
+  "actions": [
+    {
+      "id":"open",
+      "label":{"en":"Frame delivery","zhCn":"画面交付"},
+      "command":{"type":"openView","view":{"minimumHostVersion":"4.4.0"}}
+    }
+  ],
+  "ai": {"supported":false}
+}

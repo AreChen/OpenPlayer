@@ -45,6 +45,15 @@ mod queue;
 #[cfg(feature = "queue")]
 pub use queue::*;
 
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
+#[cfg(feature = "index")]
+mod index;
+#[cfg(feature = "diagnostics")]
+pub use diagnostics::*;
+#[cfg(feature = "index")]
+pub use index::*;
+
 #[cfg(feature = "manifest")]
 mod catalog;
 #[cfg(feature = "manifest")]

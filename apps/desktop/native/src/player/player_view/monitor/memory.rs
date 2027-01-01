@@ -25,12 +25,13 @@ impl PlayerView {
                         .background_executor()
                         .spawn(async { Sample::read() })
                         .await;
-                    let Ok(true) = this.update(cx, |view, cx| {
+                    let Ok(true) = this.update(cx, |view, _| {
                         let Some(memory) = &mut view.memory_monitor else {
                             return false;
                         };
+                        // The stream sampler already notifies the monitor. Avoid
+                        // a second redraw every time a PDH query completes.
                         memory.rows = sample.rows();
-                        cx.notify();
                         true
                     }) else {
                         break;

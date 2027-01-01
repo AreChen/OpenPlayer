@@ -1,6 +1,7 @@
 use super::{store::*, *};
 use std::time::Instant;
 
+mod projection;
 mod scaling;
 
 fn context<'a>(store: &'a Store, job: &'a Work) -> engine::Request<'a> {
@@ -144,7 +145,7 @@ fn ten_thousand_entries_are_isolated_paged_and_persisted() -> Result<()> {
 #[test]
 fn browse_reuses_positions_but_never_stale_display_or_edited_results() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = Store::get(dir.path(), "test.pages");
+    let store = Store::get(&dir.path().join("plugins"), "test.pages");
     let source = key('s', &["local"]);
     let episode = key('m', &[&source, "episode"]);
     store.change(|_, patch| {

@@ -1,6 +1,6 @@
 [package]
 name = "openplayer-plugin-sdk"
-version = "3.10.0"
+version = "3.11.0"
 edition.workspace = true
 license.workspace = true
 description = "Typed plugin actions and portable Rust guests for OpenPlayer"
@@ -12,6 +12,10 @@ manifest = ["dep:serde", "dep:serde_json", "dep:semver"]
 confirm-button = ["manifest"]
 # Keep existing guest matches exhaustive unless they opt into the 4.2 queue API.
 queue = ["manifest"]
+# Additional view commands for private, host-managed indexes on 4.4+ hosts.
+index = ["manifest"]
+host-operations = ["manifest"]
+diagnostics = ["manifest"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
@@ -21,3 +25,16 @@ semver = { version = "1", optional = true }
 [[example]]
 name = "smart_capture"
 crate-type = ["cdylib"]
+
+
+[[example]]
+name = "study_button"
+path = "examples/study-button/guest.rs"
+crate-type = ["cdylib"]
+required-features = ["host-operations"]
+
+[[example]]
+name = "frame_sample"
+path = "examples/frame-sample/guest.rs"
+crate-type = ["cdylib"]
+required-features = ["diagnostics"]

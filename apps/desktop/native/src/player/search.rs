@@ -102,7 +102,7 @@ impl Query {
         self.matches_forms(&index.literal, &index.full, &index.initials)
     }
 
-    fn matches_forms(&self, folded: &str, full: &str, initials: &str) -> bool {
+    pub(super) fn matches_forms(&self, folded: &str, full: &str, initials: &str) -> bool {
         self.terms.iter().all(|term| {
             folded.contains(term) || (self.phonetic && phonetic_match(term, full, initials))
         })
@@ -123,6 +123,10 @@ pub(super) struct SearchIndex {
 }
 
 impl SearchIndex {
+    pub(super) fn forms(&self) -> (&str, &str, &str) {
+        (&self.literal, &self.full, &self.initials)
+    }
+
     pub(super) fn new(fields: &[&str], summary: &str) -> Self {
         let mut index = Self::default();
         for field in fields.iter().filter(|f| !f.is_empty()) {

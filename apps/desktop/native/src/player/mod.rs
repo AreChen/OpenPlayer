@@ -368,9 +368,9 @@ fn run_player() -> Result<()> {
                 display_id: launch.display_id,
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(gpui::WindowDecorations::Client),
-                // GNOME matches this to dev.openplayer.app.desktop for the dock icon and name.
+                // Match the desktop entry exported by the active installation.
                 #[cfg(target_os = "linux")]
-                app_id: Some("dev.openplayer.app".into()),
+                app_id: Some(crate::distribution::desktop_id()),
                 #[cfg(target_os = "linux")]
                 window_background: gpui::WindowBackgroundAppearance::Transparent,
                 #[cfg(target_os = "macos")]

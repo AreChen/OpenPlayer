@@ -539,6 +539,9 @@ impl VideoRenderer {
             && !retrying
             && (info.repeat || (limit.is_some() && !generation.pacing.due(now)))
         {
+            if info.repeat {
+                self.submissions.repeated();
+            }
             // Keep displaying the last enhanced frame. Consume the update before libmpv
             // draws RGBA or NR evaluates, and preserve audio and media timing.
             if let Some(m) = &mut self.metrics {
@@ -637,6 +640,15 @@ impl VideoRenderer {
         let status = generation
             .surface
             .present(frame_ms, reset_history, generate, process)?;
+        if new_frame && status.frames_presented > 0 {
+            self.submissions.submitted();
+            if generate && status.generation_enabled {
+                self.submissions
+                    .generated(status.frames_presented.saturating_sub(1));
+            }
+        } else if info.repeat {
+            self.submissions.repeated();
+        }
         if let (Some(metrics), Some(timer)) = (&mut self.metrics, timer) {
             let (gpu, shared, [width, height]) = generation.surface.timings();
             let mut submission = timer.finish(metrics::Mode {
@@ -653,8 +665,9 @@ impl VideoRenderer {
             } else {
                 0
             };
+            let (id, stats) = generation.surface.sample();
             metrics.submitted(
-                generation.surface.sample(),
+                (id, || stats),
                 new_frame,
                 // A history reset or cache miss also evaluates NR, even
                 // when an ordinary rate-limited frame would reuse its result.

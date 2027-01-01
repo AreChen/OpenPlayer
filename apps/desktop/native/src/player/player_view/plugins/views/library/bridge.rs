@@ -216,7 +216,7 @@ impl PlayerView {
                             Ok::<_, anyhow::Error>(Response::Play(Box::new(prepared)))
                         }
                         Locate { id } => {
-                            let index = store.read()?;
+                            let index = store.visible(Some(id))?;
                             let r = index.entry(id)?;
                             let path = index.source(&r.source)?.path(r)?;
                             Ok(Response::Locate(path))
@@ -327,7 +327,7 @@ impl PlayerView {
         let work = Arc::new(Work::default());
         let task = cx.background_executor().spawn(async move {
             let sources = {
-                let index = store.read()?;
+                let index = store.visible(None)?;
                 if !index
                     .config
                     .options

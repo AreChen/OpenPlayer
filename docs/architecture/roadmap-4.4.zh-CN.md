@@ -1,8 +1,8 @@
 # OpenPlayer 4.4.0 开发计划
 
-[English](roadmap-4.4.md) · [4.x 路线图](roadmap.zh-CN.md) · [4.3 架构图](README.md) · [SDK 提案](../plugins/sdk-3.11-plan.md) · [性能对照方案](../../tools/benchmarks/4.4.0-plan.md)
+[English](roadmap-4.4.md) · [4.x 路线图](roadmap.zh-CN.md) · [架构图](README.md) · [SDK 接口预览](../plugins/sdk-3.11-plan.md) · [性能对照方案](../../tools/benchmarks/4.4.0-plan.md)
 
-**状态为设计草案。** 以 [4.3.0](../releases/v4.3.0.md) 为基线。下面的 SDK 3.11 是建议版本号，新增接口尚未发布。现有插件请继续使用[已发布的 SDK](../plugins/native-sdk.md)。
+**当前为本地候选版。** 正式版仍为 [4.3.0](../releases/v4.3.0.md)。4.4.0 已接入共用快进调度、后台监视器、Mac 直采帧保留、媒体库分页索引和 [SDK 3.11 预览接口](../plugins/sdk-3.11-plan.md)。[实测记录](../../tools/benchmarks/4.4.0.md)和[测试说明](../releases/v4.4.0.md)列出已覆盖的场景。下文保留验收计划。MSIX 和 Flatpak 已做本地验证，两个商店均未上架。
 
 **首要工作是 [Windows 和 Linux 上架](#6-windows-和-linux-上架计划)。** 从第 0 步开始并行准备 Windows 商店包和 Linux 子沙盒验证，分别跟进送审与公开状态。保留以下 4.x 工作，重点是媒体库首屏、连续快进、监视器开销和插件通用能力。
 
@@ -21,9 +21,9 @@
 
 ## 1. 保持快进手感，把决策移入核心
 
-[现行策略](../../apps/desktop/native/src/player/controller/key_seek.rs)已经三端共用，仍与[桌面控制器](../../apps/desktop/native/src/player/controller.rs)一起编译。先记录已有行为，只迁移职责，另行评估算法参数。
+三端现共用[核心调度策略](../../crates/openplayer-core/src/key_seek.rs)。[桌面适配层](../../apps/desktop/native/src/player/controller/key_seek.rs)负责接收按键、调用播放器和安排定时器。调参前先与 4.3 的按键序列做对照。
 
-| 位置 | 拟承担的职责 |
+| 位置 | 负责的工作 |
 | --- | --- |
 | [core](../../crates/openplayer-core/src/lib.rs) | 接收单调时间、播放位置、时长、按键增量及完成反馈。返回目标、精确跳转、关键帧预览或合并请求的决策，以及下次处理时间。可用模拟时钟重放 |
 | [backend-mpv](../../crates/openplayer-backend-mpv/src/lib.rs) | 查询是否可跳转，把决策转成 mpv 参数，传回完成事件和时间信息 |
@@ -35,7 +35,7 @@
 
 ## 2. 让第三方也能使用官方操作
 
-[当前分发](../../apps/desktop/native/src/player/player_view/plugins/automation.rs)仍有七个官方包按 ID 映射工具。沿用已有 API 3 工具声明和宿主授权，把操作名称、版本、参数、结果、所需权限和支持平台写入可验证的契约。包 ID 继续标识授权主体、任务和数据归属。
+4.3 的[分发实现](../../apps/desktop/native/src/player/player_view/plugins/automation.rs)仍有七个官方包按 ID 映射工具。沿用已有 API 3 工具声明和宿主授权，把操作名称、版本、参数、结果、所需权限和支持平台写入可验证的契约。包 ID 继续标识授权主体、任务和数据归属。
 
 1. 先让独立示例与官方包分别完成字幕缩放和截图保存，覆盖即时修改、文件写入和异步任务。再逐项迁移录制、片段导出、IPTV、网络串流、多画面和 AI 字幕等剩余操作。
 2. 原生界面、插件和 AI 复用同一操作实现，各入口保留自己的授权检查。执行前、产生副作用前和交付结果前核对授权。撤权、停用、超时或换片后取消相关任务并丢弃迟到结果。
@@ -45,7 +45,7 @@
 
 ## 3. 把媒体库优化做成可复用的索引
 
-4.3 的续播记录已优化。[媒体库存储](../../apps/desktop/native/src/player/player_view/plugins/views/library/store.rs)重开时仍要读取记录并重建内存索引。[Windows 合成数据测试](../../tools/benchmarks/4.4.0-plan.md#can-plugins-open-a-large-catalog-without-loading-every-record)中，10 万条重开到构建首页的中位耗时为 **457.34 ms**。这是保留系统文件缓存的宿主测试，未包含界面绘制、图片和网络。
+4.3 的续播记录已优化。[媒体库存储](../../apps/desktop/native/src/player/player_view/plugins/views/library/store.rs)当时重开要读取记录并重建内存索引。[Windows 合成数据测试](../../tools/benchmarks/4.4.0-plan.md#can-plugins-open-a-large-catalog-without-loading-every-record)中，10 万条重开到构建首页的中位耗时为 **457.34 ms**。这是保留系统文件缓存的宿主测试，未包含界面绘制、图片和网络。
 
 - **存储与检索。** 宿主按插件、集合和来源隔离索引。保存稳定记录引用、排序键和可搜索字段，按页取引用，再按需取详情。支持多语言检索、筛选、稳定排序与分页。游标绑定查询和数据修订号，失效时提示重查。保留现有媒体库按偏移分页的接口。
 - **更新与恢复。** 复用 [catalog](../../crates/openplayer-catalog/src/lib.rs)、[storage](../../crates/openplayer-storage/src/lib.rs) 与 [tasks](../../crates/openplayer-tasks/src/lib.rs)。小批事务同步更新变更与修订号。索引有效时重启直接读取。首次构建和损坏重建放后台，播放繁忙时让出资源。保留源记录和旧读取路径，重建中断可重试。
@@ -54,9 +54,9 @@
 
 ## 4. 让监视器说明帧去了哪里
 
-[当前监视器](../../apps/desktop/native/src/player/player_view/monitor.rs)已有约 800 ms 的媒体信息缓存，刷新时会同步读 mpv 属性。[呈现节奏统计](../../crates/openplayer-renderer/src/cadence.rs)可作为统一定义的起点。
+4.3 的[监视器](../../apps/desktop/native/src/player/player_view/monitor.rs)已有约 800 ms 的媒体信息缓存，刷新时会同步读 mpv 属性。[呈现节奏统计](../../crates/openplayer-renderer/src/cadence.rs)可作为统一定义的起点。
 
-**界面建议。** 保留 Ctrl+Shift+P 和紧凑浮层。默认显示实际解码器与渲染路径、来源帧率、提交帧率、帧间隔 P95 和丢帧。展开后按输入、解码、增强、提交分组，补充短期趋势、P99、内存和回退原因。连续快进保留上次有效值并标注采样中，更换媒体时清空旧值。不可用的值显示「—」。
+**监视器界面。** 按 Ctrl+Shift+P 一次显示全部可用指标。解码器、帧率、提交间隔和丢帧放在前面，下方显示渲染路径、码率、短期趋势、内存和平台提供的计时信息。小窗口内可以滚动查看，标题保持可见。连续快进保留上次有效值并标注采样中，更换媒体时清空旧值。不可用的值显示「—」。
 
 **采集方式。** 每个播放窗口只维护一份有界统计。播放线程只更新轻量计数和时间戳。低频采样器合并已有事件并发布带时间、媒体代次和单位的只读快照。面板、MCP 和获准插件共享快照，各自只读获准字段。停止最后一个订阅后关闭额外采样。慢读者不能阻塞播放。禁止为监视器逐帧分配、同步查询 IPC、等待 GPU、回读图像或写日志。
 

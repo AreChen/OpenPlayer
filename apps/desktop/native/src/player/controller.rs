@@ -13,6 +13,7 @@ mod preferences;
 mod tests;
 mod ui;
 pub(super) use ui::LayoutSnapshot;
+pub(super) use ui::transfer::Portable;
 pub(super) use ui::valid_accent;
 
 use std::{
@@ -1011,6 +1012,15 @@ impl Controller {
     }
     pub(super) fn browser_cache_location(&self) -> Option<PathBuf> {
         let profile = self.store_path.parent()?.parent()?.file_name()?;
+        #[cfg(windows)]
+        if let Some(data) = crate::distribution::package_data() {
+            return Some(
+                data.parent()?
+                    .join("LocalCache")
+                    .join(profile)
+                    .join("browser-v1"),
+            );
+        }
         Some(dirs::cache_dir()?.join(profile).join("browser-v1"))
     }
 
@@ -1814,27 +1824,12 @@ impl Controller {
         let Some(mpv) = self.mpv.clone() else {
             return Ok(false);
         };
-        if !self.ui.loaded
-            || !seconds.is_finite()
-            || (mode == key_seek::Mode::Exact
-                && !mpv.get_property::<bool>("seekable").unwrap_or(false))
-        {
+        if !self.ui.loaded || !seconds.is_finite() || !backend::can_seek(&mpv, mode) {
             return Ok(false);
         }
-        let position = if self.ui.duration > 0. {
-            seconds.clamp(0., self.ui.duration)
-        } else {
-            seconds.max(0.)
-        };
+        let position = openplayer_core::key_seek::bounded_position(seconds, self.ui.duration);
         self.stop_capture_recording();
-        if mode != key_seek::Mode::Coalesce {
-            let flags = if mode == key_seek::Mode::Preview {
-                "absolute+keyframes"
-            } else {
-                "absolute+exact"
-            };
-            mpv.command("seek", &[&position.to_string(), flags])?;
-        }
+        backend::dispatch_seek(&mpv, position, mode)?;
         let now = Instant::now();
         self.session.seek_requested(position, now);
         self.ui.position = position;

@@ -1,0 +1,45 @@
+{
+  "apiVersion": 3,
+  "minimumHostVersion": "4.4.0",
+  "id": "example.study.notes",
+  "version": "1.0.0",
+  "name": {"en":"Study notes","zhCn":"观影笔记"},
+  "permissions": ["subtitleStyle", "capture"],
+  "actions": [
+    {
+      "id":"letters",
+      "label":{"en":"Subtitle settings","zhCn":"字幕设置"},
+      "command":{"type":"openPanel","panel":"subtitleStyle"}
+    },
+    {
+      "id":"snapshot",
+      "label":{"en":"Save a frame","zhCn":"保存画面"},
+      "command":{"type":"captureScreenshot"}
+    }
+  ],
+  "ai": {"supported":true,"skill":"skills/study-notes/SKILL.md"},
+  "tools": [
+    {
+      "id":"resize-text",
+      "action":"letters",
+      "description":{"en":"Change subtitle scale","zhCn":"调整字幕大小"},
+      "permissions":["subtitleStyle"],
+      "inputSchema":{"type":"object","properties":{"scale":{"type":"number"}},"required":["scale"],"additionalProperties":false},
+      "outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false},
+      "examples":[{"input":{"scale":1.25},"output":{"ok":true}}]
+    },
+    {
+      "id":"remember",
+      "action":"snapshot",
+      "description":{"en":"Save the current frame for review","zhCn":"保存当前画面以便回顾"},
+      "permissions":["capture"],
+      "inputSchema":{"type":"object","properties":{"subtitles":{"type":"boolean"}},"required":[],"additionalProperties":false},
+      "outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false},
+      "examples":[{"input":{"subtitles":true},"output":{"ok":true}}]
+    }
+  ],
+  "provides": [
+    {"capability":"openplayer.host.typography.scale","version":"1.0.0","tool":"resize-text"},
+    {"capability":"openplayer.host.capture.screenshot","version":"1.0.0","tool":"remember"}
+  ]
+}

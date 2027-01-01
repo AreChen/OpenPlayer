@@ -89,6 +89,15 @@ pub(super) struct Screenshot {
     pub overlay: Option<image::RgbaImage>,
 }
 
+/// Encoded, but not yet published. Dropping the pending file cancels a save.
+pub(super) struct StagedScreenshot(WorkingFile);
+
+impl StagedScreenshot {
+    pub(super) fn publish(self) -> Result<PathBuf> {
+        self.0.keep()
+    }
+}
+
 impl Screenshot {
     pub(super) fn save(
         self,
@@ -97,6 +106,16 @@ impl Screenshot {
         directory: &Path,
         format: ImageFormat,
     ) -> Result<PathBuf> {
+        self.stage(mpv, source, directory, format)?.publish()
+    }
+
+    pub(super) fn stage(
+        self,
+        mpv: &Mpv,
+        source: &str,
+        directory: &Path,
+        format: ImageFormat,
+    ) -> Result<StagedScreenshot> {
         ensure_source(mpv, source)?;
         #[cfg(windows)]
         if self.enhanced.is_some() || self.overlay.is_some() {
@@ -126,9 +145,9 @@ impl Screenshot {
             }
             writer.flush()?;
             drop(writer);
-            return file.keep();
+            return Ok(StagedScreenshot(file));
         }
-        save_original(mpv, source, directory, format, self.subtitles)
+        stage_original(mpv, source, directory, format, self.subtitles)
     }
 }
 
@@ -139,16 +158,16 @@ fn save_screenshot(
     directory: &Path,
     format: ImageFormat,
 ) -> Result<PathBuf> {
-    save_original(mpv, source, directory, format, true)
+    stage_original(mpv, source, directory, format, true)?.publish()
 }
 
-fn save_original(
+fn stage_original(
     mpv: &Mpv,
     source: &str,
     directory: &Path,
     format: ImageFormat,
     subtitles: bool,
-) -> Result<PathBuf> {
+) -> Result<StagedScreenshot> {
     ensure_source(mpv, source)?;
     let mut file = reserve_file(directory, "OpenPlayer-", format.extension())?;
     if let Err(error) = write_screenshot(mpv, &mut file, format, subtitles) {
@@ -169,7 +188,7 @@ fn save_original(
         file.metadata()?.len() > 0,
         "Could not capture the current frame"
     );
-    file.keep()
+    Ok(StagedScreenshot(file))
 }
 
 fn transcode_screenshot(png: &Path, output: &Path, format: ImageFormat) -> Result<()> {
@@ -604,6 +623,22 @@ fn cached_range(mpv: &Mpv, start: f64, end: f64, margin: f64) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_screenshot_drops_on_cancellation_and_publishes_once() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stage = || -> Result<StagedScreenshot> {
+            let file = reserve_file(root.path(), "OpenPlayer-", "png")?;
+            std::fs::write(&*file, b"temporary sample")?;
+            Ok(StagedScreenshot(file))
+        };
+        drop(stage()?);
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 0);
+        let saved = stage()?.publish()?;
+        assert_eq!(std::fs::read(saved)?, b"temporary sample");
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     mod linux_vulkan;

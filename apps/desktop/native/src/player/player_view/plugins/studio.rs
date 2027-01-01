@@ -244,6 +244,16 @@ impl Studio {
         delay: f64,
         missing: String,
     ) -> Result<TranscriptInput> {
+        self.transcript_source(controller, delay, missing, true)
+    }
+
+    fn transcript_source(
+        &self,
+        controller: &crate::player::controller::Controller,
+        delay: f64,
+        missing: String,
+        include_cues: bool,
+    ) -> Result<TranscriptInput> {
         let (mpv, _) = controller.plugin_local_video().context(missing.clone())?;
         let external = mpv
             .get_property::<String>("current-tracks/sub/external-filename")
@@ -252,9 +262,42 @@ impl Studio {
         Ok(TranscriptInput {
             external,
             delay,
-            cues: self.cues.values().take(20000).cloned().collect(),
+            cues: if include_cues {
+                self.cues.values().take(20_000).cloned().collect()
+            } else {
+                Vec::new()
+            },
             missing,
         })
+    }
+
+    pub(super) fn tool_transcript(
+        &self,
+        id: &str,
+        controller: &crate::player::controller::Controller,
+        delay: f64,
+    ) -> Result<TranscriptInput> {
+        // A service can read the user's selected subtitle file without
+        // replacing another active service or receiving its generated cues.
+        self.transcript_source(
+            controller,
+            delay,
+            "No transcript".into(),
+            self.id == id && !self.private,
+        )
+    }
+
+    pub(super) fn subtitle_export(
+        &self,
+        id: &str,
+    ) -> Result<impl FnOnce() -> Result<StagedCaptions> + Send + use<>> {
+        ensure!(
+            self.id == id && !self.private,
+            "No active transcript for this service"
+        );
+        let cues = self.cues.clone();
+        let (dual, clean) = (self.config.bilingual, self.config.alternate);
+        Ok(move || stage_export(&cues, dual, clean, false))
     }
 
     fn runtime(&self) -> Asset {
@@ -359,7 +402,28 @@ fn display(c: &Cue, alternate: bool) -> (&str, &str) {
     (&c.text, &c.translation)
 }
 
+pub(super) struct StagedCaptions {
+    out: tempfile::NamedTempFile,
+    path: PathBuf,
+}
+
+impl StagedCaptions {
+    pub(super) fn publish(self) -> Result<PathBuf> {
+        self.out.persist_noclobber(&self.path)?;
+        Ok(self.path)
+    }
+}
+
 fn export(cues: &BTreeMap<u64, Cue>, dual: bool, clean: bool, vtt: bool) -> Result<PathBuf> {
+    stage_export(cues, dual, clean, vtt)?.publish()
+}
+
+fn stage_export(
+    cues: &BTreeMap<u64, Cue>,
+    dual: bool,
+    clean: bool,
+    vtt: bool,
+) -> Result<StagedCaptions> {
     ensure!(!cues.is_empty(), "No captions");
     let root = crate::player::capture::capture_directory(None)?;
     let t = std::time::SystemTime::now()
@@ -369,8 +433,7 @@ fn export(cues: &BTreeMap<u64, Cue>, dual: bool, clean: bool, vtt: bool) -> Resu
     let path = root.join(format!("OpenPlayer-{t}.{ext}"));
     let mut out = tempfile::NamedTempFile::new_in(&root)?;
     write_captions(&mut out, cues, dual, clean, vtt)?;
-    out.persist_noclobber(&path)?;
-    Ok(path)
+    Ok(StagedCaptions { out, path })
 }
 
 fn write_captions(
@@ -993,35 +1056,16 @@ impl PlayerView {
     pub(super) fn control_subtitles(
         &mut self,
         id: &str,
-        action: &str,
+        action: openplayer_plugin_sdk::HostOperation,
         input: &Value,
         cx: &mut Context<Self>,
     ) -> Result<Value> {
+        use openplayer_plugin_sdk::HostOperation as Op;
         self.prepare_studio(id, true, cx);
         let studio = &mut self.plugins.studio;
         match action {
-            "segments" => {
-                let input = studio.transcript_input(
-                    &self.controller,
-                    self.ui.subtitle_delay,
-                    "No transcript".into(),
-                )?;
-                let lines = input.lines()?;
-                ensure!(lines.len() <= 512, "Use subtitle_read for longer tracks");
-                return Ok(
-                    json!({"segments":lines.iter().map(|c|json!({"startMs":c.start_ms,"endMs":c.end_ms,"text":c.text})).collect::<Vec<_>>()}),
-                );
-            }
-            "export" => {
-                export(
-                    &studio.cues,
-                    studio.config.bilingual,
-                    studio.config.alternate,
-                    false,
-                )?;
-            }
-            "recognize" | "translate" => {
-                let speech = action == "recognize";
+            Op::Recognize | Op::Translate => {
+                let speech = action == Op::Recognize;
                 let target = if speech {
                     "off"
                 } else {
@@ -1039,11 +1083,10 @@ impl PlayerView {
                     self.plugins.studio.config = previous;
                     return Err(e);
                 }
-                return Ok(json!({"status":"accepted"}));
+                Ok(json!({"status":"accepted"}))
             }
             _ => anyhow::bail!("Unsupported subtitle operation"),
         }
-        Ok(json!({"ok":true}))
     }
 
     fn start_studio(&mut self, cx: &mut Context<Self>) -> Result<()> {
@@ -3773,6 +3816,18 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn tool_export_requires_the_current_service_and_a_non_private_transcript() {
+        let mut studio = Studio {
+            id: "example.study".into(),
+            ..Default::default()
+        };
+        assert!(studio.subtitle_export("example.study").is_ok());
+        assert!(studio.subtitle_export("example.other").is_err());
+        studio.private = true;
+        assert!(studio.subtitle_export("example.study").is_err());
+    }
+
     #[test]
     fn webvtt_headers_optional_ids_and_cue_settings() {
         let cues = parse_srt(

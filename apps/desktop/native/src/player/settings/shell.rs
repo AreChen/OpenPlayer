@@ -394,8 +394,11 @@ impl PlayerView {
                 .flex_col()
                 .gap_3()
                 .child(self.default_app_settings(cx))
-                .child(self.play_verb_settings(cx))
-                .child(self.explorer_settings(cx)),
+                .when(crate::distribution::current().direct(), |section| {
+                    section
+                        .child(self.play_verb_settings(cx))
+                        .child(self.explorer_settings(cx))
+                }),
             #[cfg(windows)]
             Section::Picture => self.picture_settings(all, narrow, cx),
             Section::Toolbar => self.layout_settings(false, content_width, cx),

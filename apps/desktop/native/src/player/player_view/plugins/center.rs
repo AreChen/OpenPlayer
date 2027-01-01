@@ -11,7 +11,10 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px};
-use openplayer_plugin_runtime::catalog::{self, Listing};
+use openplayer_plugin_runtime::{
+    PluginRegistry as Registry,
+    catalog::{self, Listing},
+};
 use openplayer_plugin_sdk::{PluginManifest, Runtime};
 use serde_json::{Value, json};
 use std::{
@@ -624,18 +627,23 @@ impl PlayerView {
                 let root = self.controller.plugin_directory();
                 let operation = op.to_owned();
                 self.plugins.busy = true;
+                if let Some(view) = &self.plugins.view {
+                    view.cancel_index_job();
+                }
                 let work = cx.background_executor().spawn(async move {
                     let result = (|| -> Result<String> {
                         match operation.as_str() {
                             "remove" | "purge" => {
                                 registry.uninstall(&root, &id)?;
                                 if operation == "purge" {
-                                    if registry
-                                        .plugin(&id)
-                                        .is_some_and(super::views::library::applies)
-                                    {
+                                    let manifest =
+                                        registry.plugin(&id).context("Unknown plugin")?;
+                                    if Registry::supports_index(manifest) {
+                                        super::views::index::purge(&root, &id)?;
+                                    }
+                                    if super::views::library::applies(manifest) {
                                         super::views::library::purge(&root, &id)?;
-                                    } else {
+                                    } else if super::studio::speech_service(manifest) {
                                         super::models::purge(&root.with_file_name("speech"))?;
                                     }
                                 }
@@ -853,7 +861,7 @@ impl PlayerView {
             })
             .when(!reg.is_bundled(id), |row| {
                 if self.plugins.center.confirm.as_ref() == Some(id) && can_purge(reg, id) {
-                    if super::views::library::applies(plugin) {
+                    if super::views::library::applies(plugin) || Registry::supports_index(plugin) {
                         return row
                             .child(b("remove", "plugins.removeKeepData"))
                             .child(b("purge", "plugins.removeData"));
@@ -874,7 +882,8 @@ impl PlayerView {
     }
 }
 fn can_purge(reg: &PluginRegistry, id: &str) -> bool {
-    reg.plugin(id).is_some_and(super::views::library::applies)
+    reg.plugin(id)
+        .is_some_and(|m| super::views::library::applies(m) || Registry::supports_index(m))
         || reg
             .plugins()
             .filter(|m| super::studio::speech_service(m))

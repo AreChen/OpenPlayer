@@ -5,10 +5,7 @@ use serde::Serialize;
 pub(in crate::player) use stages::finish_render_benchmark;
 pub(super) use stages::{Frame, Mode, benchmark_enabled};
 use std::time::{Duration, Instant};
-use windows::{
-    Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain1},
-    core::Interface,
-};
+use windows::Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain1};
 
 #[derive(Default, Clone, Copy, Serialize)]
 struct Counts {
@@ -54,14 +51,11 @@ pub(in crate::player) struct Report {
     gpu_ms: stages::Gpu,
 }
 
-pub(super) fn sample(chain: &IDXGISwapChain1) -> (usize, Option<DXGI_FRAME_STATISTICS>) {
+pub(super) fn sample(chain: &IDXGISwapChain1) -> Option<DXGI_FRAME_STATISTICS> {
     let mut stats = DXGI_FRAME_STATISTICS::default();
-    (
-        chain.as_raw() as usize,
-        unsafe { chain.GetFrameStatistics(&mut stats) }
-            .ok()
-            .map(|_| stats),
-    )
+    unsafe { chain.GetFrameStatistics(&mut stats) }
+        .ok()
+        .map(|_| stats)
 }
 fn delta(first: Option<u32>, last: Option<u32>, seconds: f64) -> Option<f64> {
     let n = last?.wrapping_sub(first?);
@@ -119,14 +113,14 @@ impl Metrics {
     }
     pub(super) fn submitted(
         &mut self,
-        (id, stats): (usize, Option<DXGI_FRAME_STATISTICS>),
+        (id, stats): (usize, impl FnOnce() -> Option<DXGI_FRAME_STATISTICS>),
         source: bool,
         nr: bool,
         extra: u32,
         late: bool,
         sample: stages::Submission,
     ) {
-        let statistic = stats.map(|s| s.PresentCount);
+        let statistic = || stats().map(|s| s.PresentCount);
         let now = Instant::now();
         let mode = sample.mode;
         if id != self.chain
@@ -135,7 +129,7 @@ impl Metrics {
         {
             self.chain = id;
             self.mode = Some(mode);
-            self.first = statistic;
+            self.first = statistic();
             self.start = now;
             self.last = now;
             self.blocked_since = None;
@@ -162,7 +156,7 @@ impl Metrics {
         self.samples.record(sample, wait);
         let seconds = now.duration_since(self.start).as_secs_f64();
         if seconds >= 1. {
-            let last = statistic;
+            let last = statistic();
             let (wall_ms, gpu_ms) = self.samples.summarize();
             self.samples.clear();
             let report = Report {
@@ -281,7 +275,7 @@ mod tests {
             frame.drawn();
             let mut sample = frame.finish(mode);
             sample.gpu.nr = Some(5.);
-            metrics.submitted((42, None), true, true, 1, false, sample);
+            metrics.submitted((42, || None), true, true, 1, false, sample);
         };
         submit(&mut metrics, mode);
         submit(&mut metrics, mode);
@@ -303,6 +297,42 @@ mod tests {
         assert_eq!(report["gpu_ms"]["nr"]["n"], 1);
         assert_eq!(report["gpu_ms"]["nr"]["p95"], 5.);
         assert!(report["gpu_ms"]["transfer"].is_null());
+    }
+
+    #[test]
+    fn presentation_counts_are_requested_only_at_window_boundaries() {
+        let mut metrics = Metrics::new();
+        let reads = std::cell::Cell::new(0);
+        let submit = |metrics: &mut Metrics, chain| {
+            let frame = Frame::new().finish(Mode {
+                path: "plain",
+                factor: 1,
+                nr_limit: None,
+                width: 1280,
+                height: 720,
+            });
+            let count = || {
+                reads.set(reads.get() + 1);
+                Some(DXGI_FRAME_STATISTICS {
+                    PresentCount: reads.get() * 60,
+                    ..Default::default()
+                })
+            };
+            metrics.submitted((chain, count), true, false, 0, false, frame);
+        };
+        for _ in 0..60 {
+            submit(&mut metrics, 7);
+        }
+        assert_eq!(reads.get(), 1);
+        metrics.start -= Duration::from_secs(1);
+        submit(&mut metrics, 7);
+        assert_eq!(reads.get(), 2);
+        let report = metrics.output.unwrap();
+        assert_eq!(report.data.submissions, 60);
+        assert_eq!(report.dxgi, Some(60. / report.seconds));
+        submit(&mut metrics, 8);
+        assert_eq!(reads.get(), 3);
+        assert!(metrics.output.is_none());
     }
 
     #[test]

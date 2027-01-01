@@ -1,0 +1,226 @@
+{
+  "names": {
+    "en-US": "OpenPlayer - AI Native Media Player",
+    "zh-CN": "OpenPlayer - AI 原生播放器"
+  },
+  "website": "https://player.playones.com/",
+  "support": "https://github.com/AreChen/OpenPlayer/issues",
+  "locales": {
+    "zh-CN": {
+      "shortDescription": "OpenPlayer 是一款开源、高性能的视频和音频播放器。拖入 MP4、MKV 或音乐文件就能播放。用进度条预览找画面，切换字幕和音轨，也可以通过可选插件识别语音、翻译字幕。",
+      "description": [
+        "找一段对白，不必反复试播。把鼠标移到进度条上就能预览画面，移入预览图还可以看前后片段。按住方向键快速浏览，松开后精确定位。",
+        "拖入一组视频或音频，按文件名整理播放列表。可以随机听歌，又能随时回到原来的排列。想反复听一首歌，可以切换单曲循环。下次打开之前看过的影片，还能从上次的位置继续。",
+        "OpenPlayer 支持在兼容的显卡上使用硬件解码。本地视频默认由受限进程解码。打开无痕模式后，原有播放记录仍可查看，新播放的内容不会加入历史。",
+        "AI 实时字幕是可选插件。语音识别需要另行下载模型，在线翻译需要配置服务，并会把字幕文本发送给该服务。服务商可能收费。本地播放无需账户。"
+      ],
+      "features": [
+        "播放 MP4、MKV、WebM、MP3 和 FLAC 等格式",
+        "进度条画面预览与连续快进",
+        "切换内置字幕、外挂字幕和音轨",
+        "播放列表排序、随机播放与单曲循环",
+        "兼容硬件上的 4K 播放与硬件解码",
+        "本地媒体沙盒与无痕播放",
+        "可选的 AI 语音识别和字幕翻译插件"
+      ],
+      "captions": [
+        "沿时间线找画面，移动鼠标即可唤出播放控件。",
+        "在「轨道与字幕」中切换语言、加载字幕文件或微调字幕时间。",
+        "打开播放列表，查看当前影片并调整后续播放顺序。",
+        "分别选择播放顺序和播完后的行为。"
+      ]
+    },
+    "en-US": {
+      "shortDescription": "OpenPlayer is an open-source, high-performance video and audio player. Drop in an MP4, MKV or music file, preview scenes on the timeline and switch subtitle tracks. Optional AI plugins add speech recognition and subtitle translation.",
+      "description": [
+        "Find the line you missed. Hover over the timeline to preview a scene, then move onto the preview to see nearby frames. Hold an arrow key to skim through a film and release it for a precise seek.",
+        "Drop in several episodes or a collection of songs. Sort by filename or shuffle playback without rearranging the list. Loop a single track or pick up a film where you left off.",
+        "OpenPlayer uses hardware decoding on compatible graphics devices. Local video runs in a restricted process by default. Turn on private playback to keep new items out of your history while retaining earlier entries.",
+        "AI live captions are optional. Speech recognition requires a plugin and a separate model download. Online translation sends subtitle text to a service you configure. Your provider may charge for use. Playing local files requires no account."
+      ],
+      "features": [
+        "Play MP4, MKV, WebM, MP3, FLAC and more",
+        "Preview scenes and seek with the keyboard",
+        "Switch audio tracks and load external subtitles",
+        "Sort playlists, shuffle or repeat a single track",
+        "4K playback and hardware decoding on compatible devices",
+        "Local media sandbox and private playback",
+        "Optional AI transcription and translation plugins"
+      ],
+      "captions": [
+        "Move the pointer to reveal playback controls and navigate the timeline.",
+        "Choose an audio or subtitle track, load a subtitle file or adjust its timing.",
+        "See what is playing and arrange the rest of your queue.",
+        "Choose how to play the list and what to do when it ends."
+      ]
+    },
+    "zh-Hant": {
+      "shortDescription": "OpenPlayer 是一款開放原始碼的高效能影音播放器。拖入 MP4、MKV 或音樂檔案即可播放。透過進度列預覽畫面、切換字幕和音軌，也能加裝 AI 外掛來辨識語音與翻譯字幕。",
+      "description": [
+        "錯過一句對白？將滑鼠移到進度列上預覽場景，再移到預覽圖上查看前後畫面。按住方向鍵快速瀏覽，放開後精確定位。",
+        "一次加入多部影片或整張專輯。依照檔名排序，或在保留原有清單順序的情況下隨機播放。你也可以單曲循環，或從上次停下的地方繼續看。",
+        "OpenPlayer 可在相容的裝置上使用硬體解碼。預設會在受限制的程序中解碼本機影片。開啟無痕播放後，舊紀錄依然看得到，新內容不會加入播放紀錄。",
+        "AI 即時字幕為選用外掛。語音辨識需要另行下載模型。線上翻譯會將字幕文字傳給你設定的服務，服務供應商可能收費。播放本機檔案不必註冊帳號。"
+      ],
+      "features": [
+        "支援 MP4、MKV、WebM、MP3、FLAC 等格式",
+        "進度列預覽與鍵盤快轉",
+        "切換音軌、內嵌及外掛字幕",
+        "播放清單排序、隨機播放與單曲循環",
+        "相容裝置上的 4K 播放與硬體解碼",
+        "本機媒體沙箱與無痕播放",
+        "選用的 AI 語音辨識與字幕翻譯外掛"
+      ],
+      "captions": [
+        "移動滑鼠顯示播放控制項，透過進度列尋找畫面。",
+        "切換音軌或字幕、載入字幕檔，也能微調顯示時間。",
+        "查看目前的影片，調整接下來的播放順序。",
+        "分別設定播放順序和播放結束後的動作。"
+      ]
+    },
+    "de-DE": {
+      "shortDescription": "OpenPlayer ist ein leistungsstarker Open-Source-Player für Video und Audio. Öffne MP4, MKV oder Musik per Drag & Drop, sieh dir Szenen auf der Zeitleiste an und wechsle die Untertitel. Optionale KI-Plugins können Sprache erkennen und Untertitel übersetzen.",
+      "description": [
+        "Einen Satz verpasst? Bewege den Mauszeiger über die Zeitleiste, um eine Szene zu finden. In der Vorschau siehst du auch die Bilder davor und danach. Halte eine Pfeiltaste gedrückt, um durch den Film zu springen. Beim Loslassen wird die gewählte Stelle genau angesteuert.",
+        "Ziehe mehrere Folgen oder ein ganzes Album in den Player. Sortiere nach Dateinamen oder spiele die Titel in zufälliger Reihenfolge ab, ohne die Liste zu verändern. Du kannst einen Titel wiederholen oder einen Film beim nächsten Öffnen an der letzten Stelle fortsetzen.",
+        "OpenPlayer nutzt auf geeigneten Geräten die Hardwaredecodierung. Lokale Videos werden standardmäßig in einem eingeschränkten Prozess decodiert. Bei privater Wiedergabe bleiben vorhandene Einträge im Verlauf sichtbar, neue kommen nicht hinzu.",
+        "Für KI-Live-Untertitel brauchst du ein optionales Plugin. Das Sprachmodell wird separat heruntergeladen. Bei der Onlineübersetzung werden Untertiteltexte an den von dir eingerichteten Dienst gesendet. Dabei können Kosten entstehen. Lokale Dateien lassen sich ohne Konto abspielen."
+      ],
+      "features": [
+        "MP4, MKV, WebM, MP3, FLAC und weitere Formate abspielen",
+        "Szenenvorschau und Navigation per Tastatur",
+        "Tonspuren wechseln und externe Untertitel laden",
+        "Wiedergabelisten sortieren, mischen und Titel wiederholen",
+        "4K und Hardwaredecodierung auf kompatiblen Geräten",
+        "Sandbox für lokale Medien und private Wiedergabe",
+        "Optionale KI für Spracherkennung und Übersetzung"
+      ],
+      "captions": [
+        "Bewege die Maus, um die Steuerung einzublenden und im Video zu navigieren.",
+        "Wähle Tonspur und Untertitel, lade eine Datei oder passe das Timing an.",
+        "Sieh nach, was gerade läuft, und ordne die nächsten Titel an.",
+        "Lege Reihenfolge und Verhalten am Ende der Wiedergabe getrennt fest."
+      ]
+    },
+    "fr-FR": {
+      "shortDescription": "OpenPlayer est un lecteur audio et vidéo open source hautes performances. Ouvrez vos MP4, MKV et morceaux de musique, repérez une scène et changez de sous-titres. Des extensions d’IA facultatives permettent de transcrire et de traduire les dialogues.",
+      "description": [
+        "Une réplique vous a échappé ? Survolez la barre de lecture pour retrouver une scène, puis la vignette pour voir les images voisines. Maintenez une touche fléchée enfoncée pour parcourir le film. Relâchez-la pour revenir précisément au moment choisi.",
+        "Déposez plusieurs épisodes ou un album entier dans le lecteur. Triez la liste par nom de fichier ou lancez la lecture aléatoire sans changer l’ordre de la liste. Répétez un morceau ou reprenez un film là où vous l’aviez laissé.",
+        "OpenPlayer utilise le décodage matériel sur les appareils compatibles. Par défaut, les vidéos locales sont décodées dans un processus restreint. En lecture privée, l’historique reste accessible et aucune nouvelle entrée n’y est ajoutée.",
+        "Le sous-titrage en direct par IA nécessite une extension facultative. Le modèle de reconnaissance vocale se télécharge séparément. La traduction en ligne transmet le texte des sous-titres au service que vous configurez. Ce service peut être payant. Aucun compte n’est nécessaire pour lire vos fichiers locaux."
+      ],
+      "features": [
+        "Lecture des formats MP4, MKV, WebM, MP3, FLAC et bien d’autres",
+        "Aperçu des scènes et navigation au clavier",
+        "Choix de la piste audio et ajout de sous-titres externes",
+        "Tri des listes de lecture, lecture aléatoire et répétition",
+        "Lecture 4K et décodage matériel sur les appareils compatibles",
+        "Décodage local isolé et lecture privée",
+        "Extensions facultatives de transcription et de traduction par IA"
+      ],
+      "captions": [
+        "Déplacez la souris pour afficher les commandes et parcourir la vidéo.",
+        "Choisissez la piste audio et les sous-titres, importez un fichier ou ajustez le décalage.",
+        "Consultez le titre en cours et organisez la suite de la lecture.",
+        "Réglez séparément l’ordre et l’action de fin de lecture."
+      ]
+    },
+    "es-ES": {
+      "shortDescription": "OpenPlayer es un reproductor de vídeo y audio de código abierto y alto rendimiento. Abre archivos MP4, MKV o de música, busca escenas y cambia de subtítulos. Los complementos de IA opcionales permiten transcribir y traducir los diálogos.",
+      "description": [
+        "¿Te has perdido una frase? Pasa el puntero por la barra de progreso para buscar la escena y sobre la vista previa para ver los fotogramas cercanos. Mantén pulsada una flecha para recorrer el vídeo y suéltala para ir al punto exacto.",
+        "Arrastra varios episodios o un álbum completo al reproductor. Ordena la lista por nombre de archivo o activa la reproducción aleatoria sin cambiar el orden de la lista. Repite una pista o retoma una película donde la dejaste.",
+        "OpenPlayer usa la decodificación por hardware en los dispositivos compatibles. De forma predeterminada, los vídeos locales se decodifican en un proceso restringido. La reproducción privada conserva el historial anterior sin añadir nuevas entradas.",
+        "Los subtítulos en directo por IA requieren un complemento opcional. El modelo de reconocimiento de voz se descarga por separado. La traducción en línea envía el texto de los subtítulos al servicio que configures, que puede ser de pago. No necesitas una cuenta para reproducir archivos locales."
+      ],
+      "features": [
+        "Reproduce MP4, MKV, WebM, MP3, FLAC y más formatos",
+        "Previsualiza escenas y avanza con el teclado",
+        "Cambia de pista de audio y carga subtítulos externos",
+        "Ordena listas, activa el modo aleatorio o repite una pista",
+        "Vídeo 4K y decodificación por hardware en equipos compatibles",
+        "Aislamiento de medios locales y reproducción privada",
+        "Complementos opcionales de transcripción y traducción por IA"
+      ],
+      "captions": [
+        "Mueve el ratón para ver los controles y recorrer el vídeo.",
+        "Elige la pista de audio y los subtítulos, añade un archivo o ajusta la sincronización.",
+        "Consulta el título actual y organiza los siguientes.",
+        "Elige el orden y lo que ocurre al terminar la reproducción."
+      ]
+    },
+    "pt-BR": {
+      "shortDescription": "O OpenPlayer é um reprodutor de vídeo e áudio de alto desempenho e código aberto. Abra arquivos MP4, MKV ou músicas, veja cenas na linha do tempo e escolha as legendas. Plugins opcionais de IA oferecem transcrição e tradução de legendas.",
+      "description": [
+        "Perdeu uma fala? Passe o mouse pela linha do tempo para encontrar a cena e sobre a prévia para ver os quadros próximos. Mantenha uma tecla de seta pressionada para percorrer o vídeo e solte para ir ao ponto exato.",
+        "Arraste vários episódios ou um álbum inteiro para o reprodutor. Organize por nome de arquivo ou ative a reprodução aleatória sem mudar a ordem da lista. Repita uma faixa ou continue um filme de onde parou.",
+        "O OpenPlayer usa decodificação por hardware nos dispositivos compatíveis. Por padrão, os vídeos locais são decodificados em um processo restrito. A reprodução privada mantém o histórico anterior sem registrar o que você assistir a partir dali.",
+        "As legendas ao vivo por IA exigem um plugin opcional. O modelo de reconhecimento de voz é baixado separadamente. A tradução online envia o texto das legendas ao serviço que você configurar, que pode cobrar pelo uso. Não é preciso ter uma conta para reproduzir arquivos locais."
+      ],
+      "features": [
+        "Reprodução de MP4, MKV, WebM, MP3, FLAC e outros formatos",
+        "Prévia das cenas e navegação pelo teclado",
+        "Seleção de áudio e inclusão de legendas externas",
+        "Ordenação de listas, reprodução aleatória e repetição de faixa",
+        "Reprodução em 4K e decodificação por hardware em dispositivos compatíveis",
+        "Isolamento de mídia local e reprodução privada",
+        "Plugins opcionais de transcrição e tradução por IA"
+      ],
+      "captions": [
+        "Mova o mouse para ver os controles e percorrer o vídeo.",
+        "Escolha a faixa de áudio ou as legendas, carregue um arquivo ou ajuste a sincronização.",
+        "Confira o que está tocando e organize os próximos itens da lista.",
+        "Defina a ordem e o que fazer ao final da reprodução."
+      ]
+    },
+    "ja-JP": {
+      "shortDescription": "OpenPlayer は動画や音楽を再生できる、高性能なオープンソースのメディアプレーヤーです。MP4 や MKV をドラッグして再生し、タイムラインでシーンを探したり、字幕を切り替えたりできます。音声認識や字幕翻訳にはオプションの AI プラグインを利用できます。",
+      "description": [
+        "聞き逃したセリフを探すには、タイムラインにポインターを合わせてください。プレビューに移動すると前後の映像も確認できます。矢印キーの長押しで素早く移動し、離したところで再生位置を正確に合わせます。",
+        "複数のエピソードやアルバムをまとめて追加できます。ファイル名順に並べ替えたり、一覧の順序を保ったままシャッフルしたりできます。1 曲だけ繰り返すことも、前回の続きから映画を観ることもできます。",
+        "対応機器ではハードウェアデコードを利用します。既定では、ローカル動画のデコードを権限の限られたプロセスで行います。プライベート再生中も以前の履歴は確認できますが、新しい履歴は追加されません。",
+        "AI リアルタイム字幕は追加のプラグインで利用できます。音声認識にはモデルのダウンロードが必要です。オンライン翻訳では、設定したサービスに字幕のテキストを送信します。サービスによっては料金がかかります。ローカルファイルの再生にアカウントは不要です。"
+      ],
+      "features": [
+        "MP4、MKV、WebM、MP3、FLAC などを再生",
+        "シーンのプレビューとキーボードによるシーク",
+        "音声トラックの切り替えと外部字幕の読み込み",
+        "プレイリストの並べ替え、シャッフル、1 曲リピート",
+        "対応機器での 4K 再生とハードウェアデコード",
+        "ローカルメディアのサンドボックスとプライベート再生",
+        "オプションの AI 文字起こしと字幕翻訳"
+      ],
+      "captions": [
+        "マウスを動かすと操作ボタンが現れ、タイムラインから場面を選べます。",
+        "音声と字幕の切り替え、字幕ファイルの読み込みや表示タイミングの調整ができます。",
+        "再生中の作品を確認し、次に再生する項目を並べ替えられます。",
+        "再生順序と再生終了時の動作を個別に選べます。"
+      ]
+    },
+    "ko-KR": {
+      "shortDescription": "OpenPlayer는 동영상과 음악을 위한 고성능 오픈 소스 미디어 플레이어입니다. MP4, MKV 또는 음악 파일을 끌어다 놓고 재생하세요. 타임라인에서 장면을 미리 보고 자막을 바꿀 수 있습니다. AI 플러그인을 추가하면 음성 인식과 자막 번역도 가능합니다.",
+      "description": [
+        "놓친 대사가 있나요? 타임라인에 마우스를 올려 장면을 찾고 미리보기 위로 이동해 전후 장면을 확인하세요. 방향키를 길게 눌러 빠르게 이동하고 키를 놓으면 원하는 지점에 정확히 맞춰집니다.",
+        "여러 에피소드나 앨범 전체를 한꺼번에 추가하세요. 파일 이름순으로 정렬하거나 목록 순서를 바꾸지 않고 무작위로 재생할 수 있습니다. 한 곡을 반복하거나 보던 영화를 이어서 재생할 수도 있습니다.",
+        "지원 기기에서는 하드웨어 디코딩을 사용합니다. 기본 설정에서 로컬 동영상은 권한이 제한된 프로세스에서 디코딩됩니다. 시크릿 모드에서는 이전 기록을 볼 수 있지만 새 재생 기록은 남지 않습니다.",
+        "AI 실시간 자막은 선택 사항인 플러그인으로 제공됩니다. 음성 인식 모델은 별도로 내려받아야 합니다. 온라인 번역을 사용하면 설정한 서비스로 자막 텍스트가 전송되며 서비스에 따라 요금이 발생할 수 있습니다. 로컬 파일 재생에는 계정이 필요하지 않습니다."
+      ],
+      "features": [
+        "MP4, MKV, WebM, MP3, FLAC 등 다양한 형식 재생",
+        "타임라인 미리보기와 키보드 탐색",
+        "오디오 트랙 전환 및 외부 자막 불러오기",
+        "재생 목록 정렬, 무작위 재생, 한 곡 반복",
+        "지원 기기에서 4K 재생 및 하드웨어 디코딩",
+        "로컬 미디어 샌드박스 및 시크릿 모드",
+        "선택형 AI 음성 인식 및 자막 번역 플러그인"
+      ],
+      "captions": [
+        "마우스를 움직여 재생 컨트롤을 표시하고 타임라인에서 원하는 장면을 찾으세요.",
+        "오디오와 자막을 바꾸거나 자막 파일을 불러와 표시 시간을 조정하세요.",
+        "재생 중인 항목을 확인하고 다음 항목의 순서를 정하세요.",
+        "재생 순서와 재생이 끝난 후의 동작을 각각 선택하세요."
+      ]
+    }
+  }
+}

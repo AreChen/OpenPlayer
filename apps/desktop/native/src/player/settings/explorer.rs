@@ -173,6 +173,26 @@ impl PlayerView {
     pub(in crate::player) fn default_app_settings(&self, cx: &Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let preview = &self.explorer_preview;
+        if !crate::distribution::current().direct() {
+            return card(palette)
+                .id("find-default-player")
+                .anchor_scroll(self.search_anchor("settings.shellPreview.defaultPlayerTitle"))
+                .child(heading(self.explorer_label("defaultPlayerTitle"), palette))
+                .child(self.explorer_button(
+                    "explorer-default-apps",
+                    self.explorer_label("defaultApps"),
+                    false,
+                    Action::DefaultApps,
+                    cx,
+                ))
+                .when_some(
+                    match &preview.prompt {
+                        Prompt::Failed(error) => Some(error.clone()),
+                        _ => None,
+                    },
+                    |card, error| card.child(error),
+                );
+        }
         let coverage = if let Some(defaults) = &preview.defaults {
             self.explorer_label("defaultCoverage")
                 .replace("{active}", &defaults.openplayer_count.to_string())
@@ -410,7 +430,8 @@ impl PlayerView {
     }
 
     pub(in crate::player) fn refresh_default_app_status(&mut self, cx: &mut Context<Self>) {
-        if self.explorer_preview.checking_defaults
+        if !crate::distribution::current().direct()
+            || self.explorer_preview.checking_defaults
             || matches!(self.explorer_preview.prompt, Prompt::Opening)
         {
             return;
@@ -651,6 +672,9 @@ impl PlayerView {
                         .as_ref()
                         .is_some_and(|d| d.unassigned_count > 0)
             }
+            Action::DefaultApps if !crate::distribution::current().direct() => {
+                !matches!(preview.prompt, Prompt::Opening)
+            }
             Action::DefaultApps | Action::Format(_) | Action::Select(_) => preview.ready(),
             Action::TogglePlayVerb => {
                 preview.verb_enabled.is_some() && !preview.verb_busy && !preview.checking_defaults
@@ -668,6 +692,9 @@ impl PlayerView {
     }
 
     fn explorer_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        if !crate::distribution::current().direct() && !matches!(action, Action::DefaultApps) {
+            return;
+        }
         let preview = &mut self.explorer_preview;
         match action {
             Action::Toggle(extension) => {
@@ -762,6 +789,7 @@ impl PlayerView {
             let _ = view.update(cx, |view, cx| {
                 view.explorer_preview.prompt = result.unwrap_or_else(Prompt::Failed);
                 view.refresh_default_app_status(cx);
+                cx.notify();
             });
         })
         .detach();

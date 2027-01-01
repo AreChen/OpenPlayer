@@ -9,11 +9,28 @@ use wasmi::{ExternType, Linker, Module, Store, StoreLimitsBuilder, ValType};
 const LIMIT: usize = 2 * 1024 * 1024;
 
 fn validate_view_host(response: &ViewResponse, api: u32, minimum: &str) -> Result<()> {
+    if matches!(
+        response.command,
+        Some(ViewCommand::ReadDiagnostics {} | ViewCommand::InvokeTool { .. })
+    ) {
+        ensure!(
+            api == API_VERSION_3
+                && semver::Version::parse(minimum)? >= semver::Version::new(4, 4, 0),
+            "host operations require API 3 and a 4.4 view"
+        );
+    }
     if matches!(response.command, Some(ViewCommand::Queue { .. })) {
         ensure!(
             api == API_VERSION_3
                 && semver::Version::parse(minimum)? >= semver::Version::new(4, 2, 0),
             "queue commands require API 3 and a 4.2 view"
+        );
+    }
+    if matches!(response.command, Some(ViewCommand::Index { .. })) {
+        ensure!(
+            api == API_VERSION_3
+                && semver::Version::parse(minimum)? >= semver::Version::new(4, 4, 0),
+            "index commands require API 3 and a 4.4 view"
         );
     }
     if response.components.iter().any(|component| {
@@ -57,6 +74,20 @@ fn local_result(response: ViewResponse) -> Result<ToolResult> {
 }
 
 impl PluginRegistry {
+    /// Eligibility only. The desktop must still check current user approval
+    /// and the exact triggering view before starting an index operation.
+    pub fn supports_index(manifest: &PluginManifest) -> bool {
+        manifest.api_version == API_VERSION_3
+            && manifest.runtime == Some(Runtime::Wasm)
+            && manifest.permissions.contains(&Permission::NativeView)
+            && manifest.permissions.contains(&Permission::Storage)
+            && manifest
+                .minimum_host_version
+                .as_deref()
+                .and_then(|v| semver::Version::parse(v).ok())
+                .is_some_and(|v| v >= semver::Version::new(4, 4, 0))
+    }
+
     /// Use the same numeric version ordering in the marketplace and the loader.
     pub fn minimum_host_version(manifest: &PluginManifest) -> Result<semver::Version, String> {
         let mut required = if manifest.runtime == Some(openplayer_plugin_sdk::Runtime::Native)
@@ -383,6 +414,35 @@ impl PluginRegistry {
             .validate(&request, permissions)
             .map_err(anyhow::Error::msg)?;
         validate_view_host(&response, manifest.api_version, &view.minimum_host_version)?;
+        if matches!(response.command, Some(ViewCommand::Index { .. })) {
+            ensure!(
+                Self::supports_index(manifest),
+                "index commands require a 4.4 Wasm package"
+            );
+        }
+        if matches!(response.command, Some(ViewCommand::ReadDiagnostics {})) {
+            ensure!(
+                manifest.runtime == Some(Runtime::Wasm)
+                    && manifest
+                        .minimum_host_version
+                        .as_deref()
+                        .and_then(|v| semver::Version::parse(v).ok())
+                        .is_some_and(|v| v >= semver::Version::new(4, 4, 0)),
+                "diagnostics require a 4.4 Wasm package"
+            );
+        }
+        if let Some(ViewCommand::InvokeTool { request: call }) = &response.command {
+            // Only an explicit operation in this package. Do not fall through
+            // to legacy aliases, another provider, or a normal guest tool.
+            ensure!(
+                manifest.runtime == Some(Runtime::Wasm)
+                    && manifest.host_operation(&call.tool).is_some(),
+                "missing host operation"
+            );
+            manifest
+                .validate_request(call)
+                .map_err(anyhow::Error::msg)?;
+        }
         if let Some(ViewCommand::CallCapability { request: call }) = &response.command {
             ensure!(
                 local_caller(manifest, &call.capability)
@@ -464,6 +524,22 @@ mod tests {
     }
 
     #[test]
+    fn invoke_tool_requires_an_api_3_view_with_a_4_4_minimum() {
+        let response = ViewResponse {
+            command: Some(ViewCommand::InvokeTool {
+                request: openplayer_plugin_sdk::ToolRequest {
+                    tool: "snapshot".into(),
+                    input: json!({}),
+                },
+            }),
+            ..Default::default()
+        };
+        assert!(validate_view_host(&response, 2, "4.4.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.3.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.4.0").is_ok());
+    }
+
+    #[test]
     fn queue_rejects_downgraded_view_even_if_other_views_support_it() {
         let response = ViewResponse {
             command: Some(ViewCommand::Queue {
@@ -480,6 +556,22 @@ mod tests {
     }
 
     #[test]
+    fn indexes_reject_api_2_and_older_views() {
+        let response = ViewResponse {
+            command: Some(ViewCommand::Index {
+                request: Box::new(openplayer_plugin_sdk::IndexRequest::Query {
+                    collection: "terms".into(),
+                    query: Default::default(),
+                }),
+            }),
+            ..Default::default()
+        };
+        assert!(validate_view_host(&response, 2, "4.4.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.3.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.4.0").is_ok());
+    }
+
+    #[test]
     fn local_tools_cannot_return_commands_pending_results_or_saves() {
         let mut response = ViewResponse::default();
         assert!(local_result(response.clone()).is_err());
@@ -492,6 +584,17 @@ mod tests {
         response.save = None;
         response.command = Some(ViewCommand::Transcript);
         assert!(local_result(response).is_err());
+    }
+
+    #[test]
+    fn diagnostics_require_api3_and_view_44() {
+        let response = ViewResponse {
+            command: Some(ViewCommand::ReadDiagnostics {}),
+            ..Default::default()
+        };
+        assert!(validate_view_host(&response, 2, "4.4.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.3.0").is_err());
+        assert!(validate_view_host(&response, 3, "4.4.0").is_ok());
     }
 
     #[test]

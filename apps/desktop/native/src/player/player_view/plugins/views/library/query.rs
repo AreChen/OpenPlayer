@@ -6,6 +6,9 @@ use openplayer_plugin_sdk::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod shelves;
+pub(super) use shelves::{Home, Reference};
+
 impl Record {
     pub fn display(&self, source: &Source, reveal: bool, detail: bool) -> Item {
         let m = &self.meta;
@@ -176,10 +179,21 @@ impl Index {
             && (q.category.is_empty() || q.category == source.category)
     }
     pub fn collections(&self, rows: &[&Record]) -> BTreeMap<String, (String, Vec<String>)> {
+        self.config
+            .collections_for(rows, |id| self.records[id].meta.year)
+    }
+}
+
+impl Config {
+    pub fn collections_for(
+        &self,
+        rows: &[&Record],
+        year: impl Fn(&str) -> Option<u32>,
+    ) -> BTreeMap<String, (String, Vec<String>)> {
         let mut groups: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-        if !self.config.collections.is_empty() {
+        if !self.collections.is_empty() {
             let eligible: HashSet<_> = rows.iter().map(|r| r.id.as_str()).collect();
-            for (name, ids) in &self.config.collections {
+            for (name, ids) in &self.collections {
                 let members = ids
                     .iter()
                     .filter(|id| eligible.contains(id.as_str()))
@@ -199,24 +213,26 @@ impl Index {
                     .push(row.id.clone());
             }
             if matches!(
-                self.config.sources[&row.source].category.as_str(),
+                self.sources[&row.source].category.as_str(),
                 "collection" | "合集" | "Collection"
             ) {
                 groups
                     .entry(key('d', &[&row.source]))
-                    .or_insert_with(|| (self.config.sources[&row.source].label.clone(), vec![]))
+                    .or_insert_with(|| (self.sources[&row.source].label.clone(), vec![]))
                     .1
                     .push(row.id.clone());
             }
         }
         for (group, (_, ids)) in &mut groups {
             if !group.starts_with('c') {
-                ids.sort_by_key(|id| self.records[id].meta.year);
+                ids.sort_by_key(|id| year(id));
             }
         }
         groups
     }
+}
 
+impl Index {
     pub fn queue(&self, q: &CatalogQuery, shuffle: bool) -> Result<Vec<String>> {
         ensure!(!q.group.is_empty(), "Choose a collection or series");
         let mut rows = self
@@ -262,19 +278,16 @@ impl Index {
         Ok(ids)
     }
 
-    pub fn page(&self, q: &CatalogQuery, lang: &'static str) -> Result<CatalogPage> {
-        let reveal = q.reveal
+    pub fn reveal(&self, q: &CatalogQuery) -> bool {
+        q.reveal
             || self
                 .config
                 .options
                 .get("spoilers")
-                .is_some_and(|s| s == "show");
-        let offset = q.offset as usize;
-        let limit = if q.limit == 0 {
-            36
-        } else {
-            q.limit.min(128) as usize
-        };
+                .is_some_and(|s| s == "show")
+    }
+
+    pub fn header(&self, lang: &'static str, count_in: impl Fn(&str) -> u32) -> CatalogPage {
         let mut page = CatalogPage {
             options: self
                 .config
@@ -285,7 +298,6 @@ impl Index {
                 .collect(),
             ..Default::default()
         };
-        let unit = crate::player::locale::label(lang, "library.episodes");
         let mut counts = BTreeMap::<_, u32>::new();
         for source in self
             .config
@@ -293,11 +305,11 @@ impl Index {
             .values()
             .filter(|s| !s.account.is_empty())
         {
-            let imported = self.newest.count(&source.id);
+            let imported = count_in(&source.id);
             *counts.entry(&source.account).or_default() += imported;
         }
         for s in self.config.sources.values() {
-            let count = self.newest.count(&s.id) + counts.get(&s.id).copied().unwrap_or_default();
+            let count = count_in(&s.id) + counts.get(&s.id).copied().unwrap_or_default();
             page.sources.push(Item {
                 id: s.id.clone(),
                 title: s.label.clone(),
@@ -325,6 +337,19 @@ impl Index {
                 ..Default::default()
             });
         }
+        page
+    }
+
+    pub fn page(&self, q: &CatalogQuery, lang: &'static str) -> Result<CatalogPage> {
+        let reveal = self.reveal(q);
+        let offset = q.offset as usize;
+        let limit = if q.limit == 0 {
+            36
+        } else {
+            q.limit.min(128) as usize
+        };
+        let mut page = self.header(lang, |id| self.newest.count(id));
+        let unit = crate::player::locale::label(lang, "library.episodes");
         if matches!(
             q.section,
             Section::Sources | Section::Settings | Section::Remote | Section::Tasks
@@ -453,100 +478,41 @@ impl Index {
         if let Some(season) = q.season {
             rows.retain(|r| r.meta.season == Some(season));
         }
-        if q.section == Section::Collections || q.section == Section::Home {
+        if q.section == Section::Home {
+            let mut home = Home::from_rows(&rows, self.collections(&rows), 12);
+            let mut playing = rows
+                .iter()
+                .copied()
+                .filter(|r| r.in_progress())
+                .collect::<Vec<_>>();
+            playing.sort_by_key(|r| std::cmp::Reverse(r.played));
+            home.playing = playing.iter().take(10).map(|r| r.id.clone()).collect();
+            home.favorites = rows
+                .iter()
+                .filter(|r| r.favorite)
+                .take(10)
+                .map(|r| r.id.clone())
+                .collect();
+            return home.render(self, page, reveal, lang);
+        }
+        if q.section == Section::Collections {
             let groups = self.collections(&rows);
-            if !q.group.is_empty() && q.section == Section::Collections {
+            if !q.group.is_empty() {
                 let (title, ids) = groups.get(&q.group).context("Unknown collection")?;
                 page.options
                     .insert("collectionTitle".into(), clean(title, 128));
                 page.message = clean(title, 256);
                 rows = ids.iter().filter_map(|id| self.records.get(id)).collect();
             } else {
-                let mut groups = groups
-                    .into_iter()
-                    .map(|(id, (title, ids))| {
-                        let mut item = ids
-                            .first()
-                            .and_then(|v| self.records.get(v))
-                            .map(|r| self.display(r, reveal, false))
-                            .unwrap_or_default();
-                        item.title = clean(&title, 256);
-                        item.subtitle = format!(
-                            "{} {}",
-                            ids.len(),
-                            crate::player::locale::label(lang, "library.items")
-                        );
-                        item.id = id;
-                        item.folder = true;
-                        item
-                    })
-                    .collect::<Vec<_>>();
-                groups.sort_by(|a, b| a.title.cmp(&b.title));
-                if q.section == Section::Collections {
-                    page.total = groups.len() as u32;
-                    page.items = groups.into_iter().skip(offset).take(limit).collect();
-                    return Ok(page);
-                }
-                if !groups.is_empty() {
-                    groups.truncate(10);
-                    page.shelves
-                        .push((catalog_shelf::COLLECTIONS.into(), groups));
-                }
+                page.total = groups.len() as u32;
+                page.items = shelves::collections(groups)
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|group| group.render(self, reveal, lang))
+                    .collect::<Result<_>>()?;
+                return Ok(page);
             }
-        }
-        if q.section == Section::Home {
-            let mut playing = rows
-                .iter()
-                .copied()
-                .filter(|r| r.position > 0 && !r.done() && !r.missing)
-                .collect::<Vec<_>>();
-            playing.sort_by_key(|r| std::cmp::Reverse(r.played));
-            let feature = playing.first().or_else(|| rows.iter().find(|r| !r.missing));
-            page.feature = feature.map(|r| self.display(r, reveal, true));
-            let mut recent = rows.clone();
-            let groups = group_series(&mut recent);
-            for (shelf, selection) in [
-                (
-                    catalog_shelf::CONTINUE,
-                    playing
-                        .into_iter()
-                        .take(10)
-                        .map(|r| self.display(r, reveal, false))
-                        .collect::<Vec<_>>(),
-                ),
-                (
-                    catalog_shelf::RECENT,
-                    recent
-                        .iter()
-                        .take(12)
-                        .map(|r| self.card(r, &groups, reveal, unit))
-                        .collect(),
-                ),
-                (
-                    catalog_shelf::NEW_EPISODES,
-                    recent
-                        .iter()
-                        .filter(|r| r.meta.episode.is_some() || r.meta.absolute_episode.is_some())
-                        .take(10)
-                        .map(|r| self.display(r, reveal, false))
-                        .collect(),
-                ),
-                (
-                    catalog_shelf::FAVORITES,
-                    rows.iter()
-                        .copied()
-                        .filter(|r| r.favorite)
-                        .take(10)
-                        .map(|r| self.display(r, reveal, false))
-                        .collect(),
-                ),
-            ] {
-                if !selection.is_empty() {
-                    page.shelves.push((shelf.into(), selection));
-                }
-            }
-            page.total = rows.len() as u32;
-            return Ok(page);
         }
         self.sort_rows(q, &mut rows, |r| r);
         page.total = rows.len() as u32;
@@ -675,7 +641,7 @@ fn group_series<'a>(rows: &mut Vec<&'a Record>) -> SeriesGroups<'a> {
     groups
 }
 
-fn cover_priority(row: &Record) -> (bool, bool, bool, bool) {
+pub(super) fn cover_priority(row: &Record) -> (bool, bool, bool, bool) {
     (
         !row.custom_cover.is_empty(),
         !row.meta.series_poster.is_empty(),

@@ -17,6 +17,12 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 impl PlayerView {
     pub(super) fn start_update_checks(&mut self, cx: &mut Context<Self>) {
+        if !crate::distribution::current().direct() {
+            if let Some(smoke) = &self.update_smoke {
+                smoke.record("managed");
+            }
+            return;
+        }
         if let Some(smoke) = &self.update_smoke {
             smoke.record(&format!("started:{}", env!("CARGO_PKG_VERSION")));
             if !smoke.wait_for_playback && smoke.action != SmokeAction::Playback {
@@ -113,6 +119,9 @@ impl PlayerView {
     }
 
     pub(super) fn download_update(&mut self, cx: &mut Context<Self>) {
+        if !crate::distribution::current().direct() {
+            return;
+        }
         let UpdateStatus::Available(update, _) = &self.update_status else {
             return;
         };
@@ -190,7 +199,9 @@ impl PlayerView {
     }
 
     pub(super) fn install_update(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.update_status, UpdateStatus::Ready(..)) {
+        if !crate::distribution::current().direct()
+            || !matches!(self.update_status, UpdateStatus::Ready(..))
+        {
             return;
         }
         let UpdateStatus::Ready(version, installer, _) =

@@ -193,6 +193,7 @@ impl PlayerView {
         for (section, key) in [
             ("storage", "settings.playback.clearHistory"),
             ("storage", "preferences.cache"),
+            ("storage", "preferences.transfer"),
             ("appearance", "design.designer"),
         ] {
             add(section, key, self.ui.label(key).to_string(), "");
@@ -598,6 +599,29 @@ impl PlayerView {
         use super::updates::UpdateStatus;
 
         let ui = &self.ui;
+        if let Some(message) = crate::distribution::current().instructions() {
+            let info = card(self.palette)
+                .id("find-update")
+                .anchor_scroll(self.search_anchor("settings.about.checkForUpdates"))
+                .child(heading(ui.label("settings.about.update"), self.palette))
+                .child(
+                    div()
+                        .text_color(self.palette.muted)
+                        .child(ui.label(message)),
+                );
+            #[cfg(windows)]
+            if crate::distribution::current() == crate::distribution::Distribution::Store {
+                return info.child(self.setting_button(
+                    "store-updates",
+                    "settings.about.openStore",
+                    "storeUpdates",
+                    Value::Null,
+                    true,
+                    cx,
+                ));
+            }
+            return info;
+        }
         let status = &self.update_status;
         let checking = matches!(status, UpdateStatus::Checking);
         let message = match status {

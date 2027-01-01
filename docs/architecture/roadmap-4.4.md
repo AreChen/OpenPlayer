@@ -1,8 +1,8 @@
 # OpenPlayer 4.4.0 development plan
 
-[简体中文](roadmap-4.4.zh-CN.md) · [4.x roadmap](roadmap.md) · [4.3 architecture](README.md) · [SDK proposal](../plugins/sdk-3.11-plan.md) · [Measurement plan](../../tools/benchmarks/4.4.0-plan.md)
+[简体中文](roadmap-4.4.zh-CN.md) · [4.x roadmap](roadmap.md) · [Architecture](README.md) · [SDK preview](../plugins/sdk-3.11-plan.md) · [Measurement plan](../../tools/benchmarks/4.4.0-plan.md)
 
-**Design proposal.** The baseline is [4.3.0](../releases/v4.3.0.md). SDK 3.11 is a working version number. The new interfaces described here have yet to ship. Build existing plugins against the [released SDK](../plugins/native-sdk.md).
+**Local candidate.** [4.3.0](../releases/v4.3.0.md) remains public. The 4.4.0 tree includes the shared seek policy, a sampled monitor, Apple Silicon frame retention, persistent library pages and the [SDK 3.11 preview](../plugins/sdk-3.11-plan.md). See [candidate checks](../../tools/benchmarks/4.4.0.md) and [test release notes](../releases/v4.4.0.md) for measured coverage. The items below describe acceptance goals. Local MSIX and Flatpak trials do not establish availability in either store.
 
 **Prioritize the [Windows and Linux store rollout](#6-windows-and-linux-store-rollout).** Start the Windows Store package and the Linux subsandbox trial in parallel at step 0. Track submissions and public availability separately. Continue the 4.x work on library startup, keyboard seeking, monitor overhead and reusable plugin capabilities.
 
@@ -21,9 +21,9 @@ Steps 1 and 2 can proceed in parallel. Start macOS work and the Linux comparison
 
 ## 1. Preserve keyboard behavior while moving decisions into core
 
-All three platforms already share the [seek policy](../../apps/desktop/native/src/player/controller/key_seek.rs). It currently builds with the [desktop controller](../../apps/desktop/native/src/player/controller.rs). Record existing behavior before moving it. Evaluate tuning separately.
+All three platforms use the [core policy](../../crates/openplayer-core/src/key_seek.rs). The [desktop adapter](../../apps/desktop/native/src/player/controller/key_seek.rs) owns timers and playback side effects. Compare against the 4.3 key sequences before tuning.
 
-| Owner | Proposed responsibility |
+| Owner | Responsibility |
 | --- | --- |
 | [core](../../crates/openplayer-core/src/lib.rs) | Accept monotonic time, position, duration, key delta and completion feedback. Return a target, an exact, preview or coalescing decision, and the next deadline. Allow simulated-clock replay |
 | [backend-mpv](../../crates/openplayer-backend-mpv/src/lib.rs) | Check seekability, translate decisions into mpv flags and relay completion and timing information |
@@ -35,7 +35,7 @@ All three platforms already share the [seek policy](../../apps/desktop/native/sr
 
 ## 2. Share official operations with independent plugins
 
-The [current dispatcher](../../apps/desktop/native/src/player/player_view/plugins/automation.rs) still maps tools for seven official packages by ID. Extend API 3 tool declarations and host grants with verifiable contracts for operation names, versions, arguments, results, required permissions and platforms. Retain identity for grants, task ownership and data isolation.
+The 4.3 [dispatcher](../../apps/desktop/native/src/player/player_view/plugins/automation.rs) mapped tools for seven official packages by ID. Extend API 3 tool declarations and host grants with verifiable contracts for operation names, versions, arguments, results, required permissions and platforms. Retain identity for grants, task ownership and data isolation.
 
 1. Use independent and official packages to change subtitle scale and save a screenshot. Cover immediate changes, file writes and asynchronous tasks. Then migrate remaining operations including recording, segment export, IPTV, streams, video walls and AI subtitles.
 2. Share the operation implementation across native controls, plugins and AI. Preserve each entry point's own authorization checks. Recheck before execution, side effects and delivery. Cancel affected work and discard late results after revocation, disablement, timeout or a media change.
@@ -45,7 +45,7 @@ See the [SDK proposal](../plugins/sdk-3.11-plan.md) for scope and migration crit
 
 ## 3. Turn library optimization into a reusable index
 
-4.3 improved resume history. The [library store](../../apps/desktop/native/src/player/player_view/plugins/views/library/store.rs) still reads records and reconstructs in-memory indexes on reopen. In the [Windows synthetic test](../../tools/benchmarks/4.4.0-plan.md#can-plugins-open-a-large-catalog-without-loading-every-record), reopening 100,000 records and building the home page took a median **457.34 ms**. This host measurement kept the OS file cache intact and excluded UI drawing, images and network access.
+4.3 improved resume history. Its [library store](../../apps/desktop/native/src/player/player_view/plugins/views/library/store.rs) read records and reconstructed in-memory indexes on reopen. In the [Windows synthetic test](../../tools/benchmarks/4.4.0-plan.md#can-plugins-open-a-large-catalog-without-loading-every-record), reopening 100,000 records and building the home page took a median **457.34 ms**. This host measurement kept the OS file cache intact and excluded UI drawing, images and network access.
 
 - **Storage and queries.** Scope indexes by plugin, collection and source. Store stable references, sort keys and searchable fields. Page references first and resolve details on demand. Support multilingual search, filters and stable sorting. Bind cursors to the query and revision and signal when a restart is required. Preserve existing offset-based library APIs.
 - **Updates and recovery.** Reuse [catalog](../../crates/openplayer-catalog/src/lib.rs), [storage](../../crates/openplayer-storage/src/lib.rs) and [tasks](../../crates/openplayer-tasks/src/lib.rs). Update revisions atomically in bounded batches. Reuse valid indexes after restart. Build and repair in the background, yielding to playback. Retain source records and the old read path and allow interrupted rebuilds to retry.
@@ -54,9 +54,9 @@ See the [SDK proposal](../plugins/sdk-3.11-plan.md) for scope and migration crit
 
 ## 4. Make frame delivery observable
 
-The [monitor](../../apps/desktop/native/src/player/player_view/monitor.rs) already caches stream data for about 800 ms and reads mpv properties synchronously when refreshing. Use [presentation cadence](../../crates/openplayer-renderer/src/cadence.rs) as a starting point for shared definitions.
+The 4.3 [monitor](../../apps/desktop/native/src/player/player_view/monitor.rs) cached stream data for about 800 ms and read mpv properties synchronously when refreshing. Use [presentation cadence](../../crates/openplayer-renderer/src/cadence.rs) as a starting point for shared definitions.
 
-**Interface.** Keep Ctrl+Shift+P and the compact overlay. Show the actual decoder and renderer, source and submitted frame rates, p95 interval and drops. Expand for short trends, p99, memory and fallback reasons grouped by input, decoding, effects and submission. Retain the last valid sample while seeking, mark it as sampling, clear on file change and show unavailable values as “—”.
+**Interface.** Press Ctrl+Shift+P once to show all available metrics. Decoder, frame rates, submission intervals and drops come first, followed by render path, bitrates, recent trends, memory and platform timings. Short windows scroll under a fixed title. Keep the last valid sample while seeking, mark it as sampling, clear it on file change and show unavailable values as “—”.
 
 **Collection.** Keep one bounded set of counters per playback window. Playback threads update only cheap counters and timestamps. A low-frequency sampler aggregates existing events into timestamped read-only snapshots with units and a media generation. The overlay, MCP and authorized plugins share the snapshot with access filtered per reader. Stop extra work after the last subscriber leaves. Slow readers must never block playback. Avoid per-frame allocation, synchronous IPC queries, GPU waits, image readbacks and file writes for monitoring.
 
