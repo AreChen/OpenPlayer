@@ -47,9 +47,7 @@ Começamos por curiosidade, para aprender como funciona um reprodutor de mídia.
 
 ## Conheça o OpenPlayer
 
-[![OpenPlayer reproduzindo Light Years com a lista de reprodução aberta](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
-
-[▶ Assistir ao vídeo de apresentação do OpenPlayer · 38 segundos](../../docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>Ver pastas e prévias de vídeos no navegador de mídia</summary>

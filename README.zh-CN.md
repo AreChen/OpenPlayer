@@ -47,9 +47,7 @@
 
 ## 看看 OpenPlayer
 
-[![OpenPlayer 正在播放《光年》，右侧展开了播放列表](docs/assets/readme/openplayer-film.webp)](docs/assets/readme/openplayer-film.mp4)
-
-[▶ 观看 OpenPlayer 介绍短片 · 38 秒](docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>展开查看资源浏览器与视频预览</summary>

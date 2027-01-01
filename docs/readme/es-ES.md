@@ -47,9 +47,7 @@ Empezamos por curiosidad. Queríamos aprender cómo funciona un reproductor y, e
 
 ## Descubre OpenPlayer
 
-[![OpenPlayer reproduce Light Years con la lista de reproducción abierta](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
-
-[▶ Ver el vídeo de presentación de OpenPlayer · 38 segundos](../../docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>Ver el explorador con carpetas y vistas previas de los vídeos</summary>

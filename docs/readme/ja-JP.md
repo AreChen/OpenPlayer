@@ -47,9 +47,7 @@
 
 ## OpenPlayer をのぞいてみよう
 
-[![OpenPlayer で「Light Years」を再生中。右側にプレイリストを表示](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
-
-[▶ OpenPlayer の紹介動画を見る · 38 秒](../../docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>フォルダーと動画のプレビューを表示</summary>

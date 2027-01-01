@@ -47,9 +47,7 @@ Anfangs wollten wir einfach herausfinden, wie ein Mediaplayer funktioniert. Beim
 
 ## Ein Blick in OpenPlayer
 
-[![OpenPlayer spielt „Light Years“ mit geöffneter Wiedergabeliste ab](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
-
-[▶ Den Kurzfilm über OpenPlayer ansehen · 38 Sekunden](../../docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>Ordner und Videovorschauen im Medienbrowser anzeigen</summary>

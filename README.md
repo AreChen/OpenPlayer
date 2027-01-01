@@ -47,9 +47,7 @@ We started OpenPlayer to learn how media players work. Along the way, we decided
 
 ## Inside OpenPlayer
 
-[![OpenPlayer playing Light Years with the playlist open](docs/assets/readme/openplayer-film.webp)](docs/assets/readme/openplayer-film.mp4)
-
-[▶ Watch the OpenPlayer short film · 38 seconds](docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>Browse folders with video previews</summary>

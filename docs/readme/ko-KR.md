@@ -47,9 +47,7 @@
 
 ## OpenPlayer 둘러보기
 
-[![오른쪽에 재생 목록이 열린 채로 Light Years를 재생 중인 OpenPlayer](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
-
-[▶ OpenPlayer 소개 영상 보기 · 38초](../../docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>폴더와 동영상 미리 보기 펼치기</summary>

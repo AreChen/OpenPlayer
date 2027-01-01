@@ -47,9 +47,7 @@ Au départ, on voulait comprendre comment fonctionne un lecteur multimédia. Au 
 
 ## Découvrez OpenPlayer
 
-[![OpenPlayer lit Light Years avec la liste de lecture ouverte](../../docs/assets/readme/openplayer-film.webp)](../../docs/assets/readme/openplayer-film.mp4)
-
-[▶ Voir le film de présentation d’OpenPlayer · 38 secondes](../../docs/assets/readme/openplayer-film.mp4)
+https://github.com/user-attachments/assets/82f2eb50-1d8f-4961-b49b-4460297fb987
 
 <details>
 <summary>Afficher les dossiers et les aperçus vidéo de l’explorateur</summary>
