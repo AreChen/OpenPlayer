@@ -1821,7 +1821,11 @@ impl PlayerView {
                         .children(self.titlebar_actions(cx)),
                 )
             })
-            .child(minimize)
+            // AppKit can't miniaturize a window in its native fullscreen Space.
+            .when(
+                !cfg!(target_os = "macos") || !window.is_fullscreen(),
+                |strip| strip.child(minimize),
+            )
             .child(
                 // Client-area hit testing keeps Windows from showing Snap Layout on hover.
                 caption_button(maximize_icon, maximize_label).on_click(cx.listener(
