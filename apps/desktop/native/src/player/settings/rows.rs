@@ -3,6 +3,7 @@ use super::{
     *,
 };
 use crate::player::player_view::controls::{Choice, ChoiceMenu, Skin, Toggle};
+use crate::player::player_view::controls::{NumberControl, Scale};
 use gpui::{AnyElement, KeyDownEvent};
 
 fn reset_button(button: Stateful<Div>, always: bool, p: Palette) -> Stateful<Div> {
@@ -135,6 +136,82 @@ impl PlayerView {
                 .width(if narrow { 168. } else { 196. })
                 .skin(skin)
                 .into_any_element()
+            }
+            Kind::Seek(i) => {
+                let tier = *i;
+                let key = crate::player::ui_state::SEEK_KEYS[*i];
+                let step = self.ui.seek_steps[*i];
+                let unit = ChoiceMenu::new(
+                    id,
+                    r.title.clone(),
+                    vec![
+                        Choice::new(self.ui.label("settings.playback.seconds")),
+                        Choice::new(self.ui.label("iconNames.frames")),
+                    ],
+                    usize::from(step.by_frames),
+                    (&self.ui, p),
+                    cx,
+                    move |v, index, window, cx| {
+                        let mut next = v.ui.seek_steps[tier];
+                        next.by_frames = index == 1;
+                        v.set_entry(&target, json!(next), window, cx);
+                    },
+                )
+                .width(if narrow { 82. } else { 106. });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w(px(if narrow { 202. } else { 328. }))
+                    .max_w_full()
+                    .child(
+                        NumberControl::new(
+                            item_id("step", key),
+                            r.title.clone(),
+                            step.amount().into(),
+                            Scale::new(1, step.max_amount().into(), 1).quadratic(),
+                        )
+                        .track(!narrow)
+                        .render(
+                            &self.preferences.number,
+                            p,
+                            cx,
+                            |v| Some(&mut v.preferences.number),
+                            move |v, n, cx| v.send(key, json!(step.with_amount(n as u16)), cx),
+                        ),
+                    )
+                    .child(unit)
+                    .into_any_element()
+            }
+            Kind::Percent(range) => {
+                let Target::Native(name) = target else {
+                    return div().into_any_element();
+                };
+                let current = r.current.as_i64().unwrap_or(i64::from(range.default)) as i32;
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(if narrow { 200. } else { 328. }))
+                    .max_w_full()
+                    .child(
+                        NumberControl::new(
+                            id,
+                            r.title.clone(),
+                            current,
+                            Scale::new(range.min.into(), range.max.into(), 1)
+                                .mark(range.default.into(), 2),
+                        )
+                        .increment(range.step)
+                        .suffix("%")
+                        .render(
+                            &self.preferences.number,
+                            p,
+                            cx,
+                            |v| Some(&mut v.preferences.number),
+                            move |v, n, cx| v.send(name, json!(n), cx),
+                        ),
+                    )
+                    .into_any_element()
             }
             Kind::Slider { name, min, max } => {
                 let name = *name;
@@ -334,6 +411,15 @@ impl PlayerView {
                         d.child(div().flex_none().size(px(5.)).rounded_full().bg(p.accent))
                     }),
             )
+            .when(r.target == Target::Native("browserAppend"), |d| {
+                d.child(
+                    div()
+                        .text_color(p.muted)
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .child(self.ui.label("settings.toolbar.browserAppendDescription")),
+                )
+            })
             .when(filter, |d| d.child(default_hint()));
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let label = label.when(r.target == Target::MediaAccess, |d| {
@@ -348,7 +434,12 @@ impl PlayerView {
             })
         });
         outer
-            .when_some(r.help.clone(), |el, text| tooltip(el, text, p))
+            .when_some(
+                r.help
+                    .clone()
+                    .filter(|_| r.target != Target::Native("browserAppend")),
+                |el, text| tooltip(el, text, p),
+            )
             .child(label)
             .children(reset)
             .child(self.entry_control(r, narrow, cx))
@@ -369,15 +460,24 @@ impl PlayerView {
                     Target::Plugin(owner, ..) => Some(owner),
                     _ => None,
                 },
-                matches!(r.target, Target::Mouse(_)),
+                matches!(
+                    r.target,
+                    Target::Mouse(_) | Target::Native("wheelSensitivity")
+                ),
                 matches!(r.target, Target::Native("incognito")),
                 r.key == "settings.access.mode",
+                matches!(r.target, Target::Native("browserAppend")),
             );
             if last != Some(group) {
                 let (glyph, name) = if let Some(owner) = &r.owner {
                     (
                         r.glyph.clone().unwrap_or_else(|| "plugin".into()),
                         owner.clone().into(),
+                    )
+                } else if group.5 {
+                    (
+                        "folder".into(),
+                        self.ui.label("settings.toolbar.browserTitle"),
                     )
                 } else if group.2 {
                     ("keyboard".into(), self.ui.label("settings.shortcuts.mouse"))

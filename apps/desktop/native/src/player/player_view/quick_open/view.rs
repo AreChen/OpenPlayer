@@ -273,10 +273,15 @@ impl PlayerView {
             };
         let action_label = self.ui.label(if folder_mode {
             "media.quickOpen.selectFolder"
+        } else if picker.mode == QuickOpenMode::AppendFiles {
+            "playlist.append"
         } else {
             "media.quickOpen.openSelected"
         });
-        let action = text_button("quick-open-selection", action_label, palette, true).px_4();
+        let split = picker.mode == QuickOpenMode::Open && !self.ui.browser_append;
+        let action = text_button("quick-open-selection", action_label, palette, true)
+            .px_4()
+            .when(split, |el| el.rounded_r_none());
         let action = if enabled {
             action
                 .cursor_pointer()
@@ -324,7 +329,7 @@ impl PlayerView {
                             ),
                         )
                     })
-                    .when(folder_mode, |el| {
+                    .when(folder_mode || folder_progress.is_some() || matches!(picker.visible_entries(),DirectoryEntries::Ready(entries) if picker.selected.indices().any(|i|entries.get(i).is_some_and(|e|e.kind==super::EntryKind::Folder))), |el| {
                         if let Some(found) = folder_progress {
                             return el.child(
                                 self.ui
@@ -380,8 +385,16 @@ impl PlayerView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .flex_none()
                     .child(cancel)
-                    .child(action),
+                    .when(self.ui.browser_append && picker.mode == QuickOpenMode::Open, |el| {
+                        let append = text_button("quick-append", self.ui.label("playlist.append"),palette,false);
+                        el.child(if enabled {
+                            append.cursor_pointer().on_click(cx.listener(|view,_,_,cx|view.submit_quick_selection(true,cx)))
+                        } else {append.opacity(0.42)})
+                    })
+                    .child(div().flex().items_center().child(action)
+                        .when(split,|d|d.child(self.quick_append_menu(enabled,cx)))) ,
             )
     }
 }

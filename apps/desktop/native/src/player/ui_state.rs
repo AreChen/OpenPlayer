@@ -10,6 +10,80 @@ use serde_json::Value;
 
 pub(super) const DEFAULT_MONITOR_OPACITY: f64 = 0.85;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PercentRange {
+    pub min: u16,
+    pub max: u16,
+    pub default: u16,
+    pub step: u32,
+}
+
+pub(super) const WHEEL_RANGE: PercentRange = PercentRange {
+    min: 25,
+    max: 200,
+    default: 100,
+    step: 5,
+};
+impl PercentRange {
+    pub fn contains(self, value: u64) -> bool {
+        (u64::from(self.min)..=u64::from(self.max)).contains(&value)
+    }
+}
+
+pub(super) const SEEK_KEYS: [&str; 3] = ["seekShort", "seekMedium", "seekLong"];
+pub(super) const DEFAULT_SEEKS: [SeekStep; 3] =
+    [SeekStep::new(5), SeekStep::new(30), SeekStep::new(60)];
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+pub(super) struct SeekStep {
+    pub seconds: u16,
+    pub frames: u16,
+    pub by_frames: bool,
+}
+
+impl Default for SeekStep {
+    fn default() -> Self {
+        Self::new(5)
+    }
+}
+impl SeekStep {
+    const fn new(seconds: u16) -> Self {
+        Self {
+            seconds,
+            frames: 1,
+            by_frames: false,
+        }
+    }
+    pub const MAX_FRAMES: u16 = 3600;
+    pub const MAX_SECONDS: u16 = 600;
+    pub fn valid(&self) -> bool {
+        (1..=Self::MAX_SECONDS).contains(&self.seconds)
+            && (1..=Self::MAX_FRAMES).contains(&self.frames)
+    }
+    pub fn amount(self) -> u16 {
+        if self.by_frames {
+            self.frames
+        } else {
+            self.seconds
+        }
+    }
+    pub fn max_amount(self) -> u16 {
+        if self.by_frames {
+            Self::MAX_FRAMES
+        } else {
+            Self::MAX_SECONDS
+        }
+    }
+    pub fn with_amount(mut self, amount: u16) -> Self {
+        if self.by_frames {
+            self.frames = amount;
+        } else {
+            self.seconds = amount;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UiState {
     pub(super) labels: Arc<Value>,
@@ -71,6 +145,9 @@ pub(crate) struct UiState {
     pub(super) quiet_keyboard: bool,
     pub(super) mouse: super::interaction::MouseBindings,
     pub(super) hide_delay: u64,
+    pub(super) seek_steps: [SeekStep; 3],
+    pub(super) wheel_sensitivity: u16,
+    pub(super) browser_append: bool,
     pub(super) timeline_preview: bool,
     pub(super) restore_queue: bool,
     #[cfg(windows)]
@@ -95,6 +172,19 @@ pub(crate) struct UiState {
 }
 
 impl UiState {
+    // Multi-frame jumps use the source rate. Audio and unknown rates keep
+    // the seconds preference for the same tier.
+    pub(super) fn seek_step(&self, tier: usize) -> f64 {
+        let step = self.seek_steps[tier];
+        if step.by_frames
+            && !self.audio_only
+            && let Some(fps) = self.fps.filter(|fps| fps.is_finite() && *fps > 0.)
+        {
+            return f64::from(step.frames) / fps;
+        }
+        f64::from(step.seconds)
+    }
+
     pub(super) fn queue_id(&self) -> Option<u64> {
         self.queue_ids.get(self.queue_index?).copied()
     }

@@ -107,6 +107,7 @@ impl WindowPreferences {
 
 #[derive(Default)]
 pub(in crate::player) struct PreferencesView {
+    pub(in crate::player) number: crate::player::player_view::controls::NumberState,
     pub window: Option<AnyWindowHandle>,
     pub opening: bool,
     pub placement: WindowPreferences,
@@ -122,6 +123,7 @@ pub(in crate::player) struct PreferencesView {
 impl PreferencesView {
     pub(in crate::player) fn closed(&mut self) {
         self.modified = false;
+        self.number = Default::default();
         self.index.take();
         self.undo = None;
         self.conflict = None;

@@ -378,8 +378,8 @@
       "restart": "처음부터 재생",
       "toggleShuffle": "무작위 재생 전환",
       "togglePlaylist": "재생 목록",
-      "seekBackward": "5초 뒤로",
-      "seekForward": "5초 앞으로",
+      "seekBackward": "뒤로 · 짧게 이동",
+      "seekForward": "앞으로 · 짧게 이동",
       "frameBackward": "이전 프레임",
       "frameForward": "다음 프레임",
       "volumeDown": "음량 줄이기",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "창을 항상 위에 표시",
       "openSettings": "설정",
       "performanceMonitor": "성능 모니터",
-      "fitWindowToVideo": "창을 영상에 맞추기"
+      "fitWindowToVideo": "창을 영상에 맞추기",
+      "seekMediumBackward": "뒤로 · 중간 이동",
+      "seekMediumForward": "앞으로 · 중간 이동",
+      "seekLongBackward": "뒤로 · 길게 이동",
+      "seekLongForward": "앞으로 · 길게 이동"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "다음으로 재생",
     "remove": "목록에서 제거",
     "dropToAppend": "여기에 놓아 재생 목록 끝에 추가",
-    "drag": "끌어서 순서 변경"
+    "drag": "끌어서 순서 변경",
+    "append": "재생 목록에 추가",
+    "privateSave": "비공개 재생이 포함된 재생 목록은 저장할 수 없습니다.",
+    "saveHint": "재생 목록 이름 지정, 저장 또는 전환"
   },
   "hardware": {
     "hardware": "HW",
@@ -895,7 +902,11 @@
       "emptyPlugins": "재생 버튼을 제공하는 플러그인이 없습니다.",
       "decode": "디코딩 모드",
       "description": "재생 막대에 표시할 버튼을 선택하세요. 창이 좁아지면 남는 버튼이 ‘기타 컨트롤’로 이동합니다.",
-      "manage": "재생 막대 맞춤 설정"
+      "manage": "재생 막대 맞춤 설정",
+      "playerTitle": "기본 플레이어 · 재생 막대",
+      "browserTitle": "미디어 탐색기 · 하단 작업",
+      "browserAppend": "‘재생 목록에 추가’ 버튼 따로 표시",
+      "browserAppendDescription": "재생을 중단하지 않고 선택한 파일을 목록 끝에 추가합니다. 이 옵션을 꺼도 ‘미디어 열기’에서 ‘선택 항목 열기’ 옆 화살표를 눌러 추가할 수 있습니다."
     },
     "appearance": {
       "title": "화면 구성",
@@ -964,7 +975,11 @@
       "alwaysShow": "항상 표시",
       "seconds": "초",
       "quietKeyboard": "방향키 사용 시 컨트롤 숨김 유지",
-      "quietKeyboardDescription": "좌우 키로 탐색하거나 상하 키로 음량을 조절해도 하단 컨트롤이 나타나지 않습니다"
+      "quietKeyboardDescription": "좌우 키로 탐색하거나 상하 키로 음량을 조절해도 하단 컨트롤이 나타나지 않습니다",
+      "seekShort": "짧게 이동",
+      "seekMedium": "중간 이동",
+      "seekLong": "길게 이동",
+      "seekHelp": "영상의 프레임 속도로 이동 시간을 계산합니다. 오디오 또는 프레임 속도를 알 수 없는 경우 저장한 초 단위를 사용합니다."
     },
     "shellPreview": {
       "verbEmpty": "탐색기에 OpenPlayer 항목이 없습니다.",
@@ -1021,12 +1036,14 @@
       "mouseOff": "없음",
       "mousePlayPause": "재생 / 일시 정지",
       "mouseFullscreen": "전체 화면",
-      "mouseRewind": "5초 뒤로",
-      "mouseAdvance": "5초 앞으로",
+      "mouseRewind": "뒤로",
+      "mouseAdvance": "앞으로",
       "mouseMenu": "상황에 맞는 메뉴",
       "mouseVolume": "음량",
       "mouseSeek": "탐색",
-      "change": "키보드 단축키 변경"
+      "change": "키보드 단축키 변경",
+      "wheelSensitivityDescription": "슬라이더를 움직이거나 백분율을 클릭하여 25~200 사이의 정수를 입력하세요. 기본값은 100%입니다.",
+      "wheelSensitivity": "휠 및 터치패드 감도"
     },
     "about": {
       "title": "정보",

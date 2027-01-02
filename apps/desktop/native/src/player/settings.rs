@@ -1,5 +1,6 @@
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod access;
+pub(super) mod control;
 mod entries;
 pub(super) mod layout_editor;
 mod navigation;

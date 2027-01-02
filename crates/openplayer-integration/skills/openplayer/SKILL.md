@@ -21,6 +21,15 @@ Use the OpenPlayer MCP server and the actual tool names exposed by the client. R
 3. Distinguish command acceptance from completion. For a background job, query status until success, cancellation or failure and report the outcome. Use cancellation when asked. Check existing results before retrying an export. For a schedule, preview the steps and timing before asking for confirmation to save. Treat system wake-up as a separate choice.
 4. For diagnostics, collect the smallest relevant state and error details. Omit user paths, signed URLs and credentials. If a required tool is unavailable, explain what is missing.
 
+## Desktop preferences (4.5.1+)
+
+With the requested player running, refresh discovery and call `player_settings` with only its `instanceId`. The live list provides stable keys, sections, labels, current values, defaults and allowed inputs. Use this list for new settings and platform differences. Pass the same instance ID in all examples below. Read one setting with just its key, add a value only on request, then read it again to verify. Never infer permission from a label, write raw preferences or bypass private playback. If a tool or key is missing, refresh discovery and report the limitation.
+
+- Set a jump with `{"key":"seekMedium","value":{"unit":"frames","amount":12}}` or `{"key":"seekShort","value":{"unit":"seconds","amount":5}}`. Each of seekShort, seekMedium and seekLong keeps its other unit. Multi-frame jumps use the source frame rate. Audio or unknown rates use the remembered seconds.
+- Use `{"key":"shortcut.seekMediumForward","value":"Ctrl+ArrowRight"}` to assign an available chord. Use null only to clear an explicitly requested binding. Do not displace a conflicting shortcut. Mouse actions use keys such as `mouse.wheel`. Read the integer limits for `wheelSensitivity` before setting it. The percentage applies to both wheel and touchpad.
+- Use `browserAppend` for the separate Add to playlist button in the Open media footer. When off, the action stays available next to Open selected. This does not change the main playback bar. Other examples include `controlsIdle`, `timelinePreview`, `monitorOpacity` and `restoreQueue`. Disabling restoreQueue clears the saved startup queue. Keep the privacy and access controls manual.
+- Continue using `setting_set` for playback values such as volume or speed, and dedicated theme, window and plugin tools for their own settings.
+
 ## Examples with a connected player
 
 - For a pause request call `player_state`, then `playback` with `{"action":"pause","mediaGeneration":7}` if the current generation is 7 and playback is active. Read state again to confirm. Use `queue_list` for ordered titles and `track_select` with the returned track ID and current generation for track changes.

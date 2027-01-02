@@ -12,18 +12,37 @@ struct Session {
 }
 
 impl Controller {
+    // A completed or explicitly stopped playlist still belongs to the user.
+    // Don't feed EOF back to mpv or start playback again on the next launch.
+    fn startup_snapshot(&self) -> Option<ResumePlayback> {
+        if self.control_blocked() || self.cleared_at == Some(self.ui.position) {
+            return None;
+        }
+        if self.queue_stopped || (self.ui.loaded && self.session.ended()) {
+            let entries = self.queue.entries();
+            let selected = self.queue.selected()?;
+            entries.get(selected)?;
+            if entries.iter().any(|m| m.network || !local(&m.source)) {
+                return None;
+            }
+            return Some(ResumePlayback {
+                paths: entries.iter().map(|m| m.source.clone()).collect(),
+                selected,
+                paused: true,
+                position: 0.,
+                private: false,
+            });
+        }
+        self.restart_snapshot()
+            .filter(|s| self.ui.loaded && !s.private && s.paths.len() == self.queue.entries().len())
+    }
+
     pub(in crate::player::controller) fn remember_last_queue(&mut self) {
         if !self.ui.restore_queue || self.control_blocked() || self.media_generation == 0 {
             return;
         }
         let value = self
-            .restart_snapshot()
-            .filter(|s| {
-                self.ui.loaded
-                    && !s.private
-                    && self.cleared_at != Some(self.ui.position)
-                    && s.paths.len() == self.queue.entries().len()
-            })
+            .startup_snapshot()
             .and_then(|playback| {
                 serde_json::to_string(&Session {
                     playback,
@@ -162,6 +181,43 @@ mod tests {
         app.action("clearHistory", serde_json::Value::Null)?;
         drop(app);
         assert!(new().preferences.last_queue()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn stopped_and_finished_queues_restore_paused_but_never_after_clear() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let new = || Controller::with_storage(dir.path().into(), vec![]);
+        let files: Vec<_> = ["a.mp4", "b.mp4"]
+            .map(|name| dir.path().join(name).to_string_lossy().into_owned())
+            .into();
+        std::fs::write(&files[1], b"")?;
+        for stopped in [true, false] {
+            let mut app = new();
+            app.dispatch("restoreQueue", serde_json::json!(true));
+            app.open_ordered(files.clone(), false)?;
+            app.open_index(1, false)?;
+            app.ui.loaded = true;
+            app.ui.position = 80.;
+            if stopped {
+                app.execute(PlaybackCommand::Stop)?;
+            } else {
+                app.session.observe_end(true, Repeat::Off, None);
+            }
+            assert!(app.restart_snapshot().is_none());
+            drop(app);
+            let mut restored = new();
+            restored.restore_last_queue()?;
+            assert!(restored.resume_paused);
+            assert_eq!(restored.queue.selected(), Some(1));
+            assert_eq!(restored.queue.entries().len(), 2);
+            assert_eq!(restored.pending_resume.unwrap_or(0.), 0.);
+            restored.ui.loaded = true;
+            restored.action("clearHistory", serde_json::Value::Null)?;
+            restored.execute(PlaybackCommand::Stop)?;
+            drop(restored);
+            assert!(new().preferences.last_queue()?.is_none());
+        }
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use gpui::{
 };
 use std::{collections::HashMap, ops::Range, time::Instant};
 
-const ROW: f32 = 36.;
+pub(super) const ROW: f32 = 36.;
 
 #[derive(Default)]
 pub(super) struct Reorder {

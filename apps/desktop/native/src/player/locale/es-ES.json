@@ -378,8 +378,8 @@
       "restart": "Reiniciar",
       "toggleShuffle": "Alternar reproducción aleatoria",
       "togglePlaylist": "Lista de reproducción",
-      "seekBackward": "Retroceder 5 segundos",
-      "seekForward": "Avanzar 5 segundos",
+      "seekBackward": "Retroceder · Salto corto",
+      "seekForward": "Avanzar · Salto corto",
       "frameBackward": "Fotograma anterior",
       "frameForward": "Fotograma siguiente",
       "volumeDown": "Bajar volumen",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "Mantener la ventana siempre encima",
       "openSettings": "Ajustes",
       "performanceMonitor": "Monitor de rendimiento",
-      "fitWindowToVideo": "Ajustar la ventana al vídeo"
+      "fitWindowToVideo": "Ajustar la ventana al vídeo",
+      "seekMediumBackward": "Retroceder · Salto medio",
+      "seekMediumForward": "Avanzar · Salto medio",
+      "seekLongBackward": "Retroceder · Salto largo",
+      "seekLongForward": "Avanzar · Salto largo"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "Reproducir después",
     "remove": "Quitar de la lista",
     "dropToAppend": "Suelta para añadir al final de la lista",
-    "drag": "Arrastrar para reordenar"
+    "drag": "Arrastrar para reordenar",
+    "append": "Añadir a la lista",
+    "privateSave": "Esta lista incluye reproducción privada y no se puede guardar.",
+    "saveHint": "Nombrar, guardar o cambiar listas"
   },
   "hardware": {
     "hardware": "HW",
@@ -895,7 +902,11 @@
       "emptyPlugins": "Ningún plugin aporta botones de reproducción.",
       "decode": "Modo de decodificación",
       "description": "Elige los botones que se muestran en la barra de reproducción. Los botones adicionales pasan a Más controles cuando la ventana se estrecha.",
-      "manage": "Personalizar la barra de reproducción"
+      "manage": "Personalizar la barra de reproducción",
+      "playerTitle": "Reproductor · Barra de reproducción",
+      "browserTitle": "Explorador multimedia · Barra inferior",
+      "browserAppend": "Mostrar «Añadir a la lista» como botón independiente",
+      "browserAppendDescription": "Añade la selección al final de la lista sin interrumpir la reproducción. Si se desactiva, usa la flecha junto a «Abrir los seleccionados» en «Abrir contenido multimedia»."
     },
     "appearance": {
       "title": "Apariencia",
@@ -964,7 +975,11 @@
       "alwaysShow": "Mostrar siempre",
       "seconds": "s",
       "quietKeyboard": "Mantener los controles ocultos al usar las flechas",
-      "quietKeyboardDescription": "Los saltos a izquierda/derecha y el volumen arriba/abajo no despiertan los controles inferiores"
+      "quietKeyboardDescription": "Los saltos a izquierda/derecha y el volumen arriba/abajo no despiertan los controles inferiores",
+      "seekShort": "Salto corto",
+      "seekMedium": "Salto medio",
+      "seekLong": "Salto largo",
+      "seekHelp": "Los saltos usan los fotogramas por segundo del vídeo. Con audio o frecuencia desconocida se usan los segundos guardados."
     },
     "shellPreview": {
       "verbEmpty": "El Explorador no muestra opciones de OpenPlayer.",
@@ -1021,12 +1036,14 @@
       "mouseOff": "Ninguno",
       "mousePlayPause": "Reproducir / Pausar",
       "mouseFullscreen": "Pantalla completa",
-      "mouseRewind": "Retroceder 5 segundos",
-      "mouseAdvance": "Avanzar 5 segundos",
+      "mouseRewind": "Retroceder",
+      "mouseAdvance": "Avanzar",
       "mouseMenu": "Menú contextual",
       "mouseVolume": "Volumen",
       "mouseSeek": "Salto",
-      "change": "Cambiar atajo de teclado"
+      "change": "Cambiar atajo de teclado",
+      "wheelSensitivityDescription": "Arrastra el control o pulsa el porcentaje para introducir un número entero entre 25 y 200. El valor predeterminado es 100 %.",
+      "wheelSensitivity": "Sensibilidad de rueda y panel táctil"
     },
     "about": {
       "title": "Acerca de",

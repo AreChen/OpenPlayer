@@ -361,7 +361,7 @@ impl PlayerView {
             )
         } else {
             (
-                "settings.nav.toolbar",
+                "settings.toolbar.playerTitle",
                 "settings.toolbar.description",
                 "resetPlaybackBar",
             )
@@ -376,7 +376,9 @@ impl PlayerView {
                     || section.choices.iter().any(|item| item.anchor.is_some())
             })
             || self.search_anchor(title).is_some()
-            || (!menu && self.search_anchor("settings.toolbar.native").is_some());
+            || (!menu
+                && (self.search_anchor("settings.toolbar.native").is_some()
+                    || self.search_anchor("settings.nav.toolbar").is_some()));
         let mut page = div()
             .flex()
             .flex_col()

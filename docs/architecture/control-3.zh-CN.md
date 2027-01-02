@@ -22,6 +22,16 @@ Windows 正式安装版通过资源管理器启动独立窗口。助手退出后
 3. 将 `instanceId` 放在工具参数的最外层。多个实例同时运行时必须明确指定目标。过期 ID 会返回错误。播放前用 `player_state` 读取当前实例的 `mediaGeneration`，再用 `playback` 的 `pause`、`play` 或 `stop` 暂停、恢复或停止媒体。
 4. `player_close` 关闭指定播放器，可附带 `mediaGeneration` 避免误关已切换的视频。录制、录制收尾或导出未完成时拒绝关闭。返回 `closed: true` 表示该实例的控制会话已退出。共享的设置、历史和插件安装仍属于同一个用户配置目录。
 
+### 桌面设置
+
+4.5.1 起，运行中的播放器提供 `player_settings`。启动后刷新工具列表。只传目标窗口的 `instanceId` 可获取可控项，带上 `key` 查询单项，再带上 `value` 修改该项。修改后再次查询核对。下列示例省略窗口 ID。
+
+- `{"key":"seekMedium","value":{"unit":"frames","amount":12}}` 将中跳设为 12 帧。seekShort、seekMedium、seekLong 可分别按秒或帧设置。
+- `{"key":"wheelSensitivity","value":125}` 同时调整滚轮与触控板灵敏度。可在返回的范围内使用任意整数百分比。为 `shortcut.seekMediumForward` 绑定快捷键时，应使用未占用的组合，如 `Ctrl+ArrowRight`。冲突时拒绝覆盖。
+- `browserAppend` 控制「打开媒体」窗口底部的独立添加按钮，关闭后仍可从「打开所选」旁的箭头添加，不影响主播放栏。关闭 `restoreQueue` 也会清除上次启动列表。
+
+默认值、范围和选项来自原生设置行。通用接口不暴露无痕、沙盒权限、凭据、设备标识、系统注册或插件数据。主题和插件继续使用专用工具，原有 `setting_set` 仍可调整音量等播放参数。
+
 ### 性能监视器
 
 从 4.5.0 起，`player_state.monitorOpacity` 返回监视器的背景不透明度。向 `setting_set` 传入 `{"key":"monitorOpacity","value":0.85}` 可还原默认值。该设置只调整监视器背景，文字、播放栏和其他面板的不透明度保持不变。

@@ -54,6 +54,8 @@ pub(super) enum Kind {
     Switch,
     Options(Vec<OptionItem>),
     Shortcut,
+    Seek(usize),
+    Percent(crate::player::ui_state::PercentRange),
     Slider {
         name: &'static str,
         min: f64,
@@ -82,6 +84,22 @@ pub(super) struct Entry {
 impl Entry {
     pub fn display(&self, value: &Value, ui: &UiState) -> SharedString {
         match &self.kind {
+            Kind::Percent(_) => format!("{value}%").into(),
+            Kind::Seek(_) => {
+                let step =
+                    serde_json::from_value::<crate::player::ui_state::SeekStep>(value.clone())
+                        .unwrap_or_default();
+                format!(
+                    "{} {}",
+                    step.amount(),
+                    ui.label(if step.by_frames {
+                        "iconNames.frames"
+                    } else {
+                        "settings.playback.seconds"
+                    })
+                )
+                .into()
+            }
             Kind::Switch => ui.label(if value.as_bool() == Some(true) {
                 "preferences.on"
             } else {
@@ -169,6 +187,9 @@ impl Entry {
     ) -> Self {
         let title = ui.label(key);
         let help_key = match key {
+            "settings.playback.seekShort"
+            | "settings.playback.seekMedium"
+            | "settings.playback.seekLong" => "settings.playback.seekHelp".into(),
             "design.remember" => "design.rememberHint".into(),
             "settings.playback.controlsIdle" => "preferences.hideHelp".into(),
             "settings.menu.playerTitle" => "settings.menu.description".into(),
@@ -339,7 +360,9 @@ impl PlayerView {
         use Kind::*;
         use Section::*;
         let ui = &self.ui;
-        let mut rows = Vec::new();
+        let mut rows = shared_entries(ui);
+        // The remaining controls use local actions, separate authorization or
+        // dedicated tools. Never enumerate devices or plugins for AI preferences.
         let mut native = |section, key: &str, cmd, current, default, kind| {
             rows.push(Entry::new(
                 ui,
@@ -351,27 +374,6 @@ impl PlayerView {
                 kind,
             ));
         };
-        native(
-            Appearance,
-            "settings.appearance.language",
-            "language",
-            json!(ui.language),
-            json!("system"),
-            Options(
-                ui.languages
-                    .iter()
-                    .map(|l| OptionItem::new(json!(l.id), l.label.clone()))
-                    .collect(),
-            ),
-        );
-        native(
-            Appearance,
-            "design.remember",
-            "rememberLayout",
-            json!(ui.layout.enabled),
-            json!(false),
-            Switch,
-        );
         let mut theme = ui.choice.clone();
         let standard = catalog::Choice::default();
         theme.icons = None;
@@ -409,71 +411,6 @@ impl PlayerView {
             Value::Null,
             Detail,
         );
-        for (i, (name, opacity)) in [
-            ("titlebarOpacity", ui.titlebar_opacity),
-            ("transportOpacity", ui.transport_opacity),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            native(
-                Appearance,
-                &format!("settings.appearance.{name}"),
-                name,
-                json!(ui.opacity_custom[i].then_some(opacity)),
-                Value::Null,
-                Slider {
-                    name,
-                    min: 0.,
-                    max: 1.,
-                },
-            );
-        }
-        native(
-            Appearance,
-            "design.panelOpacity",
-            "panelOpacity",
-            json!(ui.choice.panel_opacity),
-            Value::Null,
-            Slider {
-                name: "panelOpacity",
-                min: 0.,
-                max: 1.,
-            },
-        );
-        native(
-            Appearance,
-            "design.monitorOpacity",
-            "monitorOpacity",
-            json!(ui.monitor_opacity),
-            json!(crate::player::ui_state::DEFAULT_MONITOR_OPACITY),
-            Slider {
-                name: "monitorOpacity",
-                min: 0.,
-                max: 1.,
-            },
-        );
-        let delays = HIDE_DELAYS
-            .iter()
-            .map(|&delay| {
-                let title = if delay == 0 {
-                    ui.label("settings.playback.alwaysShow")
-                } else {
-                    format!("{} {}", delay, ui.label("settings.playback.seconds")).into()
-                };
-                let mut item = OptionItem::new(json!(delay), title);
-                item.icon = Some("schedule");
-                item
-            })
-            .collect();
-        native(
-            Playback,
-            "settings.playback.controlsIdle",
-            "controlsIdle",
-            json!(ui.hide_delay),
-            json!(3),
-            Options(delays),
-        );
         #[cfg(windows)]
         {
             let mut devices = vec![OptionItem::new(json!(""), ui.label("playbackGpu.auto"))];
@@ -495,42 +432,15 @@ impl PlayerView {
                 json!(""),
                 Options(devices),
             );
-            if super::super::video_devices::has_vulkan_renderer() {
-                native(
-                    Playback,
-                    "playbackGpu.renderer",
-                    "windowsVulkanRenderer",
-                    json!(ui.vulkan_renderer),
-                    json!(false),
-                    Switch,
-                );
-            }
-            native(
-                Playback,
-                "playbackGpu.vulkan",
-                "windowsVulkanVideo",
-                json!(ui.vulkan_video),
-                json!(false),
-                Switch,
-            );
         }
-        for (id, flag, initial) in [
-            ("timelinePreview", ui.timeline_preview, true),
-            ("restoreQueue", ui.restore_queue, false),
-            #[cfg(target_os = "linux")]
-            ("highPrecisionColor", ui.high_precision_color, false),
-            ("quietKeyboard", ui.quiet_keyboard, false),
-            ("incognito", ui.incognito, false),
-        ] {
-            native(
-                Playback,
-                &format!("settings.playback.{id}"),
-                id,
-                json!(flag),
-                json!(initial),
-                Switch,
-            );
-        }
+        native(
+            Playback,
+            "settings.playback.incognito",
+            "incognito",
+            json!(ui.incognito),
+            json!(false),
+            Switch,
+        );
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         rows.push(Entry::new(
             ui,
@@ -558,27 +468,9 @@ impl PlayerView {
                 Detail,
             ));
         }
-        for gesture in Gesture::ALL {
-            let key = |action| format!("settings.shortcuts.mouse{action:?}");
-            let actions = gesture
-                .actions()
-                .iter()
-                .map(|a| OptionItem::new(json!(a), ui.label(&key(a))))
-                .collect();
-            rows.push(Entry::new(
-                ui,
-                Shortcuts,
-                &format!("settings.shortcuts.mouse{gesture:?}"),
-                Target::Mouse(gesture),
-                json!(ui.mouse.get(gesture)),
-                json!(MouseBindings::default().get(gesture)),
-                Options(actions),
-            ));
-        }
         rows.extend(
-            ui.shortcut_rows
+            self.plugin_shortcuts()
                 .iter()
-                .chain(self.plugin_shortcuts().iter())
                 .map(|s| Entry::shortcut(ui, s)),
         );
         #[cfg(windows)]
@@ -657,6 +549,194 @@ impl PlayerView {
         }));
         rows
     }
+}
+
+/// Standard, non-sensitive settings shared by the UI and live AI discovery.
+/// Register new preferences here only when safe to read and change remotely.
+pub(super) fn shared_entries(ui: &UiState) -> Vec<Entry> {
+    use Kind::*;
+    use Section::*;
+    let mut rows = Vec::new();
+    let mut native = |section, key: &str, cmd, current, default, kind| {
+        rows.push(Entry::new(
+            ui,
+            section,
+            key,
+            Target::Native(cmd),
+            current,
+            default,
+            kind,
+        ));
+    };
+    native(
+        Appearance,
+        "settings.appearance.language",
+        "language",
+        json!(ui.language),
+        json!("system"),
+        Options(
+            ui.languages
+                .iter()
+                .map(|l| OptionItem::new(json!(l.id), l.label.clone()))
+                .collect(),
+        ),
+    );
+    native(
+        Appearance,
+        "design.remember",
+        "rememberLayout",
+        json!(ui.layout.enabled),
+        json!(false),
+        Switch,
+    );
+    for (i, (name, opacity)) in [
+        ("titlebarOpacity", ui.titlebar_opacity),
+        ("transportOpacity", ui.transport_opacity),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        native(
+            Appearance,
+            &format!("settings.appearance.{name}"),
+            name,
+            json!(ui.opacity_custom[i].then_some(opacity)),
+            Value::Null,
+            Slider {
+                name,
+                min: 0.,
+                max: 1.,
+            },
+        );
+    }
+    native(
+        Appearance,
+        "design.panelOpacity",
+        "panelOpacity",
+        json!(ui.choice.panel_opacity),
+        Value::Null,
+        Slider {
+            name: "panelOpacity",
+            min: 0.,
+            max: 1.,
+        },
+    );
+    native(
+        Appearance,
+        "design.monitorOpacity",
+        "monitorOpacity",
+        json!(ui.monitor_opacity),
+        json!(crate::player::ui_state::DEFAULT_MONITOR_OPACITY),
+        Slider {
+            name: "monitorOpacity",
+            min: 0.,
+            max: 1.,
+        },
+    );
+    let delays = HIDE_DELAYS
+        .iter()
+        .map(|&delay| {
+            let title = if delay == 0 {
+                ui.label("settings.playback.alwaysShow")
+            } else {
+                format!("{} {}", delay, ui.label("settings.playback.seconds")).into()
+            };
+            let mut item = OptionItem::new(json!(delay), title);
+            item.icon = Some("schedule");
+            item
+        })
+        .collect();
+    native(
+        Playback,
+        "settings.playback.controlsIdle",
+        "controlsIdle",
+        json!(ui.hide_delay),
+        json!(3),
+        Options(delays),
+    );
+    for (i, key) in crate::player::ui_state::SEEK_KEYS.into_iter().enumerate() {
+        native(
+            Playback,
+            &format!("settings.playback.{key}"),
+            key,
+            json!(ui.seek_steps[i]),
+            json!(crate::player::ui_state::DEFAULT_SEEKS[i]),
+            Seek(i),
+        );
+    }
+    native(
+        Toolbar,
+        "settings.toolbar.browserAppend",
+        "browserAppend",
+        json!(ui.browser_append),
+        json!(false),
+        Switch,
+    );
+    #[cfg(windows)]
+    {
+        if super::super::video_devices::has_vulkan_renderer() {
+            native(
+                Playback,
+                "playbackGpu.renderer",
+                "windowsVulkanRenderer",
+                json!(ui.vulkan_renderer),
+                json!(false),
+                Switch,
+            );
+        }
+        native(
+            Playback,
+            "playbackGpu.vulkan",
+            "windowsVulkanVideo",
+            json!(ui.vulkan_video),
+            json!(false),
+            Switch,
+        );
+    }
+    for (id, flag, initial) in [
+        ("timelinePreview", ui.timeline_preview, true),
+        ("restoreQueue", ui.restore_queue, false),
+        #[cfg(target_os = "linux")]
+        ("highPrecisionColor", ui.high_precision_color, false),
+        ("quietKeyboard", ui.quiet_keyboard, false),
+    ] {
+        native(
+            Playback,
+            &format!("settings.playback.{id}"),
+            id,
+            json!(flag),
+            json!(initial),
+            Switch,
+        );
+    }
+    for gesture in Gesture::ALL {
+        let key = |action| format!("settings.shortcuts.mouse{action:?}");
+        let actions = gesture
+            .actions()
+            .iter()
+            .map(|a| OptionItem::new(json!(a), ui.label(&key(a))))
+            .collect();
+        rows.push(Entry::new(
+            ui,
+            Shortcuts,
+            &format!("settings.shortcuts.mouse{gesture:?}"),
+            Target::Mouse(gesture),
+            json!(ui.mouse.get(gesture)),
+            json!(MouseBindings::default().get(gesture)),
+            Options(actions),
+        ));
+    }
+    rows.push(Entry::new(
+        ui,
+        Shortcuts,
+        "settings.shortcuts.wheelSensitivity",
+        Target::Native("wheelSensitivity"),
+        json!(ui.wheel_sensitivity),
+        json!(crate::player::ui_state::WHEEL_RANGE.default),
+        Kind::Percent(crate::player::ui_state::WHEEL_RANGE),
+    ));
+    rows.extend(ui.shortcut_rows.iter().map(|s| Entry::shortcut(ui, s)));
+    rows
 }
 
 pub(super) struct Undo {

@@ -378,8 +378,8 @@
       "restart": "Restart",
       "toggleShuffle": "Toggle shuffle",
       "togglePlaylist": "Playlist",
-      "seekBackward": "Back 5 Seconds",
-      "seekForward": "Forward 5 Seconds",
+      "seekBackward": "Back · Short jump",
+      "seekForward": "Forward · Short jump",
       "frameBackward": "Previous Frame",
       "frameForward": "Next Frame",
       "volumeDown": "Volume Down",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "Keep Window on Top",
       "openSettings": "Settings",
       "performanceMonitor": "Performance Monitor",
-      "fitWindowToVideo": "Fit Window to Video"
+      "fitWindowToVideo": "Fit Window to Video",
+      "seekMediumBackward": "Back · Medium jump",
+      "seekMediumForward": "Forward · Medium jump",
+      "seekLongBackward": "Back · Long jump",
+      "seekLongForward": "Forward · Long jump"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "Play next",
     "remove": "Remove from playlist",
     "dropToAppend": "Drop to add to the end of the playlist",
-    "drag": "Drag to reorder"
+    "drag": "Drag to reorder",
+    "append": "Add to playlist",
+    "privateSave": "This playlist includes private activity and can’t be saved.",
+    "saveHint": "Name, save or switch playlists"
   },
   "hardware": {
     "hardware": "HW",
@@ -895,7 +902,11 @@
       "emptyPlugins": "No plugins provide playback buttons.",
       "decode": "Decoding mode",
       "description": "Choose the buttons shown on the playback bar. Extra buttons move into More controls as the window narrows.",
-      "manage": "Customize playback bar"
+      "manage": "Customize playback bar",
+      "playerTitle": "Main player · Playback bar",
+      "browserTitle": "Media browser · Footer",
+      "browserAppend": "Show a separate “Add to playlist” button",
+      "browserAppendDescription": "Add selected files to the end of the playlist without interrupting playback. When off, use the arrow next to “Open selected” in the Open media window."
     },
     "appearance": {
       "title": "Appearance",
@@ -964,7 +975,11 @@
       "alwaysShow": "Always show",
       "seconds": "s",
       "quietKeyboard": "Keep controls hidden when using arrow keys",
-      "quietKeyboardDescription": "Left/right seeking and up/down volume do not wake the bottom controls"
+      "quietKeyboardDescription": "Left/right seeking and up/down volume do not wake the bottom controls",
+      "seekShort": "Short jump",
+      "seekMedium": "Medium jump",
+      "seekLong": "Long jump",
+      "seekHelp": "Frame jumps use the video frame rate. For audio or unknown frame rates, the saved seconds apply."
     },
     "shellPreview": {
       "verbEmpty": "No OpenPlayer commands in File Explorer.",
@@ -1021,12 +1036,14 @@
       "mouseOff": "None",
       "mousePlayPause": "Play / Pause",
       "mouseFullscreen": "Fullscreen",
-      "mouseRewind": "Back 5 seconds",
-      "mouseAdvance": "Forward 5 seconds",
+      "mouseRewind": "Back",
+      "mouseAdvance": "Forward",
       "mouseMenu": "Context menu",
       "mouseVolume": "Volume",
       "mouseSeek": "Seek",
-      "change": "Change keyboard shortcut"
+      "change": "Change keyboard shortcut",
+      "wheelSensitivityDescription": "Drag the slider or click the percentage to enter a whole number from 25 to 200. The default is 100%.",
+      "wheelSensitivity": "Wheel and touchpad sensitivity"
     },
     "about": {
       "title": "About",

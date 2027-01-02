@@ -20,6 +20,16 @@ Regular Windows installations use Explorer to open an independent player. Playba
 3. Pass `instanceId` as a top-level tool argument. Multiple instances require an explicit choice. Expired IDs are rejected. Read `mediaGeneration` using `player_state` on that instance before calling `playback` with `pause`, `play` or `stop`.
 4. Use `player_close` to exit the target instance. Optionally include `mediaGeneration` to guard against a changed video. Active recordings, recording finalization and pending exports block closure. A `closed: true` reply confirms the control session has exited. Preferences, history and installed plugins remain shared within the profile.
 
+### Desktop preferences
+
+On 4.5.1 and later the running desktop advertises `player_settings`. Refresh tool discovery after launch. Pass the chosen `instanceId` alone for the supported settings, with `key` for one description, or with both `key` and `value` to change one setting. Read it again to verify. Example inputs below omit the instance ID.
+
+- `{"key":"seekMedium","value":{"unit":"frames","amount":12}}` changes one jump. Use seconds or frames independently for seekShort, seekMedium and seekLong.
+- `{"key":"wheelSensitivity","value":125}` changes both wheel and touchpad sensitivity. Use any whole percentage within the returned limits. Use `shortcut.seekMediumForward` with an unused chord such as `Ctrl+ArrowRight`. Conflicts are rejected.
+- `browserAppend` shows a dedicated Add to playlist button in the media browser footer. When off, use the arrow next to Open selected. The main playback bar is unaffected. Disabling `restoreQueue` also clears the saved startup list.
+
+The shared preference rows supply defaults and constraints. This tool excludes private playback, sandbox policy, credentials, device identifiers, system registration and plugin data. Theme and plugin operations keep their own tools. The original `setting_set` still handles playback values.
+
 ### Performance monitor
 
 Starting in 4.5.0, read the background opacity from `player_state.monitorOpacity`. Use `setting_set` with `{"key":"monitorOpacity","value":0.85}` to restore the default. Only the monitor background changes. The text, playback bar and other panels keep their opacity.

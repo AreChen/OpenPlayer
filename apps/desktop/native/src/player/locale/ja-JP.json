@@ -378,8 +378,8 @@
       "restart": "最初から再生",
       "toggleShuffle": "シャッフル再生を切り替え",
       "togglePlaylist": "プレイリスト",
-      "seekBackward": "5 秒戻る",
-      "seekForward": "5 秒進む",
+      "seekBackward": "戻る · 短くスキップ",
+      "seekForward": "進む · 短くスキップ",
       "frameBackward": "前のフレーム",
       "frameForward": "次のフレーム",
       "volumeDown": "音量を下げる",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "常に最前面に表示",
       "openSettings": "設定",
       "performanceMonitor": "パフォーマンスモニター",
-      "fitWindowToVideo": "ウィンドウを映像に合わせる"
+      "fitWindowToVideo": "ウィンドウを映像に合わせる",
+      "seekMediumBackward": "戻る · 中くらいのスキップ",
+      "seekMediumForward": "進む · 中くらいのスキップ",
+      "seekLongBackward": "戻る · 長くスキップ",
+      "seekLongForward": "進む · 長くスキップ"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "次に再生する",
     "remove": "リストから削除",
     "dropToAppend": "ドロップしてプレイリストの末尾に追加",
-    "drag": "ドラッグして並べ替え"
+    "drag": "ドラッグして並べ替え",
+    "append": "プレイリストに追加",
+    "privateSave": "プライベート再生を含むため保存できません。",
+    "saveHint": "プレイリストの名前付け、保存、切り替え"
   },
   "hardware": {
     "hardware": "HW",
@@ -895,7 +902,11 @@
       "emptyPlugins": "再生ボタンを提供するプラグインはありません。",
       "decode": "デコードモード",
       "description": "再生バーに表示するボタンを選択します。ウィンドウが狭くなると、収まらないボタンは「その他の操作」に移ります。",
-      "manage": "再生バーをカスタマイズ"
+      "manage": "再生バーをカスタマイズ",
+      "playerTitle": "メインプレーヤー · 再生バー",
+      "browserTitle": "メディアブラウザー · 下部の操作",
+      "browserAppend": "「プレイリストに追加」ボタンを個別に表示",
+      "browserAppendDescription": "再生を止めずに選択したファイルをリストの末尾に追加します。オフの場合も「メディアを開く」の「選択項目を開く」横の矢印から追加できます。"
     },
     "appearance": {
       "title": "外観",
@@ -964,7 +975,11 @@
       "alwaysShow": "常に表示",
       "seconds": "秒",
       "quietKeyboard": "矢印キーの操作時はコントロールを表示しない",
-      "quietKeyboardDescription": "左右キーのシークや上下キーの音量調整で下部の操作バーを表示しません"
+      "quietKeyboardDescription": "左右キーのシークや上下キーの音量調整で下部の操作バーを表示しません",
+      "seekShort": "短くスキップ",
+      "seekMedium": "中くらいのスキップ",
+      "seekLong": "長くスキップ",
+      "seekHelp": "映像のフレームレートから時間を計算します。音声のみの場合やフレームレートが不明な場合は保存した秒数を使います。"
     },
     "shellPreview": {
       "verbEmpty": "エクスプローラーに OpenPlayer の項目はありません。",
@@ -1021,12 +1036,14 @@
       "mouseOff": "なし",
       "mousePlayPause": "再生 / 一時停止",
       "mouseFullscreen": "全画面表示",
-      "mouseRewind": "5 秒戻る",
-      "mouseAdvance": "5 秒進む",
+      "mouseRewind": "戻る",
+      "mouseAdvance": "進む",
       "mouseMenu": "右クリックメニュー",
       "mouseVolume": "音量",
       "mouseSeek": "シーク",
-      "change": "キーボードショートカットを変更"
+      "change": "キーボードショートカットを変更",
+      "wheelSensitivityDescription": "スライダーを動かすか、パーセント表示をクリックして 25～200 の整数を入力します。初期値は 100% です。",
+      "wheelSensitivity": "ホイールとタッチパッドの感度"
     },
     "about": {
       "title": "このアプリについて",

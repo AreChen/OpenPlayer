@@ -45,7 +45,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(windows)]
 use gpui::WindowControlArea;
 use gpui::{
     AnyWindowHandle, App, Context, DispatchPhase, Div, ExternalPaths, FocusHandle, FontWeight,
@@ -181,6 +180,7 @@ pub(super) struct PlayerView {
     pub(super) reduced_motion: bool,
     sample_task: Option<Task<()>>,
     key_seek_timer: Option<Task<()>>,
+    wheel_steps: input::WheelSteps,
     held_seek_key: Option<String>,
     sample_until: Instant,
     transport_tick: Option<Task<()>>,
@@ -213,6 +213,7 @@ pub(super) struct PlayerView {
     video_error: Option<String>,
     fields: fields::PlayerFields,
     pub(super) playlist_ui: super::panels::PlaylistUi,
+    pub(super) playlist_focus: FocusHandle,
     saved_picker: Option<saved::Picker>,
     pub(super) update_status: UpdateStatus,
     pub(super) major_upgrade: Option<crate::updater::Update>,
@@ -431,6 +432,7 @@ impl PlayerView {
             reduced_motion: cx.reduce_motion(),
             sample_task: None,
             key_seek_timer: None,
+            wheel_steps: Default::default(),
             held_seek_key: None,
             sample_until: now + SETTLE_TIME,
             transport_tick: None,
@@ -464,6 +466,7 @@ impl PlayerView {
             guest_frames: Default::default(),
             video_error: None,
             playlist_ui: Default::default(),
+            playlist_focus: cx.focus_handle(),
             saved_picker: None,
             update_status: UpdateStatus::default(),
             major_upgrade: None,
@@ -1228,7 +1231,11 @@ impl PlayerView {
         }
     }
 
-    fn open_quick_media_properties(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+    pub(in crate::player) fn open_quick_media_properties(
+        &mut self,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         self.exit_quick_address();
         self.restore_quick_focus = true;
         let title = path
@@ -1775,7 +1782,9 @@ impl PlayerView {
 
     fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette;
-        let (maximize_icon, maximize_label) = if window.is_maximized() {
+        let (maximize_icon, maximize_label) = if window.is_fullscreen() {
+            ("exitFullscreen", "controls.exitFullscreen")
+        } else if window.is_maximized() {
             ("restore", "controls.restore")
         } else {
             ("maximize", "controls.maximizeWindow")
@@ -1784,34 +1793,43 @@ impl PlayerView {
             |name, label| tooltip(caption(name, palette), self.ui.label(label), palette);
         let minimize = caption_button("minimize", "controls.minimize");
         let close = caption_button("close", "controls.close");
-        #[cfg(windows)]
-        let (minimize, close) = (
-            minimize.window_control_area(WindowControlArea::Min),
-            close.window_control_area(WindowControlArea::Close),
-        );
-        #[cfg(unix)]
-        let (minimize, close) = (
-            minimize.on_click(|_, window, _| window.minimize_window()),
-            close.on_click(cx.listener(|v, _, window, cx| {
-                if v.may_close_after_exports(window, cx) {
-                    window.remove_window();
-                }
-            })),
-        );
-        caption_strip(palette, 10., window)
-            .child(
-                div()
-                    .id("titlebar-actions")
-                    .flex()
-                    .max_w((window.viewport_size().width - px(184.)).max(px(0.)))
-                    .overflow_x_scroll()
-                    .children(self.titlebar_actions(cx)),
+        // GPUI skips non-client hit testing in Windows fullscreen, so those
+        // caption buttons must handle ordinary clicks there too.
+        let (minimize, close) = if cfg!(windows) && !window.is_fullscreen() {
+            (
+                minimize.window_control_area(WindowControlArea::Min),
+                close.window_control_area(WindowControlArea::Close),
             )
+        } else {
+            (
+                minimize.on_click(|_, window, _| window.minimize_window()),
+                close.on_click(cx.listener(|v, _, window, cx| {
+                    if v.may_close_after_exports(window, cx) {
+                        window.remove_window();
+                    }
+                })),
+            )
+        };
+        caption_strip(palette, 10., window)
+            .when(!window.is_fullscreen(), |strip| {
+                strip.child(
+                    div()
+                        .id("titlebar-actions")
+                        .flex()
+                        .max_w((window.viewport_size().width - px(184.)).max(px(0.)))
+                        .overflow_x_scroll()
+                        .children(self.titlebar_actions(cx)),
+                )
+            })
             .child(minimize)
             .child(
                 // Client-area hit testing keeps Windows from showing Snap Layout on hover.
                 caption_button(maximize_icon, maximize_label).on_click(cx.listener(
-                    |v, _, window, _| {
+                    |v, _, window, cx| {
+                        if window.is_fullscreen() {
+                            v.toggle_fullscreen(window, cx);
+                            return;
+                        }
                         v.layout_changed.set(true);
                         #[cfg(unix)]
                         window.zoom_window();
@@ -2302,29 +2320,28 @@ impl Render for PlayerView {
         }
         if chrome.is_mounted() {
             let target = chrome.target();
-            let controls =
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(target.alpha().clamp(0., 1.))
-                    .when(!window.is_fullscreen(), |el| {
-                        el.child(self.titlebar(window, cx).id("player-titlebar").on_hover(
-                            cx.listener(|view, over, _, cx| {
-                                view.over_controls[0] = *over;
+            let controls = div()
+                .absolute()
+                .inset_0()
+                .opacity(target.alpha().clamp(0., 1.))
+                .child(
+                    self.titlebar(window, cx)
+                        .id("player-titlebar")
+                        .on_hover(cx.listener(|view, over, _, cx| {
+                            view.over_controls[0] = *over;
+                            view.activity(cx);
+                        })),
+                )
+                .when(!wall_open && (!expanded || self.ui.audio_only), |el| {
+                    el.child(
+                        self.transport(target.y_px(), volume_allowed, window, cx)
+                            .id("player-transport")
+                            .on_hover(cx.listener(|view, over, _, cx| {
+                                view.over_controls[1] = *over;
                                 view.activity(cx);
-                            }),
-                        ))
-                    })
-                    .when(!wall_open && (!expanded || self.ui.audio_only), |el| {
-                        el.child(
-                            self.transport(target.y_px(), volume_allowed, window, cx)
-                                .id("player-transport")
-                                .on_hover(cx.listener(|view, over, _, cx| {
-                                    view.over_controls[1] = *over;
-                                    view.activity(cx);
-                                })),
-                        )
-                    });
+                            })),
+                    )
+                });
             overlay = overlay.child(controls);
         }
         if let Some(popup) = self.playback_control_popup(playback_popup_motion, window, cx) {

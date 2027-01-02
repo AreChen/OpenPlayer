@@ -200,6 +200,8 @@ impl PlayerView {
         tooltip(
             div()
                 .id("saved-title")
+                .min_h(px(28.))
+                .px_1()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -222,7 +224,11 @@ impl PlayerView {
                         v.open_saved_picker(None, w, cx)
                     }
                 })),
-            ui.label("playlist.saved"),
+            ui.label(if self.controller.control_blocked() {
+                "playlist.privateSave"
+            } else {
+                "playlist.saveHint"
+            }),
             p,
         )
     }
@@ -252,6 +258,14 @@ impl PlayerView {
                         text_button("saved-new", t("playlist.save"), p, true)
                             .on_click(cx.listener(|v, _, w, cx| v.save_named(false, w, cx))),
                     ),
+            );
+        }
+        if self.controller.control_blocked() {
+            panel = panel.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.muted)
+                    .child(t("playlist.privateSave")),
             );
         }
         if let Some(key) = picker.error {

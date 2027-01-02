@@ -160,6 +160,7 @@ impl QuickOpen {
     }
 
     fn reset_listing(&mut self, cx: &mut Context<PlayerView>) {
+        self.folder_scan = None;
         self.repair = None;
         self.context = None;
         self.toolbar_menu = None;
@@ -772,7 +773,7 @@ impl PlayerView {
                 self.show_favorite_repair(path, cx);
             }
         } else if entry.kind == EntryKind::Folder
-            && matches!(click, EntryClick::Activate | EntryClick::Select)
+            && (matches!(click, EntryClick::Activate) || filter.mode == QuickOpenMode::AppendFolder)
         {
             let path = entry.path.clone();
             self.quick_open_directory(path, cx);
@@ -785,9 +786,12 @@ impl PlayerView {
                 }
                 EntryClick::Select => selected.select(index),
                 EntryClick::Toggle => selected.toggle(index),
-                EntryClick::Extend { additive } => {
-                    selected.extend_to(index, entries.media_indices(), additive)
-                }
+                EntryClick::Extend { additive } => selected.extend_to(
+                    index,
+                    (0..entries.len())
+                        .filter(|&i| entries.get(i).is_some_and(|e| filter.selectable(e))),
+                    additive,
+                ),
             }
             self.restore_quick_focus = true;
             cx.notify();
@@ -795,24 +799,46 @@ impl PlayerView {
     }
 
     fn open_quick_selection(&mut self, cx: &mut Context<Self>) {
+        let append = self
+            .quick_open
+            .as_ref()
+            .is_some_and(|p| p.mode != QuickOpenMode::Open);
+        self.submit_quick_selection(append, cx)
+    }
+
+    fn submit_quick_selection(&mut self, append: bool, cx: &mut Context<Self>) {
         let Some(picker) = &self.quick_open else {
             return;
         };
-        if picker.navigation.is_some() {
+        if picker.navigation.is_some() || picker.folder_scan.is_some() {
             return;
         }
         let DirectoryEntries::Ready(entries) = picker.visible_entries() else {
             return;
         };
         if picker.mode == QuickOpenMode::AppendFolder {
-            self.start_folder_scan(cx);
+            self.start_folder_scan(vec![(picker.directory.clone(), true)], true, cx);
             return;
         }
-        let paths: Vec<_> = entries
-            .selected_paths(&picker.selected)
-            .map(|path| path.to_string_lossy().into_owned())
+        let items: Vec<_> = picker
+            .selected
+            .indices()
+            .filter_map(|i| entries.get(i))
+            .filter(|e| picker.filter.selectable(e))
+            .map(|e| (e.path.clone(), e.kind == EntryKind::Folder))
             .collect();
-        self.open_quick_files(paths, picker.mode != QuickOpenMode::Open, cx);
+        if items.iter().any(|(_, dir)| *dir) {
+            self.start_folder_scan(items, append, cx);
+        } else {
+            self.open_quick_files(
+                items
+                    .into_iter()
+                    .map(|(p, _)| p.to_string_lossy().into_owned())
+                    .collect(),
+                append,
+                cx,
+            );
+        }
     }
 
     fn open_quick_files(&mut self, paths: Vec<String>, append: bool, cx: &mut Context<Self>) {

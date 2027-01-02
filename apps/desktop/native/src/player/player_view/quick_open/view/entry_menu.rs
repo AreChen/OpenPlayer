@@ -12,6 +12,7 @@ use crate::player::{theme::icon, widgets::row};
 #[derive(Clone, PartialEq)]
 pub(in crate::player::player_view::quick_open) struct QuickEntryContext {
     paths: Rc<[PathBuf]>,
+    folders: Rc<[bool]>,
     plugin_selection: Option<Rc<MediaMenuSelection>>,
     all_favorite: bool,
     unavailable: bool,
@@ -66,27 +67,45 @@ impl PlayerView {
                     if entries.all().iter().any(|e| e.path == path && e.unavailable));
             // Snapshot in displayed order once. Search completion can reorder
             // the list while the menu is open.
+            let mut folders = vec![];
+            let filter = picker.filter;
             let paths: Rc<[PathBuf]> = if !unavailable
-                && kind.is_media()
+                && (kind.is_media()
+                    || kind == EntryKind::Folder
+                        && filter.mode != super::super::QuickOpenMode::AppendFolder)
                 && let Some((listing, selected)) = picker.selection_parts()
-                && let Some(index) = listing
-                    .media_indices()
-                    .find(|&i| listing.get(i).is_some_and(|e| e.path == path))
+                && let Some(index) =
+                    (0..listing.len()).find(|&i| listing.get(i).is_some_and(|e| e.path == path))
             {
                 if !selected.contains(index) {
                     selected.select(index);
                 }
-                listing.selected_paths(selected).cloned().collect()
+                selected
+                    .indices()
+                    .filter_map(|i| listing.get(i))
+                    .filter(|e| filter.selectable(e))
+                    .map(|e| {
+                        folders.push(e.kind == EntryKind::Folder);
+                        e.path.clone()
+                    })
+                    .collect()
             } else {
+                folders.push(kind == EntryKind::Folder);
                 Rc::from([path])
             };
-            let all_favorite = kind.is_media()
+            if paths.is_empty() {
+                return;
+            }
+            let has_folders = folders.contains(&true);
+            let all_favorite = !has_folders
+                && kind.is_media()
                 && paths
                     .iter()
                     .all(|path| self.controller.is_media_favorite(path));
             picker.toolbar_menu = None;
             picker.context = Some(QuickEntryContext {
-                plugin_selection: if offer_plugins && !unavailable {
+                folders: folders.into(),
+                plugin_selection: if offer_plugins && !has_folders && !unavailable {
                     Self::capture_media_menu(
                         MediaMenuOrigin::Browser,
                         paths.len(),
@@ -120,17 +139,22 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         // Navigation and privacy changes invalidate even an already painted menu.
-        if !self
+        let Some(menu) = self
             .quick_open
             .as_ref()
             .and_then(|picker| picker.context.as_ref())
-            .is_some_and(|menu| Rc::ptr_eq(paths, &menu.paths))
-        {
+            .filter(|menu| Rc::ptr_eq(paths, &menu.paths))
+        else {
             return;
-        }
+        };
+        let folders = menu.folders.clone();
         self.close_quick_entry_context(cx);
         let path = &paths[0];
         match action {
+            Action::Play | Action::Append if folders.contains(&true) => {
+                let items = paths.iter().cloned().zip(folders.iter().copied()).collect();
+                self.start_folder_scan(items, matches!(action, Action::Append), cx);
+            }
             Action::Play | Action::Append => self.open_quick_files(
                 paths
                     .iter()
@@ -189,7 +213,10 @@ impl PlayerView {
                 "media.quickOpen.properties",
             ),
         ];
+        let mixed = [play, append];
         let directories = [
+            play,
+            append,
             (Action::EnterFolder, "folder", "media.quickOpen.openFolder"),
             (
                 Action::ToggleFolderFavorite,
@@ -208,6 +235,15 @@ impl PlayerView {
         ];
         let actions: &[(Action, &str, &str)] = match menu.kind {
             _ if menu.unavailable => &repair,
+            _ if multiple && menu.folders.contains(&true) => &mixed,
+            EntryKind::Folder
+                if self
+                    .quick_open
+                    .as_ref()
+                    .is_some_and(|p| p.mode == super::super::QuickOpenMode::AppendFolder) =>
+            {
+                &directories[2..]
+            }
             EntryKind::Folder => &directories,
             EntryKind::Other => &other_files,
             _ if multiple => &batch,
@@ -224,7 +260,7 @@ impl PlayerView {
         if let Some(selection) = &menu.plugin_selection {
             extra.extend(self.media_menu_rows(selection, extra.is_empty(), cx));
         }
-        let width = px(if menu.kind.is_media() {
+        let width = px(if menu.kind.is_media() || menu.kind == EntryKind::Folder {
             312.
         } else if extra.is_empty() {
             196.

@@ -378,8 +378,8 @@
       "restart": "從頭播放",
       "toggleShuffle": "切換隨機播放",
       "togglePlaylist": "播放列表",
-      "seekBackward": "後退 5 秒",
-      "seekForward": "前進 5 秒",
+      "seekBackward": "後退 · 短跳",
+      "seekForward": "前進 · 短跳",
       "frameBackward": "上一幀",
       "frameForward": "下一幀",
       "volumeDown": "降低音量",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "視窗置頂",
       "openSettings": "設定",
       "performanceMonitor": "效能監視器",
-      "fitWindowToVideo": "視窗適配影片"
+      "fitWindowToVideo": "視窗適配影片",
+      "seekMediumBackward": "後退 · 中跳",
+      "seekMediumForward": "前進 · 中跳",
+      "seekLongBackward": "後退 · 長跳",
+      "seekLongForward": "前進 · 長跳"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "下一項播放",
     "remove": "從播放清單移除",
     "dropToAppend": "放開以加入播放清單末尾",
-    "drag": "拖曳排序"
+    "drag": "拖曳排序",
+    "append": "加入播放清單",
+    "privateSave": "此播放清單包含無痕播放內容，無法儲存。",
+    "saveHint": "命名、儲存或切換播放清單"
   },
   "hardware": {
     "hardware": "硬解",
@@ -895,7 +902,11 @@
       "emptyPlugins": "暫無外掛提供播放欄按鈕。",
       "decode": "解碼方式",
       "description": "選擇播放欄上顯示的按鈕。視窗變窄時，放不下的按鈕會移入「更多播放控制元件」。",
-      "manage": "自訂播放欄"
+      "manage": "自訂播放欄",
+      "playerTitle": "主播放器 · 播放列",
+      "browserTitle": "媒體瀏覽器 · 底部操作",
+      "browserAppend": "單獨顯示「加入播放清單」按鈕",
+      "browserAppendDescription": "在「開啟媒體」視窗底部，將所選檔案加入清單末端，不中斷播放。關閉時，點選「開啟所選」旁的箭頭也能加入。"
     },
     "appearance": {
       "title": "外觀",
@@ -964,7 +975,11 @@
       "alwaysShow": "始終顯示",
       "seconds": "秒",
       "quietKeyboard": "使用方向鍵時不顯示播放列",
-      "quietKeyboardDescription": "左右調進度、上下調音量時不喚醒底部控制元件"
+      "quietKeyboardDescription": "左右調進度、上下調音量時不喚醒底部控制元件",
+      "seekShort": "短跳",
+      "seekMedium": "中跳",
+      "seekLong": "長跳",
+      "seekHelp": "依影片影格率計算跳轉時間。播放音訊或影格率未知時，使用該檔儲存的秒數。"
     },
     "shellPreview": {
       "verbEmpty": "檔案總管中尚無 OpenPlayer 選單項目。",
@@ -1021,12 +1036,14 @@
       "mouseOff": "無操作",
       "mousePlayPause": "播放 / 暫停",
       "mouseFullscreen": "切換全屏",
-      "mouseRewind": "後退 5 秒",
-      "mouseAdvance": "前進 5 秒",
+      "mouseRewind": "後退",
+      "mouseAdvance": "前進",
       "mouseMenu": "右鍵選單",
       "mouseVolume": "調節音量",
       "mouseSeek": "調節進度",
-      "change": "更改快捷鍵"
+      "change": "更改快捷鍵",
+      "wheelSensitivityDescription": "拖曳滑桿或點選百分比輸入 25 到 200 的整數。預設靈敏度為 100%。",
+      "wheelSensitivity": "滾輪和觸控板靈敏度"
     },
     "about": {
       "title": "關於",

@@ -91,9 +91,25 @@ impl Portable {
         }
         // Every action is explicit, including unbound keys. Unknown IDs must
         // never turn a settings file into a source of plugin bindings.
-        ensure!(self.shortcuts.len() == portable_actions().count());
+        // 4.5.0 exports predate the optional medium and long seek actions.
+        ensure!(
+            self.shortcuts
+                .keys()
+                .all(|key| portable_actions().any(|id| key == id))
+        );
         let mut assigned = BTreeSet::new();
         for id in portable_actions() {
+            if !self.shortcuts.contains_key(id)
+                && matches!(
+                    id,
+                    "seekMediumBackward"
+                        | "seekMediumForward"
+                        | "seekLongBackward"
+                        | "seekLongForward"
+                )
+            {
+                continue;
+            }
             if let Some(chord) = self
                 .shortcuts
                 .get(id)
@@ -190,6 +206,140 @@ mod tests {
         pref.save_shortcuts(&default_chords())?;
         pref.flush()?;
         Ok(Controller::with_storage(dir.into(), vec![]))
+    }
+
+    #[test]
+    fn live_preferences_follow_native_rows_and_persist_without_exposing_private_controls()
+    -> Result<()> {
+        use crate::player::settings::control::request;
+        use serde_json::json;
+        let dir = tempfile::tempdir()?;
+        let mut app = fresh(dir.path())?;
+        let before = request(&mut app, &json!({})).unwrap();
+        let entries = before["settings"].as_array().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for row in entries {
+            let key = row["key"].as_str().unwrap();
+            assert!(seen.insert(key));
+            assert_eq!(&request(&mut app, &json!({"key":key})).unwrap(), row);
+            assert_eq!(
+                &request(&mut app, &json!({"key":key,"value":row["value"]})).unwrap(),
+                row,
+                "{key}"
+            );
+        }
+        for key in [
+            "incognito",
+            "windowsMediaAccess",
+            "mediaAccess",
+            "ai",
+            "control",
+            "windowsPlaybackGpu",
+            "assignShortcut",
+            "pluginData",
+            "clearHistory",
+        ] {
+            assert!(!seen.contains(key));
+            assert!(request(&mut app, &json!({"key":key,"value":true})).is_err());
+        }
+        for args in [
+            json!({"value":true}),
+            json!({"key":"seekShort","value":{"amount":-1,"unit":"frames"}}),
+            json!({"key":"seekLong","value":{"amount":601,"unit":"seconds"}}),
+            json!({"key":"seekMedium","value":{"amount":3601,"unit":"frames"}}),
+            json!({"key":"seekMedium","value":{"amount":1,"unit":"frames","seconds":4}}),
+            json!({"key":"wheelSensitivity","value":24}),
+            json!({"key":"wheelSensitivity","value":201}),
+            json!({"key":"wheelSensitivity","value":100.5}),
+            json!({"key":"queueProperties","value":true}),
+            json!({"key":"browserAppend","value":1}),
+            json!({"key":"mouse.wheel","value":"menu"}),
+            json!({"key":"shortcut.seekMediumForward","value":"ArrowRight"}),
+            json!({"key":"shortcut.seekLongBackward","value":"extra+meta"}),
+            json!({"key":"monitorOpacity","value":2.0}),
+        ] {
+            assert!(request(&mut app, &args).is_err(), "{args}");
+        }
+        assert_eq!(request(&mut app, &json!({})).unwrap(), before);
+        let changes = [
+            ("seekShort", json!({"amount":7,"unit":"seconds"})),
+            ("seekMedium", json!({"amount":12,"unit":"frames"})),
+            ("seekLong", json!({"amount":3600,"unit":"frames"})),
+            ("shortcut.seekMediumForward", json!("Ctrl+ArrowRight")),
+            ("mouse.wheel", json!("seek")),
+            ("wheelSensitivity", json!(101)),
+            ("timelinePreview", json!(false)),
+            ("monitorOpacity", json!(0.66)),
+            ("controlsIdle", json!(5)),
+            ("browserAppend", json!(true)),
+            ("restoreQueue", json!(true)),
+        ];
+        for (key, value) in &changes {
+            assert_eq!(
+                request(&mut app, &json!({"key":key,"value":value})).unwrap()["value"],
+                *value,
+                "{key}"
+            );
+        }
+        assert_eq!(app.ui.seek_steps[1].seconds, 30);
+        drop(app);
+        let mut app = Controller::with_storage(dir.path().into(), vec![]);
+        for (key, value) in changes {
+            assert_eq!(
+                request(&mut app, &json!({"key":key})).unwrap()["value"],
+                value,
+                "{key}"
+            );
+        }
+        app.action("incognito", json!(true))?;
+        assert!(request(&mut app, &json!({})).is_err());
+        assert!(request(&mut app, &json!({"key":"restoreQueue","value":false})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn independent_seek_steps_survive_restart_and_legacy_key_import() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut app = fresh(dir.path())?;
+        assert_eq!(app.ui.seek_steps, DEFAULT_SEEKS);
+        assert_eq!(app.ui.shortcut_bindings["seekForward"], "ArrowRight");
+        assert!(!app.ui.shortcut_bindings.contains_key("seekMediumBackward"));
+        let mut legacy = app.portable();
+        legacy
+            .shortcuts
+            .retain(|k, _| !k.starts_with("seekMedium") && !k.starts_with("seekLong"));
+        app.import_portable(legacy)?;
+        let mut edited = app.portable();
+        edited
+            .shortcuts
+            .insert("seekMediumForward".into(), Some("Ctrl+ArrowRight".into()));
+        app.import_portable(edited)?;
+        app.dispatch(
+            "seekMedium",
+            serde_json::json!({"seconds":18,"frames":12,"by_frames":true}),
+        );
+        app.dispatch(
+            "seekLong",
+            serde_json::json!({"seconds":105,"frames":1,"by_frames":false}),
+        );
+        app.dispatch(
+            "seekShort",
+            serde_json::json!({"seconds":0,"frames":1,"by_frames":false}),
+        );
+        app.dispatch("wheelSensitivity", serde_json::json!(125));
+        drop(app);
+        let mut app = Controller::with_storage(dir.path().into(), vec![]);
+        let ui = &mut app.ui;
+        assert_eq!(ui.shortcut_bindings["seekMediumForward"], "Ctrl+ArrowRight");
+        assert_eq!(ui.wheel_sensitivity, 125);
+        assert_eq!(ui.seek_step(0), 5.);
+        assert_eq!(ui.seek_step(1), 18.);
+        ui.fps = Some(24.);
+        assert_eq!(ui.seek_step(1), 0.5);
+        assert_eq!(ui.seek_step(2), 105.);
+        ui.audio_only = true;
+        assert_eq!(ui.seek_step(1), 18.);
+        Ok(())
     }
 
     #[test]

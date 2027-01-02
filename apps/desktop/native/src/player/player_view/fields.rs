@@ -34,6 +34,12 @@ impl PlayerFields {
 
 impl PlayerView {
     pub(super) fn sync_fields(&mut self, state: &UiState, cx: &mut Context<Self>) {
+        if self.ui.settings != state.settings
+            || self.ui.seek_steps != state.seek_steps
+            || self.ui.wheel_sensitivity != state.wheel_sensitivity
+        {
+            self.preferences.number = Default::default();
+        }
         if self.ui.stream.is_some() != state.stream.is_some() {
             self.fields.focus_stream = state.stream.is_some();
             if state.stream.is_none() {

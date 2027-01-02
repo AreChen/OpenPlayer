@@ -378,8 +378,8 @@
       "restart": "Reiniciar",
       "toggleShuffle": "Alternar reprodução aleatória",
       "togglePlaylist": "Lista de reprodução",
-      "seekBackward": "Voltar 5 segundos",
-      "seekForward": "Avançar 5 segundos",
+      "seekBackward": "Voltar · Salto curto",
+      "seekForward": "Avançar · Salto curto",
       "frameBackward": "Quadro anterior",
       "frameForward": "Próximo quadro",
       "volumeDown": "Diminuir volume",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "Manter janela sempre visível",
       "openSettings": "Configurações",
       "performanceMonitor": "Monitor de desempenho",
-      "fitWindowToVideo": "Ajustar janela ao vídeo"
+      "fitWindowToVideo": "Ajustar janela ao vídeo",
+      "seekMediumBackward": "Voltar · Salto médio",
+      "seekMediumForward": "Avançar · Salto médio",
+      "seekLongBackward": "Voltar · Salto longo",
+      "seekLongForward": "Avançar · Salto longo"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "Reproduzir a seguir",
     "remove": "Remover da lista",
     "dropToAppend": "Solte para adicionar ao fim da lista",
-    "drag": "Arraste para reordenar"
+    "drag": "Arraste para reordenar",
+    "append": "Adicionar à lista",
+    "privateSave": "Esta lista contém reprodução privada e não pode ser salva.",
+    "saveHint": "Nomear, salvar ou trocar listas"
   },
   "hardware": {
     "hardware": "HW",
@@ -895,7 +902,11 @@
       "emptyPlugins": "Nenhum plugin fornece botões de reprodução.",
       "decode": "Modo de decodificação",
       "description": "Escolha os botões da barra de reprodução. Quando a janela encolhe, os demais ficam em Mais controles.",
-      "manage": "Personalizar barra de reprodução"
+      "manage": "Personalizar barra de reprodução",
+      "playerTitle": "Player principal · Barra de reprodução",
+      "browserTitle": "Navegador de mídia · Barra inferior",
+      "browserAppend": "Mostrar “Adicionar à lista” como botão separado",
+      "browserAppendDescription": "Adiciona a seleção ao fim da lista sem interromper a reprodução. Com a opção desativada, use a seta ao lado de “Abrir seleção” em “Abrir mídia”."
     },
     "appearance": {
       "title": "Aparência",
@@ -964,7 +975,11 @@
       "alwaysShow": "Sempre mostrar",
       "seconds": "s",
       "quietKeyboard": "Manter os controles ocultos ao usar as setas",
-      "quietKeyboardDescription": "As setas para navegar ou ajustar o volume não exibem os controles inferiores"
+      "quietKeyboardDescription": "As setas para navegar ou ajustar o volume não exibem os controles inferiores",
+      "seekShort": "Salto curto",
+      "seekMedium": "Salto médio",
+      "seekLong": "Salto longo",
+      "seekHelp": "O salto usa a taxa de quadros do vídeo. Em áudio ou com taxa desconhecida, vale o tempo salvo em segundos."
     },
     "shellPreview": {
       "verbEmpty": "O Explorador não tem comandos do OpenPlayer.",
@@ -1021,12 +1036,14 @@
       "mouseOff": "Nenhum",
       "mousePlayPause": "Reproduzir / Pausar",
       "mouseFullscreen": "Tela cheia",
-      "mouseRewind": "Voltar 5 segundos",
-      "mouseAdvance": "Avançar 5 segundos",
+      "mouseRewind": "Voltar",
+      "mouseAdvance": "Avançar",
       "mouseMenu": "Menu de contexto",
       "mouseVolume": "Volume",
       "mouseSeek": "Navegar",
-      "change": "Alterar atalho de teclado"
+      "change": "Alterar atalho de teclado",
+      "wheelSensitivityDescription": "Arraste o controle ou clique na porcentagem e digite um número inteiro entre 25 e 200. O padrão é 100%.",
+      "wheelSensitivity": "Sensibilidade da roda e do touchpad"
     },
     "about": {
       "title": "Sobre",

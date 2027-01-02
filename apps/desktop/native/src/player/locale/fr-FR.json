@@ -378,8 +378,8 @@
       "restart": "Recommencer",
       "toggleShuffle": "Activer ou désactiver la lecture aléatoire",
       "togglePlaylist": "Liste de lecture",
-      "seekBackward": "Reculer de 5 secondes",
-      "seekForward": "Avancer de 5 secondes",
+      "seekBackward": "Reculer · Saut court",
+      "seekForward": "Avancer · Saut court",
       "frameBackward": "Image précédente",
       "frameForward": "Image suivante",
       "volumeDown": "Baisser le volume",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "Garder la fenêtre au premier plan",
       "openSettings": "Paramètres",
       "performanceMonitor": "Moniteur de performances",
-      "fitWindowToVideo": "Ajuster la fenêtre à la vidéo"
+      "fitWindowToVideo": "Ajuster la fenêtre à la vidéo",
+      "seekMediumBackward": "Reculer · Saut moyen",
+      "seekMediumForward": "Avancer · Saut moyen",
+      "seekLongBackward": "Reculer · Saut long",
+      "seekLongForward": "Avancer · Saut long"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "Lire ensuite",
     "remove": "Retirer de la liste",
     "dropToAppend": "Déposer pour ajouter en fin de liste",
-    "drag": "Faire glisser pour réordonner"
+    "drag": "Faire glisser pour réordonner",
+    "append": "Ajouter à la liste",
+    "privateSave": "Cette liste contient des lectures privées et ne peut pas être enregistrée.",
+    "saveHint": "Nommer, enregistrer ou changer de liste"
   },
   "hardware": {
     "hardware": "Mat.",
@@ -895,7 +902,11 @@
       "emptyPlugins": "Aucune extension ne propose de bouton de lecture.",
       "decode": "Mode de décodage",
       "description": "Choisissez les boutons de la barre de lecture. Quand la fenêtre rétrécit, les boutons en trop passent dans « Plus de commandes ».",
-      "manage": "Personnaliser la barre de lecture"
+      "manage": "Personnaliser la barre de lecture",
+      "playerTitle": "Lecteur principal · Barre de lecture",
+      "browserTitle": "Navigateur de médias · Barre inférieure",
+      "browserAppend": "Afficher un bouton « Ajouter à la liste » distinct",
+      "browserAppendDescription": "Ajoute la sélection en fin de liste sans interrompre la lecture. Si cette option est désactivée, utilisez la flèche à côté de « Ouvrir la sélection » dans « Ouvrir un média »."
     },
     "appearance": {
       "title": "Apparence",
@@ -964,7 +975,11 @@
       "alwaysShow": "Toujours afficher",
       "seconds": "s",
       "quietKeyboard": "Ne pas afficher les commandes avec les touches fléchées",
-      "quietKeyboardDescription": "Les flèches gauche/droite pour naviguer et haut/bas pour le volume n’affichent pas les commandes du bas"
+      "quietKeyboardDescription": "Les flèches gauche/droite pour naviguer et haut/bas pour le volume n’affichent pas les commandes du bas",
+      "seekShort": "Saut court",
+      "seekMedium": "Saut moyen",
+      "seekLong": "Saut long",
+      "seekHelp": "Le saut dépend de la fréquence d’images. Pour un fichier audio ou une fréquence inconnue, la durée enregistrée en secondes est utilisée."
     },
     "shellPreview": {
       "verbEmpty": "Aucune commande OpenPlayer dans l’Explorateur.",
@@ -1021,12 +1036,14 @@
       "mouseOff": "Aucun",
       "mousePlayPause": "Lecture / Pause",
       "mouseFullscreen": "Plein écran",
-      "mouseRewind": "Reculer de 5 secondes",
-      "mouseAdvance": "Avancer de 5 secondes",
+      "mouseRewind": "Reculer",
+      "mouseAdvance": "Avancer",
       "mouseMenu": "Menu contextuel",
       "mouseVolume": "Volume",
       "mouseSeek": "Navigation",
-      "change": "Modifier le raccourci clavier"
+      "change": "Modifier le raccourci clavier",
+      "wheelSensitivityDescription": "Déplacez le curseur ou cliquez sur le pourcentage pour saisir un entier de 25 à 200. La valeur par défaut est de 100 %.",
+      "wheelSensitivity": "Sensibilité de la molette et du pavé tactile"
     },
     "about": {
       "title": "À propos",

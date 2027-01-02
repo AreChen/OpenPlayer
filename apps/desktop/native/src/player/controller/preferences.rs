@@ -24,6 +24,8 @@ pub(super) const ACCESS_NOTICE: &str = "linuxSandboxNotice";
 pub(super) const MOUSE: &str = "stageMouseBindings";
 pub(super) const HIDE_DELAY: &str = "playbackControlsIdleSeconds";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
+pub(super) const WHEEL_SENSITIVITY: &str = "wheelSensitivity";
+pub(super) const BROWSER_APPEND: &str = "browserAppend";
 pub(super) const TIMELINE_PREVIEW: &str = "timelinePreview";
 #[cfg(windows)]
 pub(super) const PLAYBACK_GPU: &str = "windowsPlaybackGpu";
@@ -65,7 +67,7 @@ const FIT_WINDOW: (&str, &str) = ("fitWindowToVideo", "Ctrl+H");
 
 const MONITOR: (&str, &str) = ("performanceMonitor", "Ctrl+Shift+P");
 pub(super) const DEFAULT_CHORDS: [(&str, &str);
-    16 + 2 * cfg!(all(windows, target_arch = "x86_64")) as usize] = [
+    20 + 2 * cfg!(all(windows, target_arch = "x86_64")) as usize] = [
     MONITOR,
     #[cfg(all(windows, target_arch = "x86_64"))]
     ("toggleFrameGeneration", ""),
@@ -78,6 +80,10 @@ pub(super) const DEFAULT_CHORDS: [(&str, &str);
     ("toggleShuffle", ""),
     ("seekBackward", "ArrowLeft"),
     ("seekForward", "ArrowRight"),
+    ("seekMediumBackward", ""),
+    ("seekMediumForward", ""),
+    ("seekLongBackward", ""),
+    ("seekLongForward", ""),
     ("frameBackward", "D"),
     ("frameForward", "F"),
     ("volumeDown", "ArrowDown"),
@@ -209,6 +215,11 @@ impl Preferences {
                 QUIET_KEYBOARD,
                 MOUSE,
                 HIDE_DELAY,
+                WHEEL_SENSITIVITY,
+                crate::player::ui_state::SEEK_KEYS[0],
+                crate::player::ui_state::SEEK_KEYS[1],
+                crate::player::ui_state::SEEK_KEYS[2],
+                BROWSER_APPEND,
                 TIMELINE_PREVIEW,
                 RESTORE_QUEUE,
                 #[cfg(windows)]

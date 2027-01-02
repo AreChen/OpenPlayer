@@ -8,6 +8,25 @@ OpenPlayer 4.5.0 uses [Rust SDK 3.12.0](../../crates/openplayer-plugin-sdk/Cargo
 
 For native GPU interpolation, see the [video provider contract](video-providers.md#interpolation-providers-in-33). Select `API_VERSION_3` explicitly for API 3 packages. `API_VERSION` is 2, and API 2 packages have no AI tool access. When updating Rust source that constructs a manifest or view response with a struct literal, supply the new fields or append `..Default::default()`.
 
+## Numeric controls
+
+In OpenPlayer 4.5.1, a native view's `Widget::Slider` shares the numeric control used for wheel sensitivity and skip distances. Existing plugins get the new interface when the host updates. The message format, minimum host requirements and permissions stay the same. Use `Widget::NumberInput` for the same editor without a track.
+
+```rust
+use openplayer_plugin_sdk::{Component, Control, Widget};
+
+let gain = Component::Control(Control {
+    id: "gain".into(),
+    label: "Gain (dB)".into(),
+    tooltip: "Adjust the level in steps of 2 dB".into(),
+    widget: Widget::Slider { value: 0, min: -12, max: 12, step: 2 },
+});
+```
+
+Use a localized label for units. Values must be integers on the grid `min + n × step` within the declared bounds. The host previews the value while dragging, then sends one `ViewEvent::Click` on release if it changed. Read `ViewRequest.fields["gain"]` as a signed decimal string and validate it before applying it. Arrow keys and the −/+ buttons use the declared step. Click the value to type, press Enter to apply or Escape to cancel. The player’s 100% snap point only applies to its sensitivity setting.
+
+Try the [offline UI Gallery](../../tools/plugin-cli/examples/ui-gallery/src/lib.rs) to see both controls.
+
 ## Licensing
 
 The SDK crate in OpenPlayer 3.6.0 uses [GPL-3.0-only](../../LICENSE), as does the host. The [original MIT notice](../../NOTICE) remains with earlier contributions. When distributing a plugin that incorporates SDK code, check the terms for the combined work, including source availability and third-party licenses. An entry in the plugin catalog does not grant a license to redistribute external models, drivers or vendor libraries.

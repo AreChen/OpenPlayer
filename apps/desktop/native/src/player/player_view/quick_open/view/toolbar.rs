@@ -31,6 +31,7 @@ fn option_spacing(limit: Pixels, count: usize) -> (Pixels, Pixels) {
 pub(in crate::player::player_view::quick_open) enum ToolbarMenu {
     Sort,
     Category,
+    Selection,
 }
 
 #[derive(Clone, Copy)]
@@ -234,6 +235,61 @@ impl PlayerView {
         quick_tooltip(button, label, palette)
     }
 
+    pub(super) fn quick_append_menu(&self, enabled: bool, cx: &Context<Self>) -> Div {
+        let p = self.palette;
+        let open = self
+            .quick_open
+            .as_ref()
+            .is_some_and(|picker| picker.toolbar_menu == Some(ToolbarMenu::Selection));
+        let label = self.ui.label("playlist.append");
+        let trigger = crate::player::widgets::text_button_content(
+            "quick-append-options",
+            icon("chevronUp", p.accent, 14.),
+            p,
+            true,
+        )
+        .rounded_l_none()
+        .px_2()
+        .aria_label(label.clone())
+        .when(!enabled, |el| el.opacity(0.42))
+        .when(enabled, |el| {
+            el.cursor_pointer().on_click(
+                cx.listener(|view, _, _, cx| view.open_quick_toolbar(ToolbarMenu::Selection, cx)),
+            )
+        });
+        let panel = open.then(|| {
+            div()
+                .p_1()
+                .bg(Rgba { a: 1., ..p.strong })
+                .border_1()
+                .border_color(p.line)
+                .rounded(px(12.))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    row("quick-append-option", p, false)
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .child(icon("folderAdd", p.accent, 15.))
+                        .child(label.clone())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.close_quick_toolbar(cx);
+                            if enabled {
+                                view.submit_quick_selection(true, cx);
+                            }
+                            cx.stop_propagation();
+                        })),
+                )
+        });
+        dropdown(
+            quick_tooltip(trigger, label, p),
+            BUTTON_HEIGHT,
+            DropdownEdge::Right,
+            panel,
+        )
+    }
+
     fn open_quick_toolbar(&mut self, kind: ToolbarMenu, cx: &mut Context<Self>) {
         if let Some(picker) = &mut self.quick_open {
             picker.context = None;
@@ -299,6 +355,7 @@ impl PlayerView {
         let options: &[Choice] = match menu {
             ToolbarMenu::Sort => &sort,
             ToolbarMenu::Category => &categories,
+            ToolbarMenu::Selection => unreachable!("selection actions have a footer menu"),
         };
         let limit = dropdown_max_height(window.viewport_size().height, BUTTON_HEIGHT);
         let (row_height, divider_margin) = option_spacing(limit, options.len());

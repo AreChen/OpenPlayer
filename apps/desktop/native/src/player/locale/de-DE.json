@@ -378,8 +378,8 @@
       "restart": "Neu starten",
       "toggleShuffle": "Zufallsmodus umschalten",
       "togglePlaylist": "Wiedergabeliste",
-      "seekBackward": "5 Sekunden zurück",
-      "seekForward": "5 Sekunden vor",
+      "seekBackward": "Zurück · Kurzer Sprung",
+      "seekForward": "Vorwärts · Kurzer Sprung",
       "frameBackward": "Vorheriges Bild",
       "frameForward": "Nächstes Bild",
       "volumeDown": "Leiser",
@@ -390,7 +390,11 @@
       "toggleAlwaysOnTop": "Fenster immer im Vordergrund",
       "openSettings": "Einstellungen",
       "performanceMonitor": "Leistungsmonitor",
-      "fitWindowToVideo": "Fenster an Video anpassen"
+      "fitWindowToVideo": "Fenster an Video anpassen",
+      "seekMediumBackward": "Zurück · Mittlerer Sprung",
+      "seekMediumForward": "Vorwärts · Mittlerer Sprung",
+      "seekLongBackward": "Zurück · Langer Sprung",
+      "seekLongForward": "Vorwärts · Langer Sprung"
     }
   },
   "loop": {
@@ -437,7 +441,10 @@
     "playNext": "Als Nächstes spielen",
     "remove": "Aus Liste entfernen",
     "dropToAppend": "Zum Anhängen hier ablegen",
-    "drag": "Zum Sortieren ziehen"
+    "drag": "Zum Sortieren ziehen",
+    "append": "Zur Wiedergabeliste hinzufügen",
+    "privateSave": "Diese Liste enthält private Wiedergaben und kann nicht gespeichert werden.",
+    "saveHint": "Wiedergabelisten benennen, speichern oder wechseln"
   },
   "hardware": {
     "hardware": "HW",
@@ -895,7 +902,11 @@
       "emptyPlugins": "Kein Plugin bietet Wiedergabeschaltflächen an.",
       "decode": "Dekodierungsmodus",
       "description": "Wählen Sie die Schaltflächen für die Wiedergabeleiste. Bei schmalen Fenstern erscheinen überzählige Schaltflächen unter „Weitere Steuerelemente“.",
-      "manage": "Wiedergabeleiste anpassen"
+      "manage": "Wiedergabeleiste anpassen",
+      "playerTitle": "Hauptfenster · Wiedergabeleiste",
+      "browserTitle": "Medienbrowser · Fußleiste",
+      "browserAppend": "„Zur Wiedergabeliste hinzufügen“ als eigene Schaltfläche anzeigen",
+      "browserAppendDescription": "Hängt die Auswahl an, ohne die Wiedergabe zu unterbrechen. Bei deaktivierter Option verwenden Sie den Pfeil neben „Auswahl öffnen“ im Fenster „Medium öffnen“."
     },
     "appearance": {
       "title": "Darstellung",
@@ -964,7 +975,11 @@
       "alwaysShow": "Immer anzeigen",
       "seconds": "s",
       "quietKeyboard": "Steuerung bei Pfeiltasten ausgeblendet lassen",
-      "quietKeyboardDescription": "Links/rechts zum Springen und oben/unten für die Lautstärke blenden die unteren Steuerelemente nicht ein"
+      "quietKeyboardDescription": "Links/rechts zum Springen und oben/unten für die Lautstärke blenden die unteren Steuerelemente nicht ein",
+      "seekShort": "Kurzer Sprung",
+      "seekMedium": "Mittlerer Sprung",
+      "seekLong": "Langer Sprung",
+      "seekHelp": "Die Bildrate bestimmt die Sprungdauer. Bei Audio oder unbekannter Bildrate gilt der gespeicherte Sekundenwert."
     },
     "shellPreview": {
       "verbEmpty": "Keine OpenPlayer-Einträge im Explorer.",
@@ -1021,12 +1036,14 @@
       "mouseOff": "Keine",
       "mousePlayPause": "Wiedergabe / Pause",
       "mouseFullscreen": "Vollbild",
-      "mouseRewind": "5 Sekunden zurück",
-      "mouseAdvance": "5 Sekunden vor",
+      "mouseRewind": "Zurück",
+      "mouseAdvance": "Vorwärts",
       "mouseMenu": "Kontextmenü",
       "mouseVolume": "Lautstärke",
       "mouseSeek": "Springen",
-      "change": "Tastenkürzel ändern"
+      "change": "Tastenkürzel ändern",
+      "wheelSensitivityDescription": "Ziehen Sie den Regler oder klicken Sie auf den Prozentwert, um eine ganze Zahl von 25 bis 200 einzugeben. Standard ist 100 %.",
+      "wheelSensitivity": "Empfindlichkeit von Mausrad und Touchpad"
     },
     "about": {
       "title": "Über",

@@ -8,6 +8,8 @@ Opt into the SDK 3.10.0 `queue` feature. Declare API 3, `minimumHostVersion: "4.
 
 Set the plugin and view minimum host versions to `3.5.0` with API 3 and `nativeView` when using these additions. Use `Search` with dedicated submit and optional clear click IDs, `TextArea` for paragraphs, `FormScope` for a stable record ID and `FieldError` for recoverable validation. Use `IconTabs` for two to five sections. Pin at most four actions in `ActionBar`, with one primary and a reason for each unavailable action. `TimeRange` references two input IDs and a submit action. Supply duration and minimum in milliseconds and recheck before export. None of these components grants new access.
 
+In OpenPlayer 4.5.1, use `Widget::Slider { value, min, max, step }` for the shared track, step buttons and editable value, or `Widget::NumberInput` to omit the track. Keep units in localized labels. Accept signed integers aligned to the step from the minimum. Read the committed string from `ViewRequest.fields` on the control's click event. The host previews drags locally and commits changed values on release. No new permission is required.
+
 Keep typing, slider previews and validation local. Only submit a committed edit, let the host handle IME and keyboard focus, and never expose secret fields to a guest. Leave `panelOpacity` unset to follow the global setting (default 70%). Test an empty form, a delayed reply while typing, Unicode credentials in the host, a short window and a cancelled task. The repository includes an offline example in `tools/plugin-cli/examples/ui-gallery`. Build it separately with the plugin CLI.
 
 ## Start with a manifest

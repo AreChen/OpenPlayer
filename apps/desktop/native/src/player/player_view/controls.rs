@@ -1,6 +1,7 @@
 //! Window-local, host-rendered controls shared by preferences, quick panels and guests.
 //! Keep drafts, focus and the open popup in the element tree, never in a plugin or
 //! in playback state. Dismounting a panel drops its menus and subscriptions.
+mod number;
 use super::{
     PlayerView,
     quick_open::address::{AddressInput, input_field},
@@ -17,6 +18,7 @@ use gpui::{
     WeakEntity, Window, anchored, deferred, div, point, prelude::*, px, size,
 };
 use gpui_ce_motion::{Easing, Motion, MotionState, Target, Transition};
+pub(in crate::player) use number::{NumberControl, NumberState, Scale};
 use openplayer_plugin_sdk::{SettingUi, SettingsDensity, SettingsVariant};
 use std::{rc::Rc, time::Instant};
 

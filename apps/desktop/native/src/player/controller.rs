@@ -244,6 +244,7 @@ pub(super) struct Controller {
     settings_due: Option<Instant>,
     last_history: Instant,
     cleared_at: Option<f64>,
+    queue_stopped: bool,
     sidecar_tracks: Vec<i64>,
     sidecars: media::Sidecars,
     subtitle_selected: bool,
@@ -311,6 +312,7 @@ impl Controller {
             settings_due: None,
             last_history: Instant::now(),
             cleared_at: None,
+            queue_stopped: false,
             sidecar_tracks: Vec::new(),
             sidecars: Default::default(),
             subtitle_selected: false,
@@ -698,7 +700,10 @@ impl Controller {
                 if let Some(mpv) = &self.mpv {
                     mpv.command("stop", &[])?;
                 }
+                let keep_queue =
+                    self.cleared_at.is_none() && (self.ui.loaded || self.queue_stopped);
                 self.clear_media();
+                self.queue_stopped = keep_queue;
             }
             PlaybackCommand::Restart => self.restart()?,
             PlaybackCommand::Previous | PlaybackCommand::Next => {
@@ -1601,6 +1606,7 @@ impl Controller {
     }
 
     fn clear_media(&mut self) {
+        self.queue_stopped = false;
         #[cfg(windows)]
         {
             self.replacement = None;

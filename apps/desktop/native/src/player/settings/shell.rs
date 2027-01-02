@@ -399,7 +399,18 @@ impl PlayerView {
                 }),
             #[cfg(windows)]
             Section::Picture => self.picture_settings(all, narrow, cx),
-            Section::Toolbar => self.layout_settings(false, content_width, cx),
+            Section::Toolbar => div()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .child(self.layout_settings(false, content_width, cx))
+                .child(self.entries_for(
+                    native().filter(|r| {
+                        matches!(r.target, super::entries::Target::Native("browserAppend"))
+                    }),
+                    narrow,
+                    cx,
+                )),
             Section::Menu => {
                 let page = div().flex().flex_col().gap_4();
                 #[cfg(windows)]

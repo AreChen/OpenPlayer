@@ -116,7 +116,9 @@ impl Filter {
     }
 
     pub(super) fn selectable(self, entry: &Entry) -> bool {
-        self.mode != QuickOpenMode::AppendFolder && !entry.unavailable && entry.kind.is_media()
+        self.mode != QuickOpenMode::AppendFolder
+            && !entry.unavailable
+            && (entry.kind.is_media() || entry.kind == EntryKind::Folder)
     }
 }
 
@@ -178,10 +180,11 @@ impl Listing {
     pub(super) fn media_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         (0..self.len()).filter(|&i| {
             self.get(i)
-                .is_some_and(|entry| self.filter.selectable(entry))
+                .is_some_and(|entry| entry.kind.is_media() && self.filter.selectable(entry))
         })
     }
 
+    #[cfg(test)]
     pub(super) fn selected_paths<'a>(
         &'a self,
         selection: &'a MediaSelection<usize>,
@@ -198,7 +201,10 @@ impl Listing {
         forward: bool,
         step: usize,
     ) -> Option<usize> {
-        let media = |&i: &usize| self.get(i).is_some_and(|e| self.filter.selectable(e));
+        let media = |&i: &usize| {
+            self.get(i)
+                .is_some_and(|e| e.kind.is_media() && self.filter.selectable(e))
+        };
         let Some(from) = focus.filter(media) else {
             return if forward {
                 self.media_indices().next()
@@ -367,6 +373,11 @@ mod tests {
         assert_eq!(listing.media_step(Some(4), false, 3), Some(1));
         assert_eq!(listing.media_step(Some(3), true, 3), Some(4));
         let mut selected = MediaSelection::default();
+        selected.select(0);
+        assert_eq!(
+            listing.selected_paths(&selected).next(),
+            Some(&PathBuf::from("folder"))
+        );
         selected.select(4);
         selected.extend_to(1, listing.media_indices(), false);
         assert_eq!(

@@ -265,7 +265,7 @@ impl QuickOpen {
         .filter(|&index| {
             entries
                 .get(index)
-                .is_some_and(|entry| self.filter.selectable(entry))
+                .is_some_and(|entry| entry.kind.is_media() && self.filter.selectable(entry))
         });
         self.selected
             .select_all(drag.initial.iter().copied().chain(hits));

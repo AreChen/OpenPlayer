@@ -24,11 +24,11 @@ use super::preferences::{PLAYBACK_GPU, VULKAN_RENDERER, VULKAN_VIDEO};
 use super::{
     Controller,
     preferences::{
-        ACCENT, DEFAULT_CHORDS, DEFAULT_TITLEBAR_OPACITY, DEFAULT_TRANSPORT_OPACITY,
-        FAVORITE_DIRECTORIES, FAVORITE_MEDIA, HIDE_DELAY, INCOGNITO, LANGUAGE,
-        LAST_MEDIA_DIRECTORY, MEDIA_BROWSER_OPTIONS, MONITOR_OPACITY, MOUSE,
+        ACCENT, BROWSER_APPEND, DEFAULT_CHORDS, DEFAULT_TITLEBAR_OPACITY,
+        DEFAULT_TRANSPORT_OPACITY, FAVORITE_DIRECTORIES, FAVORITE_MEDIA, HIDE_DELAY, INCOGNITO,
+        LANGUAGE, LAST_MEDIA_DIRECTORY, MEDIA_BROWSER_OPTIONS, MONITOR_OPACITY, MOUSE,
         NATIVE_PLAYBACK_CONTROLS, PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD, SHORTCUTS,
-        TIMELINE_PREVIEW, TITLEBAR_OPACITY, TRANSPORT_OPACITY, default_chords,
+        TIMELINE_PREVIEW, TITLEBAR_OPACITY, TRANSPORT_OPACITY, WHEEL_SENSITIVITY, default_chords,
     },
 };
 use crate::player::{
@@ -36,8 +36,9 @@ use crate::player::{
     locale,
     toolbar::{NativePlaybackControl, PlaybackToolbarLayout},
     ui_state::{
-        ContextMenu, DEFAULT_MONITOR_OPACITY, LabeledId, LoopMode, MediaPanel, MenuItem,
-        MenuPosition, NamedItem, Shortcut, Speed, StreamDialog, Theme, Version,
+        ContextMenu, DEFAULT_MONITOR_OPACITY, DEFAULT_SEEKS, LabeledId, LoopMode, MediaPanel,
+        MenuItem, MenuPosition, NamedItem, SEEK_KEYS, SeekStep, Shortcut, Speed, StreamDialog,
+        Theme, Version, WHEEL_RANGE,
     },
 };
 
@@ -201,6 +202,19 @@ impl Controller {
         self.ui.quiet_keyboard = stored
             .get(QUIET_KEYBOARD)
             .is_some_and(|value| value == "true");
+        self.ui.seek_steps = std::array::from_fn(|i| {
+            stored
+                .get(SEEK_KEYS[i])
+                .and_then(|s| serde_json::from_str::<SeekStep>(s).ok())
+                .filter(SeekStep::valid)
+                .unwrap_or(DEFAULT_SEEKS[i])
+        });
+        self.ui.wheel_sensitivity = stored
+            .get(WHEEL_SENSITIVITY)
+            .and_then(|s| s.parse().ok())
+            .filter(|n| WHEEL_RANGE.contains(u64::from(*n)))
+            .unwrap_or(WHEEL_RANGE.default);
+        self.ui.browser_append = stored.get(BROWSER_APPEND).is_some_and(|s| s == "true");
         self.ui.timeline_preview = stored
             .get(TIMELINE_PREVIEW)
             .is_none_or(|value| value != "false");
@@ -693,6 +707,7 @@ impl Controller {
                 let history = self.store()?.clear().map_err(anyhow::Error::msg)?;
                 self.preferences.set(super::preferences::LAST_QUEUE, None);
                 self.schedule_settings();
+                self.queue_stopped = false;
                 self.cleared_at = self.ui.loaded.then_some(self.ui.position);
                 self.set_history(history);
             }
@@ -1046,6 +1061,31 @@ impl Controller {
                         QUIET_KEYBOARD
                     };
                     self.preferences.set(key, Some(enabled.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            BROWSER_APPEND => {
+                if let Some(enabled) = value.as_bool() {
+                    self.ui.browser_append = enabled;
+                    self.preferences
+                        .set(BROWSER_APPEND, Some(enabled.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            WHEEL_SENSITIVITY => {
+                if let Some(n) = value.as_u64().filter(|n| WHEEL_RANGE.contains(*n)) {
+                    self.ui.wheel_sensitivity = n as u16;
+                    self.preferences.set(WHEEL_SENSITIVITY, Some(n.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            key if SEEK_KEYS.contains(&key) => {
+                let i = SEEK_KEYS.iter().position(|&k| k == key).unwrap();
+                let step: SeekStep = serde_json::from_value(value)?;
+                if step.valid() {
+                    self.ui.seek_steps[i] = step;
+                    self.preferences
+                        .set(SEEK_KEYS[i], Some(serde_json::to_string(&step)?));
                     self.schedule_settings();
                 }
             }

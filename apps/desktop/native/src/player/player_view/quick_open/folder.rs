@@ -76,7 +76,7 @@ fn collect(
                     .then(|| item.metadata().ok())
                     .flatten();
                 entries.push(Entry::new(item.path(), file_kind(&item.path()), metadata));
-                state.count.store(entries.len(), Ordering::Relaxed);
+                state.count.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -87,15 +87,56 @@ fn collect(
         .collect())
 }
 
+fn expand(
+    items: Vec<(PathBuf, bool)>,
+    recursive: bool,
+    hidden: bool,
+    sort: Sort,
+    state: &State,
+) -> io::Result<Vec<String>> {
+    let mut files = Vec::new();
+
+    for (path, dir) in items {
+        if state.cancelled.load(Ordering::Acquire) {
+            return Ok(vec![]);
+        }
+        if dir {
+            let meta = path.symlink_metadata()?;
+            if !meta.is_dir() {
+                continue;
+            }
+            #[cfg(windows)]
+            if std::os::windows::fs::MetadataExt::file_attributes(&meta)
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                != 0
+            {
+                continue;
+            }
+            files.extend(collect(path, recursive, hidden, sort, state)?);
+        } else if is_supported_media_path(&path) && path.is_file() {
+            files.push(path.to_string_lossy().into_owned());
+        }
+    }
+    // A Windows selection can mix "/" from a file picker with "\\" from read_dir.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|path| seen.insert(PathBuf::from(path.as_str())));
+    Ok(files)
+}
+
 impl PlayerView {
-    pub(super) fn start_folder_scan(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_folder_scan(
+        &mut self,
+        items: Vec<(PathBuf, bool)>,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(picker) = &mut self.quick_open else {
             return;
         };
         if picker.folder_scan.is_some() {
             return;
         }
-        let root = picker.directory.clone();
+
         let (recursive, hidden, sort) = (
             picker.include_subfolders,
             picker.filter.show_dot_folders,
@@ -120,7 +161,7 @@ impl PlayerView {
         let worker = state.clone();
         let result = cx
             .background_executor()
-            .spawn(async move { collect(root, recursive, hidden, sort, &worker) });
+            .spawn(async move { expand(items, recursive, hidden, sort, &worker) });
         cx.spawn(async move |view, cx| {
             let result = result.await;
             let _ = view.update(cx, |v, cx| {
@@ -142,7 +183,7 @@ impl PlayerView {
                 match result {
                     Ok(files) if !files.is_empty() => {
                         v.close_quick_open(cx);
-                        v.open_files(super::super::FileRequest::collected(files), true, cx);
+                        v.open_files(super::super::FileRequest::collected(files), append, cx);
                     }
                     Ok(_) => {
                         v.controller
@@ -179,6 +220,20 @@ fn opt_in_recursive_import_respects_visibility_order_and_cancellation() {
         fs::write(root.join(name), []).unwrap();
     }
     let state = State::default();
+    let mixed = expand(
+        vec![
+            (root.join("series"), true),
+            (root.join("series/03.mp4"), false),
+            (root.join("01.mp4"), false),
+        ],
+        false,
+        false,
+        Sort::default(),
+        &state,
+    )
+    .unwrap();
+    assert_eq!(mixed.len(), 3);
+    assert!(mixed[0].ends_with("02.mp4") && mixed[2].ends_with("01.mp4"));
     let scan = |deep, dot| collect(root.into(), deep, dot, Sort::default(), &state).unwrap();
     assert_eq!(scan(false, false).len(), 1);
     let all = scan(true, false);

@@ -30,6 +30,178 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(650);
 const SINGLE_CLICK_WAIT: Duration = Duration::from_millis(300);
 const VOLUME_STEP: f64 = 0.05;
 
+fn seek_binding(action: &str) -> Option<(usize, f64)> {
+    Some(match action {
+        "seekBackward" => (0, -1.),
+        "seekForward" => (0, 1.),
+        "seekMediumBackward" => (1, -1.),
+        "seekMediumForward" => (1, 1.),
+        "seekLongBackward" => (2, -1.),
+        "seekLongForward" => (2, 1.),
+        _ => return None,
+    })
+}
+
+// Precision touchpads split one gesture across many fractional wheel messages.
+// Keep the remainder for this gesture only, never across actions or reversals.
+#[derive(Default)]
+pub(super) struct WheelSteps {
+    last: Option<(Instant, MouseAction)>,
+    remainder: f64,
+    lines: f64,
+    unit: Option<std::mem::Discriminant<ScrollDelta>>,
+    sensitivity: u16,
+}
+
+impl WheelSteps {
+    fn scroll(
+        &mut self,
+        event: &ScrollEvent,
+        action: MouseAction,
+        sensitivity: u16,
+        now: Instant,
+    ) -> f64 {
+        use gpui::TouchPhase;
+        if matches!(
+            event.touch_phase,
+            TouchPhase::Started | TouchPhase::Cancelled
+        ) || self.sensitivity != sensitivity
+        {
+            self.last = None;
+        }
+        self.sensitivity = sensitivity;
+        if matches!(event.touch_phase, TouchPhase::Cancelled) {
+            return 0.;
+        }
+        let steps = self.take(event.delta, action, now);
+        if matches!(event.touch_phase, TouchPhase::Ended) {
+            self.last = None;
+        }
+        steps
+    }
+
+    fn take(&mut self, delta: ScrollDelta, action: MouseAction, now: Instant) -> f64 {
+        let unit = std::mem::discriminant(&delta);
+        let fresh = self.unit != Some(unit)
+            || self.last.is_none_or(|(time, prior)| {
+                prior != action || now.saturating_duration_since(time) > Duration::from_millis(250)
+            });
+        if fresh {
+            self.unit = Some(unit);
+            self.lines = if matches!(delta, ScrollDelta::Lines(_)) {
+                wheel_lines()
+            } else {
+                1.
+            };
+            self.remainder = 0.;
+        }
+        let units = match delta {
+            ScrollDelta::Lines(d) => f64::from(d.y) / self.lines,
+            ScrollDelta::Pages(d) => f64::from(d.y),
+            ScrollDelta::Pixels(d) => f64::from(f32::from(d.y)) / 60.,
+        };
+        if units == 0. || !units.is_finite() {
+            return 0.;
+        }
+        self.last = Some((now, action));
+        if units * self.remainder < 0. {
+            self.remainder = 0.;
+        }
+        let factor = if self.sensitivity == 0 {
+            1.
+        } else {
+            f64::from(self.sensitivity) / 100.
+        };
+        let sum = self.remainder + units * factor;
+        let steps = (sum + sum.signum() * 1e-6).trunc();
+        self.remainder = if (sum - steps).abs() < 1e-6 {
+            0.
+        } else {
+            sum - steps
+        };
+        steps.clamp(-4., 4.)
+    }
+}
+
+fn wheel_lines() -> f64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+        };
+        let mut lines = 0u32;
+        // GPUI already multiplied WHEEL_DELTA fractions by this user preference.
+        // SAFETY: the SPI query writes one UINT into a live, aligned buffer.
+        if unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                std::ptr::addr_of_mut!(lines).cast(),
+                0,
+            )
+        } != 0
+            && (1..u32::MAX).contains(&lines)
+        {
+            return f64::from(lines);
+        }
+        3.
+    }
+    #[cfg(not(windows))]
+    {
+        1.
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn precise_scroll_is_accumulated_per_gesture_and_action() {
+    let mut steps = WheelSteps::default();
+    let now = Instant::now();
+    let pixels = |n| ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(n)));
+    let volume = MouseAction::Volume;
+    for _ in 0..59 {
+        assert_eq!(steps.take(pixels(1.), volume, now), 0.);
+    }
+    assert_eq!(steps.take(pixels(1.), volume, now), 1.);
+    for n in [50., -30., 30.] {
+        assert_eq!(steps.take(pixels(n), volume, now), 0.);
+    }
+    assert_eq!(steps.take(pixels(40.), MouseAction::Seek, now), 0.);
+    assert_eq!(
+        steps.take(pixels(40.), MouseAction::Seek, now + Duration::from_secs(1)),
+        0.
+    );
+    let line = |y| ScrollDelta::Lines(gpui::point(0., y));
+    let tick = wheel_lines() as f32;
+    for _ in 0..3 {
+        assert_eq!(steps.take(line(tick / 4.), volume, now), 0.);
+    }
+    assert_eq!(steps.take(line(tick / 4.), volume, now), 1.);
+    assert_eq!(steps.take(line(-tick), volume, now), -1.);
+    use gpui::TouchPhase::*;
+    let mut scroll = |touch_phase, delta, sensitivity| {
+        steps.scroll(
+            &ScrollEvent {
+                position: Default::default(),
+                delta,
+                modifiers: Default::default(),
+                touch_phase,
+                source: gpui::ScrollSource::Pointer,
+            },
+            volume,
+            sensitivity,
+            now,
+        )
+    };
+    assert_eq!(scroll(Started, pixels(20.), 200), 0.);
+    assert_eq!(scroll(Ended, pixels(5.), 200), 0.);
+    assert_eq!(scroll(Moved, pixels(20.), 200), 0.);
+    assert_eq!(scroll(Moved, pixels(10.), 200), 1.);
+    assert_eq!(scroll(Moved, line(tick), 50), 0.);
+    assert_eq!(scroll(Moved, line(tick), 50), 1.);
+    assert_eq!(scroll(Cancelled, pixels(100.), 200), 0.);
+}
+
 #[cfg(windows)]
 pub(super) fn track_leave_after_click(window: &Window) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -76,6 +248,9 @@ impl PlayerView {
     ) {
         self.activity(cx);
         self.stage_press = None;
+        if self.playlist_focus.is_focused(window) {
+            self.focus.focus(window, cx);
+        }
         if self.picker_open {
             return;
         }
@@ -205,12 +380,8 @@ impl PlayerView {
                 self.send("togglePlayback", Value::Null, cx)
             }
             MouseAction::Fullscreen => self.toggle_fullscreen(window, cx),
-            MouseAction::Rewind if self.ui.loaded => {
-                self.playback(PlaybackCommand::SeekBy(-5.), cx)
-            }
-            MouseAction::Advance if self.ui.loaded => {
-                self.playback(PlaybackCommand::SeekBy(5.), cx)
-            }
+            MouseAction::Rewind if self.ui.loaded => self.seek_input(0, -1., None, cx),
+            MouseAction::Advance if self.ui.loaded => self.seek_input(0, 1., None, cx),
             MouseAction::Menu => self.send(
                 "context",
                 json!({"x": f32::from(pos.x), "y": f32::from(pos.y)}),
@@ -289,18 +460,15 @@ impl PlayerView {
         {
             return;
         }
-        let vertical = match event.delta {
-            ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => lines.y,
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y),
-        };
-        if vertical != 0. {
+        let action = self.ui.mouse.get(Gesture::Wheel);
+        let direction =
+            self.wheel_steps
+                .scroll(event, action, self.ui.wheel_sensitivity, Instant::now());
+        if direction != 0. {
             self.activity(cx);
-            let direction = f64::from(vertical.signum());
-            match self.ui.mouse.get(Gesture::Wheel) {
+            match action {
                 MouseAction::Volume => self.change_volume(VOLUME_STEP * direction, true, cx),
-                MouseAction::Seek if self.ui.loaded => {
-                    self.playback(PlaybackCommand::SeekBy(direction * 5.), cx)
-                }
+                MouseAction::Seek if self.ui.loaded => self.seek_input(0, direction, None, cx),
                 _ => return,
             }
             cx.stop_propagation();
@@ -434,17 +602,11 @@ impl PlayerView {
             }
             // An empty wall leaves the original player visible and interactive.
             if !(self.empty_wall() || self.workspace_expanded())
-                || !matches!(
-                    action.as_deref(),
-                    Some(
-                        "volumeDown"
-                            | "volumeUp"
-                            | "seekBackward"
-                            | "seekForward"
-                            | "togglePlayback"
-                            | "toggleFullscreen"
+                || action.as_deref().and_then(seek_binding).is_none()
+                    && !matches!(
+                        action.as_deref(),
+                        Some("volumeDown" | "volumeUp" | "togglePlayback" | "toggleFullscreen")
                     )
-                )
             {
                 if key == "f11" && !event.is_held {
                     self.toggle_fullscreen(window, cx);
@@ -460,7 +622,7 @@ impl PlayerView {
                 return;
             }
         }
-        if (key == "escape" && event.is_held) || self.playlist_selection_key(event, cx) {
+        if (key == "escape" && event.is_held) || self.playlist_selection_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -499,25 +661,23 @@ impl PlayerView {
             }
             return;
         }
-        let repeating = matches!(
-            action.as_str(),
-            "volumeDown"
-                | "volumeUp"
-                | "seekBackward"
-                | "seekForward"
-                | "frameBackward"
-                | "frameForward"
-        );
+        let seek = seek_binding(&action);
+        let repeating = seek.is_some()
+            || matches!(
+                action.as_str(),
+                "volumeDown" | "volumeUp" | "frameBackward" | "frameForward"
+            );
         if event.is_held && !repeating {
             return;
         }
         let quiet = self.ui.quiet_keyboard
-            && matches!(
-                action.as_str(),
-                "volumeDown" | "volumeUp" | "seekBackward" | "seekForward"
-            );
+            && (seek.is_some() || matches!(action.as_str(), "volumeDown" | "volumeUp"));
         if !quiet {
             self.activity(cx);
+        }
+        if let Some((tier, direction)) = seek {
+            self.seek_input(tier, direction, Some(event), cx);
+            return;
         }
         match action.as_str() {
             "openMedia" => self.send("openMedia", Value::Null, cx),
@@ -540,8 +700,6 @@ impl PlayerView {
                     cx,
                 );
             }
-            "seekBackward" => self.seek_key(-5., event, cx),
-            "seekForward" => self.seek_key(5., event, cx),
             "frameBackward" => self.playback(PlaybackCommand::FrameBackward, cx),
             "frameForward" => self.playback(PlaybackCommand::FrameForward, cx),
             "volumeDown" => self.change_volume(-VOLUME_STEP, !quiet, cx),
@@ -556,6 +714,39 @@ impl PlayerView {
             "toggleAlwaysOnTop" => self.toggle_topmost(window, cx),
             "openSettings" => self.send("openSettings", Value::Null, cx),
             _ => {}
+        }
+    }
+
+    fn seek_input(
+        &mut self,
+        tier: usize,
+        direction: f64,
+        event: Option<&KeyDownEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let step = self.ui.seek_steps[tier];
+        if step.by_frames
+            && step.frames == 1
+            && direction.abs() == 1.
+            && self.ui.loaded
+            && !self.ui.audio_only
+            && !self.ui.playing
+        {
+            self.playback(
+                if direction > 0. {
+                    PlaybackCommand::FrameForward
+                } else {
+                    PlaybackCommand::FrameBackward
+                },
+                cx,
+            );
+            return;
+        }
+        let delta = self.ui.seek_step(tier) * direction;
+        if let Some(event) = event {
+            self.seek_key(delta, event, cx);
+        } else {
+            self.playback(PlaybackCommand::SeekBy(delta), cx);
         }
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::player::settings::control as preferences;
 use openplayer_control::Reply;
 use openplayer_core::PlaybackCommand;
 use serde_json::{Value, json};
@@ -9,6 +10,7 @@ impl PlayerView {
             !self.control.policy.roots.is_empty(),
             self.plugins.registry.is_some(),
         );
+        list.push(preferences::tool());
         self.list_plugin_tools(&mut list);
         list
     }
@@ -214,6 +216,13 @@ impl PlayerView {
                     .control_setting("track", json!([kind, id]))
                     .map_err(|_| "Track selection failed")?;
                 accepted = true;
+            }
+            "player_settings" => {
+                let result = preferences::request(&mut self.controller, &args)?;
+                if args.get("value").is_some() {
+                    self.after_command(cx);
+                }
+                return Ok(result);
             }
             "setting_set" => {
                 let key = args["key"].as_str().ok_or("Missing setting")?;

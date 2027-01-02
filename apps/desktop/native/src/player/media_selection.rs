@@ -54,6 +54,16 @@ impl<Id: Copy + Ord> MediaSelection<Id> {
         }
     }
 
+    pub(super) fn select_range(
+        &mut self,
+        anchor: Id,
+        end: Id,
+        visible: impl IntoIterator<Item = Id>,
+    ) {
+        self.anchor = Some(anchor);
+        self.extend_to(end, visible, true);
+    }
+
     /// Keep the anchor fixed while Shift moves the focus in either direction.
     pub(super) fn extend_to(
         &mut self,
