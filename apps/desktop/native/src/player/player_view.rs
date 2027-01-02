@@ -170,6 +170,7 @@ pub(super) struct PlayerView {
     clock: Instant,
     playback_clock: PlaybackClock,
     chrome_motion: MotionState,
+    preview_overlap: MotionState,
     panel_motion: MotionState,
     settings_entrance: Entrance<String>,
     pub(super) language_reveal: super::motion::LanguageReveal,
@@ -419,6 +420,7 @@ impl PlayerView {
             over_controls: [false; 2],
             clock: now,
             chrome_motion: MotionState::default(),
+            preview_overlap: MotionState::default(),
             panel_motion: MotionState::default(),
             settings_entrance: Entrance::default(),
             language_reveal: Default::default(),
@@ -2297,11 +2299,23 @@ impl Render for PlayerView {
         }
 
         let (browser, browser_animating) = self.quick_open_view(window, cx);
+        // The decoder and its cached images are released on pointer exit.
+        // Keep only the transition alive so the tab can fade back in.
+        let previewing = self.filmstrip.is_some() && self.ui.show_filename && mini.is_none();
+        let overlap =
+            self.preview_overlap
+                .sample(preview_overlap_transition(previewing), now, reduced);
+        if !cfg!(windows) {
+            super::motion::request_frame(overlap, window);
+        }
         // A stationary pointer on Windows can leave a next-frame request
         // waiting for another WM_PAINT, especially with no video or on pause.
         // Share one wake-up with browser menus, search and listing transitions.
         let fade = cfg!(windows)
-            && (chrome.is_animating() || playback_popup_motion.is_animating() || browser_animating);
+            && (chrome.is_animating()
+                || overlap.is_animating()
+                || playback_popup_motion.is_animating()
+                || browser_animating);
         let update_time = show_chrome
             && self.ui.advancing
             && self.ui.duration > 0.
@@ -2385,7 +2399,7 @@ impl Render for PlayerView {
                             target.y_px(),
                             volume_allowed,
                             lower,
-                            self.filmstrip.is_some(),
+                            1. - overlap.target().alpha().clamp(0., 1.),
                             window,
                             cx,
                         )
@@ -2588,6 +2602,48 @@ fn system_reduced_motion() -> bool {
     }
     .is_ok();
     known && !animate.as_bool()
+}
+
+fn preview_overlap_transition(previewing: bool) -> Motion {
+    // Clear the tab as quickly as the preview arrives, but restore it gently
+    // so brief pointer excursions off the rail don't flash the title.
+    use gpui_ce_motion::Easing;
+    let clear = Target::default().opacity(0.);
+    Motion::new(Target::default().opacity(1.))
+        .initial(clear)
+        .exit(clear)
+        .present(previewing)
+        .transition(if previewing {
+            Transition::Tween(Duration::from_millis(112), Easing::EaseOut)
+        } else {
+            Transition::Tween(Duration::from_millis(300), Easing::EaseInOut)
+        })
+}
+
+#[test]
+fn filename_returns_gently_and_reverses_without_flashing() {
+    let mut state = MotionState::default();
+    let mut tab = |ms, previewing| {
+        1. - state
+            .sample(
+                preview_overlap_transition(previewing),
+                Duration::from_millis(ms),
+                false,
+            )
+            .target()
+            .alpha()
+    };
+    assert_eq!(tab(0, false), 1.);
+    tab(10, true);
+    assert_eq!(tab(130, true), 0.);
+    assert_eq!(tab(150, false), 0.);
+    assert!(tab(200, false) < 0.15);
+    let mid = tab(300, false);
+    assert!((0.4..0.6).contains(&mid));
+    assert!((tab(300, true) - mid).abs() < 0.001);
+    assert_eq!(tab(420, true), 0.);
+    tab(430, false);
+    assert_eq!(tab(740, false), 1.);
 }
 
 fn chrome_transition(present: bool, reduced: bool) -> Motion {

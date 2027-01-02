@@ -15,7 +15,7 @@ impl PlayerView {
         slide: f32,
         volume_allowed: bool,
         filename: Option<gpui::SharedString>,
-        preview_open: bool,
+        tab_alpha: f32,
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -27,7 +27,7 @@ impl PlayerView {
         let (inside, above) = if inline {
             (filename, None)
         } else {
-            (None, filename.filter(|_| !preview_open))
+            (None, filename.filter(|_| tab_alpha > 0.))
         };
         let palette = self.palette;
         let (position, current_time, total_time) = self.timeline();
@@ -164,7 +164,9 @@ impl PlayerView {
             .flex_col()
             .gap_2()
             .rounded(px(14.))
-            .when(above.is_some(), |bar| bar.rounded_tl(px(0.)))
+            .when(above.is_some(), |bar| {
+                bar.rounded_tl(px(14. * (1. - tab_alpha)))
+            })
             .px(px(if compact { 8. } else { 14. }))
             .py(px(if compact { 8. } else { 12. }))
             .map(|panel| {
@@ -189,14 +191,17 @@ impl PlayerView {
                     && !self.reduced_motion
                     && !cx.reduce_motion()
                     && self.seek_preview.is_none();
-                el.child(filename_tab(
-                    name,
-                    f32::from(width),
-                    compact,
-                    palette,
-                    f32::from(self.ui.filename_size),
-                    animate.then_some(position),
-                ))
+                el.child(
+                    filename_tab(
+                        name,
+                        f32::from(width),
+                        compact,
+                        palette,
+                        f32::from(self.ui.filename_size),
+                        animate.then_some(position),
+                    )
+                    .opacity(tab_alpha),
+                )
             })
             .child(timeline)
             .child(
