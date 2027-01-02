@@ -905,6 +905,13 @@
       "manage": "再生バーをカスタマイズ",
       "playerTitle": "メインプレーヤー · 再生バー",
       "browserTitle": "メディアブラウザー · 下部の操作",
+      "showFilename": "動画のファイル名を表示",
+      "showFilenameDescription": "再生コントロールと一緒にファイル名だけを表示し、フォルダーのパスは表示しません。",
+      "filenamePosition": "ファイル名の位置",
+      "filenameSize": "ファイル名の文字サイズ",
+      "topLeft": "左上",
+      "aboveTimeline": "シークバーの上",
+      "inBar": "再生バー内",
       "browserAppend": "「プレイリストに追加」ボタンを個別に表示",
       "browserAppendDescription": "再生を止めずに選択したファイルをリストの末尾に追加します。オフの場合も「メディアを開く」の「選択項目を開く」横の矢印から追加できます。"
     },

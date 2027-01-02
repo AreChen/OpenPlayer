@@ -25,6 +25,9 @@ pub(super) const MOUSE: &str = "stageMouseBindings";
 pub(super) const HIDE_DELAY: &str = "playbackControlsIdleSeconds";
 pub(super) const QUIET_KEYBOARD: &str = "quietKeyboardControls";
 pub(super) const WHEEL_SENSITIVITY: &str = "wheelSensitivity";
+pub(super) const SHOW_FILENAME: &str = "showFilename";
+pub(super) const FILENAME_SIZE: &str = "filenameSize";
+pub(super) const FILENAME_POSITION: &str = "filenamePosition";
 pub(super) const BROWSER_APPEND: &str = "browserAppend";
 pub(super) const TIMELINE_PREVIEW: &str = "timelinePreview";
 #[cfg(windows)]
@@ -219,6 +222,9 @@ impl Preferences {
                 crate::player::ui_state::SEEK_KEYS[0],
                 crate::player::ui_state::SEEK_KEYS[1],
                 crate::player::ui_state::SEEK_KEYS[2],
+                SHOW_FILENAME,
+                FILENAME_POSITION,
+                FILENAME_SIZE,
                 BROWSER_APPEND,
                 TIMELINE_PREVIEW,
                 RESTORE_QUEUE,

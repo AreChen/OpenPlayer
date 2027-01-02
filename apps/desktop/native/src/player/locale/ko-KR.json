@@ -905,6 +905,13 @@
       "manage": "재생 막대 맞춤 설정",
       "playerTitle": "기본 플레이어 · 재생 막대",
       "browserTitle": "미디어 탐색기 · 하단 작업",
+      "showFilename": "동영상 파일 이름 표시",
+      "showFilenameDescription": "재생 컨트롤과 함께 파일 이름만 표시하고 폴더 경로는 숨깁니다.",
+      "filenamePosition": "파일 이름 위치",
+      "filenameSize": "파일 이름 글자 크기",
+      "topLeft": "왼쪽 위",
+      "aboveTimeline": "진행 표시줄 위",
+      "inBar": "재생 바 안",
       "browserAppend": "‘재생 목록에 추가’ 버튼 따로 표시",
       "browserAppendDescription": "재생을 중단하지 않고 선택한 파일을 목록 끝에 추가합니다. 이 옵션을 꺼도 ‘미디어 열기’에서 ‘선택 항목 열기’ 옆 화살표를 눌러 추가할 수 있습니다."
     },

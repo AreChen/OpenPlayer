@@ -37,6 +37,8 @@ impl PlayerView {
         if self.ui.settings != state.settings
             || self.ui.seek_steps != state.seek_steps
             || self.ui.wheel_sensitivity != state.wheel_sensitivity
+            || self.ui.filename_size != state.filename_size
+            || self.ui.show_filename != state.show_filename
         {
             self.preferences.number = Default::default();
         }

@@ -29,6 +29,7 @@ Windows 正式安装版通过资源管理器启动独立窗口。助手退出后
 - `{"key":"seekMedium","value":{"unit":"frames","amount":12}}` 将中跳设为 12 帧。seekShort、seekMedium、seekLong 可分别按秒或帧设置。
 - `{"key":"wheelSensitivity","value":125}` 同时调整滚轮与触控板灵敏度。可在返回的范围内使用任意整数百分比。为 `shortcut.seekMediumForward` 绑定快捷键时，应使用未占用的组合，如 `Ctrl+ArrowRight`。冲突时拒绝覆盖。
 - `browserAppend` 控制「打开媒体」窗口底部的独立添加按钮，关闭后仍可从「打开所选」旁的箭头添加，不影响主播放栏。关闭 `restoreQueue` 也会清除上次启动列表。
+- 4.5.2 起，`showFilename` 控制本地视频文件名是否随播放控件显示，默认开启。`filenamePosition` 支持 `topLeft`、`aboveTimeline`（默认）和 `inBar`。三个位置共用 `filenameSize`，取 10 到 22 的整数，默认 12 逻辑像素。关闭后保留位置和大小。
 
 默认值、范围和选项来自原生设置行。通用接口不暴露无痕、沙盒权限、凭据、设备标识、系统注册或插件数据。主题和插件继续使用专用工具，原有 `setting_set` 仍可调整音量等播放参数。
 

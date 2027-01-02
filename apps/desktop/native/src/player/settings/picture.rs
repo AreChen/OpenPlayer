@@ -167,7 +167,7 @@ impl PlayerView {
                         .gap_2()
                         .items_center()
                         .justify_between()
-                        .child(heading(ui.label("settings.nav.picture"), pal))
+                        .child(self.group_heading("tracks", ui.label("settings.nav.picture")))
                         .child(
                             choices()
                                 .when(

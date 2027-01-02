@@ -905,6 +905,13 @@
       "manage": "Personnaliser la barre de lecture",
       "playerTitle": "Lecteur principal · Barre de lecture",
       "browserTitle": "Navigateur de médias · Barre inférieure",
+      "showFilename": "Afficher le nom du fichier vidéo",
+      "showFilenameDescription": "Le nom du fichier apparaît avec les commandes de lecture. Le chemin du dossier reste masqué.",
+      "filenamePosition": "Position du nom",
+      "filenameSize": "Taille du nom de fichier",
+      "topLeft": "En haut à gauche",
+      "aboveTimeline": "Au-dessus de la barre de progression",
+      "inBar": "Dans la barre de lecture",
       "browserAppend": "Afficher un bouton « Ajouter à la liste » distinct",
       "browserAppendDescription": "Ajoute la sélection en fin de liste sans interrompre la lecture. Si cette option est désactivée, utilisez la flèche à côté de « Ouvrir la sélection » dans « Ouvrir un média »."
     },

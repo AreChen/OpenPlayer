@@ -44,6 +44,20 @@ impl Group {
         }
     }
 
+    fn glyph(self) -> &'static str {
+        use ControlPosition::*;
+        match self {
+            Self::Menu(0) => "openMedia",
+            Self::Menu(1) => "play",
+            Self::Menu(_) => "maximize",
+            Self::MenuPlugins | Self::BarPlugins => "plugin",
+            Self::Bar(Timeline) => "frames",
+            Self::Bar(BeforePlay) => "previous",
+            Self::Bar(AfterPlay) => "next",
+            Self::Bar(Tail) => "more",
+        }
+    }
+
     fn title(self) -> &'static str {
         use ControlPosition::*;
         match self {
@@ -314,6 +328,7 @@ impl PlayerView {
     pub(super) fn layout_heading(
         &self,
         id: &'static str,
+        glyph: &'static str,
         title: SharedString,
         expanded: bool,
         cx: &Context<Self>,
@@ -341,7 +356,7 @@ impl PlayerView {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(heading(title, p))
+            .child(self.group_heading(glyph, title))
             .child(tab_stop(edit, p))
     }
 
@@ -385,6 +400,7 @@ impl PlayerView {
             .gap_3()
             .child(self.layout_heading(
                 "layout-edit",
+                if menu { "list" } else { "toolbarLayout" },
                 ui.label(title),
                 expanded,
                 cx,
@@ -567,7 +583,7 @@ impl PlayerView {
             .id(item_id("layout-panel", group.title()))
             .gap_1()
             .anchor_scroll(anchor)
-            .child(heading(self.ui.label(group.title()), p));
+            .child(self.group_heading(group.glyph(), self.ui.label(group.title())));
         if section.choices.is_empty() {
             let empty = if group.menu() {
                 "settings.menu.empty"

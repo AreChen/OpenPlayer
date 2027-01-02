@@ -905,6 +905,13 @@
       "manage": "Customize playback bar",
       "playerTitle": "Main player · Playback bar",
       "browserTitle": "Media browser · Footer",
+      "showFilename": "Show video filename",
+      "showFilenameDescription": "Show the filename with the playback controls. The folder path stays hidden.",
+      "filenamePosition": "Filename position",
+      "filenameSize": "Filename size",
+      "topLeft": "Top left",
+      "aboveTimeline": "Above the timeline",
+      "inBar": "Inside the playback bar",
       "browserAppend": "Show a separate “Add to playlist” button",
       "browserAppendDescription": "Add selected files to the end of the playlist without interrupting playback. When off, use the arrow next to “Open selected” in the Open media window."
     },

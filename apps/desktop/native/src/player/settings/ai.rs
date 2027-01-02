@@ -30,7 +30,7 @@ impl PlayerView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(heading(label("title"), palette))
+            .child(self.group_heading("sparkles", label("title")))
             .child(
                 card(palette)
                     .child(toggle(
@@ -47,7 +47,7 @@ impl PlayerView {
         if !crate::distribution::current().direct() {
             return panel.child(
                 card(palette)
-                    .child(heading(label("clients"), palette))
+                    .child(self.group_heading("plugin", label("clients")))
                     .child(
                         div()
                             .text_color(palette.muted)
@@ -56,7 +56,7 @@ impl PlayerView {
             );
         }
         let mut clients = card(palette)
-            .child(heading(label("clients"), palette))
+            .child(self.group_heading("plugin", label("clients")))
             .child(div().text_color(palette.muted).child(label("clientHint")));
         for (i, client) in Harness::ALL.iter().enumerate() {
             let status = self.control.status[i];

@@ -905,6 +905,13 @@
       "manage": "自定义播放栏",
       "playerTitle": "主播放器 · 播放栏",
       "browserTitle": "媒体浏览器 · 底部操作",
+      "showFilename": "显示视频文件名",
+      "showFilenameDescription": "随播放控件一起显示和隐藏，只显示文件名，不显示文件夹路径。",
+      "filenamePosition": "文件名位置",
+      "filenameSize": "文件名大小",
+      "topLeft": "左上角",
+      "aboveTimeline": "进度条上方",
+      "inBar": "播放栏内",
       "browserAppend": "单独显示「添加到播放列表」按钮",
       "browserAppendDescription": "在「打开媒体」窗口底部，将所选文件加到队尾，当前播放不中断。关闭时，点击「打开所选」旁的箭头也能添加。"
     },

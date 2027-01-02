@@ -338,6 +338,14 @@ impl PlaybackToolbarLayout {
         }
     }
 
+    // Reserve both groups of buttons and the gaps on either side of the label.
+    pub(super) fn filename_space(&self, width: Pixels) -> f32 {
+        let buttons =
+            1 + self.strip.len() + self.inline_plugin_count + usize::from(self.has_overflow);
+        let inner = f32::from(width) - if self.compact { 36. } else { 76. };
+        inner - buttons as f32 * (36. + self.gap) - 12.
+    }
+
     pub(super) fn timeline_contains(&self, control: NativePlaybackControl) -> bool {
         self.timeline.contains(&control)
     }
@@ -390,6 +398,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             [NativePlaybackControl::Volume]
         );
+    }
+
+    #[test]
+    fn filename_yields_to_native_and_plugin_buttons() {
+        let layout = |width, plugins| {
+            PlaybackToolbarLayout::new(px(width), &BTreeSet::new(), plugins, &Order::default())
+        };
+        assert!(layout(340., 3).filename_space(px(340.)) < 110.);
+        assert!(layout(1280., 3).filename_space(px(1280.)) >= 110.);
+        assert!(layout(1280., 40).filename_space(px(1280.)) < 110.);
     }
 
     #[test]

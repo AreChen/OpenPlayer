@@ -216,14 +216,19 @@ impl PlayerView {
                 true,
                 cx,
             ))
-            .when_some(self.ui.media.as_ref().filter(|_| wide), |el, media| {
-                el.child(
-                    div()
-                        .max_w(layout.bar.size.width * 0.28)
-                        .truncate()
-                        .child(media.name.clone()),
-                )
-            })
+            .when_some(
+                self.ui.media.as_ref().filter(|m| {
+                    wide && (m.filename.is_none() || self.ui.audio_only || self.ui.show_filename)
+                }),
+                |el, media| {
+                    el.child(
+                        div()
+                            .max_w(layout.bar.size.width * 0.28)
+                            .truncate()
+                            .child(media.name.clone()),
+                    )
+                },
+            )
             .when(layout.bar.size.width >= px(250.), |el| {
                 el.child(div().flex_none().text_color(p.muted).child(
                     if wide && self.ui.duration > 0. {

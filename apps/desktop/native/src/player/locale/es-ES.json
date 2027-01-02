@@ -905,6 +905,13 @@
       "manage": "Personalizar la barra de reproducción",
       "playerTitle": "Reproductor · Barra de reproducción",
       "browserTitle": "Explorador multimedia · Barra inferior",
+      "showFilename": "Mostrar nombre del archivo de vídeo",
+      "showFilenameDescription": "El nombre aparece junto a los controles de reproducción. Se oculta la ruta de la carpeta.",
+      "filenamePosition": "Posición del nombre",
+      "filenameSize": "Tamaño del nombre de archivo",
+      "topLeft": "Arriba a la izquierda",
+      "aboveTimeline": "Sobre la línea de tiempo",
+      "inBar": "En la barra de reproducción",
       "browserAppend": "Mostrar «Añadir a la lista» como botón independiente",
       "browserAppendDescription": "Añade la selección al final de la lista sin interrumpir la reproducción. Si se desactiva, usa la flecha junto a «Abrir los seleccionados» en «Abrir contenido multimedia»."
     },

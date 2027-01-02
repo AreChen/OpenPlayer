@@ -405,9 +405,7 @@ impl PlayerView {
                 .gap_5()
                 .child(self.layout_settings(false, content_width, cx))
                 .child(self.entries_for(
-                    native().filter(|r| {
-                        matches!(r.target, super::entries::Target::Native("browserAppend"))
-                    }),
+                    native().filter(|r| matches!(r.target, super::entries::Target::Native(_))),
                     narrow,
                     cx,
                 )),

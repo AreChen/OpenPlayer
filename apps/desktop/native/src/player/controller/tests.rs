@@ -15,6 +15,31 @@ fn test_controller(directory: &Path) -> Result<Controller> {
 }
 
 #[test]
+fn overlay_only_shows_the_loaded_local_video_basename() {
+    let mut state = super::super::ui_state::UiState {
+        media: Some(named_item(&Media::local(
+            "private/folder/第 9 集.mp4".into(),
+        ))),
+        show_filename: true,
+        ..Default::default()
+    };
+    assert!(state.video_filename().is_none());
+    state.loaded = true;
+    assert_eq!(state.video_filename().as_deref(), Some("第 9 集.mp4"));
+    state.show_filename = false;
+    assert!(state.video_filename().is_none());
+    state.show_filename = true;
+    state.audio_only = true;
+    assert!(state.video_filename().is_none());
+    state.audio_only = false;
+    state.media = Some(named_item(&Media::stream(
+        PRIVATE_STREAM.into(),
+        PRIVATE_STREAM.into(),
+    )));
+    assert!(state.video_filename().is_none());
+}
+
+#[test]
 fn media_favorite_index_follows_toggles_and_profile_reload() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let root = profile.path();

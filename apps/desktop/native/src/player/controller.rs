@@ -101,8 +101,18 @@ const SETTINGS_DELAY: Duration = Duration::from_millis(350);
 const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 
 fn named_item(media: &Media) -> NamedItem {
+    // Resolve once per load. A network title may contain a URL or credentials.
+    let filename = if media.network {
+        None
+    } else {
+        Path::new(&media.source)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|s| s.replace(['\r', '\n', '\t'], " ").into())
+    };
     NamedItem {
         name: media.name.clone(),
+        filename,
     }
 }
 

@@ -284,10 +284,12 @@ impl PlayerView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(heading(
-                        self.display_label("settings.appearance.title"),
-                        palette,
-                    ))
+                    .child(
+                        self.group_heading(
+                            "palette",
+                            self.display_label("settings.appearance.title"),
+                        ),
+                    )
                     .child(self.setting_button(
                         "appearance-reset",
                         "common.reset",
@@ -340,9 +342,9 @@ impl PlayerView {
                                 self.search_anchor("settings.appearance.accent")
                                     .or_else(|| self.search_anchor("settings.appearance.freePick")),
                             )
-                            .child(heading(
+                            .child(self.group_heading(
+                                "edit",
                                 self.display_label("settings.appearance.accent"),
-                                palette,
                             ))
                             .child(
                                 accents.child(
@@ -467,9 +469,9 @@ impl PlayerView {
                             .min_w_0()
                             .when(two_columns, |d| d.flex_1())
                             .id("find-chrome")
-                            .child(heading(
+                            .child(self.group_heading(
+                                "maximize",
                                 self.display_label("settings.appearance.chrome"),
-                                palette,
                             ))
                             .children(
                                 entries
@@ -491,7 +493,7 @@ impl PlayerView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(heading(self.display_label("settings.about.title"), palette))
+            .child(self.group_heading("info", self.display_label("settings.about.title")))
             .child(
                 card(palette)
                     .flex_row()
@@ -541,11 +543,13 @@ impl PlayerView {
                     |body, offer| {
                         body.child(
                             card(palette)
-                                .child(heading(
-                                    ui.label("settings.about.upgradeTitle")
-                                        .replace("{version}", &offer.version),
-                                    palette,
-                                ))
+                                .child(
+                                    self.group_heading(
+                                        "download",
+                                        ui.label("settings.about.upgradeTitle")
+                                            .replace("{version}", &offer.version),
+                                    ),
+                                )
                                 .child(
                                     div()
                                         .text_color(palette.muted)
@@ -612,7 +616,7 @@ impl PlayerView {
             let info = card(self.palette)
                 .id("find-update")
                 .anchor_scroll(self.search_anchor("settings.about.checkForUpdates"))
-                .child(heading(ui.label("settings.about.update"), self.palette))
+                .child(self.group_heading("download", ui.label("settings.about.update")))
                 .child(
                     div()
                         .text_color(self.palette.muted)
@@ -690,7 +694,7 @@ impl PlayerView {
         card(self.palette)
             .id("find-update")
             .anchor_scroll(self.search_anchor("settings.about.checkForUpdates"))
-            .child(heading(ui.label("settings.about.update"), self.palette))
+            .child(self.group_heading("download", ui.label("settings.about.update")))
             .child(div().text_color(self.palette.muted).child(message))
             .when_some(
                 match status {

@@ -55,7 +55,7 @@ pub(super) enum Kind {
     Options(Vec<OptionItem>),
     Shortcut,
     Seek(usize),
-    Percent(crate::player::ui_state::PercentRange),
+    Integer(crate::player::ui_state::IntegerRange),
     Slider {
         name: &'static str,
         min: f64,
@@ -84,7 +84,7 @@ pub(super) struct Entry {
 impl Entry {
     pub fn display(&self, value: &Value, ui: &UiState) -> SharedString {
         match &self.kind {
-            Kind::Percent(_) => format!("{value}%").into(),
+            Kind::Integer(r) => format!("{value}{}", r.suffix).into(),
             Kind::Seek(_) => {
                 let step =
                     serde_json::from_value::<crate::player::ui_state::SeekStep>(value.clone())
@@ -361,6 +361,15 @@ impl PlayerView {
         use Section::*;
         let ui = &self.ui;
         let mut rows = shared_entries(ui);
+        // Position and size stay discoverable for automation even when the UI switch is off.
+        if !ui.show_filename {
+            rows.retain(|row| {
+                !matches!(
+                    row.target,
+                    Target::Native("filenamePosition" | "filenameSize")
+                )
+            });
+        }
         // The remaining controls use local actions, separate authorization or
         // dedicated tools. Never enumerate devices or plugins for AI preferences.
         let mut native = |section, key: &str, cmd, current, default, kind| {
@@ -664,6 +673,39 @@ pub(super) fn shared_entries(ui: &UiState) -> Vec<Entry> {
             Seek(i),
         );
     }
+    use crate::player::ui_state::{FILENAME_SIZE_RANGE, FilenamePosition};
+    native(
+        Toolbar,
+        "settings.toolbar.showFilename",
+        "showFilename",
+        json!(ui.show_filename),
+        json!(true),
+        Switch,
+    );
+    native(
+        Toolbar,
+        "settings.toolbar.filenamePosition",
+        "filenamePosition",
+        json!(ui.filename_position.key()),
+        json!(FilenamePosition::default().key()),
+        Options(
+            FilenamePosition::ALL
+                .into_iter()
+                .map(|position| {
+                    let key = position.key();
+                    OptionItem::new(json!(key), ui.label(&format!("settings.toolbar.{key}")))
+                })
+                .collect(),
+        ),
+    );
+    native(
+        Toolbar,
+        "settings.toolbar.filenameSize",
+        "filenameSize",
+        json!(ui.filename_size),
+        json!(FILENAME_SIZE_RANGE.default),
+        Integer(FILENAME_SIZE_RANGE),
+    );
     native(
         Toolbar,
         "settings.toolbar.browserAppend",
@@ -733,7 +775,7 @@ pub(super) fn shared_entries(ui: &UiState) -> Vec<Entry> {
         Target::Native("wheelSensitivity"),
         json!(ui.wheel_sensitivity),
         json!(crate::player::ui_state::WHEEL_RANGE.default),
-        Kind::Percent(crate::player::ui_state::WHEEL_RANGE),
+        Kind::Integer(crate::player::ui_state::WHEEL_RANGE),
     ));
     rows.extend(ui.shortcut_rows.iter().map(|s| Entry::shortcut(ui, s)));
     rows

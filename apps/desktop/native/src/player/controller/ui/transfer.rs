@@ -216,6 +216,21 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut app = fresh(dir.path())?;
         let before = request(&mut app, &json!({})).unwrap();
+        assert_eq!(
+            request(&mut app, &json!({"key":"showFilename"})).unwrap()["value"],
+            true
+        );
+        assert_eq!(
+            request(&mut app, &json!({"key":"filenamePosition"})).unwrap()["value"],
+            "aboveTimeline"
+        );
+        let size = request(&mut app, &json!({"key":"filenameSize"})).unwrap();
+        assert_eq!(size["value"], 12);
+        assert_eq!(size["default"], 12);
+        assert_eq!(
+            size["schema"],
+            json!({"type":"integer","minimum":10,"maximum":22,"multipleOf":1,"unit":"px"})
+        );
         let entries = before["settings"].as_array().unwrap();
         let mut seen = std::collections::HashSet::new();
         for row in entries {
@@ -253,6 +268,11 @@ mod tests {
             json!({"key":"wheelSensitivity","value":100.5}),
             json!({"key":"queueProperties","value":true}),
             json!({"key":"browserAppend","value":1}),
+            json!({"key":"showFilename","value":1}),
+            json!({"key":"filenamePosition","value":"other"}),
+            json!({"key":"filenameSize","value":9}),
+            json!({"key":"filenameSize","value":23}),
+            json!({"key":"filenameSize","value":14.5}),
             json!({"key":"mouse.wheel","value":"menu"}),
             json!({"key":"shortcut.seekMediumForward","value":"ArrowRight"}),
             json!({"key":"shortcut.seekLongBackward","value":"extra+meta"}),
@@ -272,6 +292,9 @@ mod tests {
             ("monitorOpacity", json!(0.66)),
             ("controlsIdle", json!(5)),
             ("browserAppend", json!(true)),
+            ("filenamePosition", json!("inBar")),
+            ("showFilename", json!(false)),
+            ("filenameSize", json!(17)),
             ("restoreQueue", json!(true)),
         ];
         for (key, value) in &changes {

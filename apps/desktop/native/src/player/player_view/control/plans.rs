@@ -487,13 +487,13 @@ impl PlayerView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(heading(t("title"), p))
+            .child(self.group_heading("schedule", t("title")))
             .when_some(self.plans.error.clone(), |panel, e| {
                 panel.child(div().text_color(p.danger).child(e))
             });
         if let Some(plan) = &self.plans.pending {
             let mut draft = card()
-                .child(heading(t("review"), p))
+                .child(self.group_heading("check", t("review")))
                 .child(plan["name"].as_str().unwrap_or_default().to_owned())
                 .child(div().text_color(p.muted).child(timing(plan)));
             for (i, step) in plan["steps"].as_array().into_iter().flatten().enumerate() {
@@ -531,14 +531,14 @@ impl PlayerView {
         panel = panel
             .child(
                 card()
-                    .child(heading(t("new"), p))
+                    .child(self.group_heading("edit", t("new")))
                     .child(div().text_color(p.muted).child(t("hint")))
                     .child(timer_row(&self.plans.minutes, "minuteUnit", "sleep"))
                     .child(timer_row(&self.plans.episodes, "episodeUnit", "episodes")),
             )
             .child(
                 card()
-                    .child(heading(t("lists"), p))
+                    .child(self.group_heading("list", t("lists")))
                     .child(div().text_color(p.muted).child(t("listHint")))
                     .child(field(&self.plans.title, Some(t("name"))))
                     .child(row().child(button("playlist", "", false))),

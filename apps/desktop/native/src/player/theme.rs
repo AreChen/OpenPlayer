@@ -55,6 +55,11 @@ impl AssetSource for Assets {
         if path == LOGO {
             return Ok(Some(Cow::Borrowed(LOGO_SVG)));
         }
+        if path == "transport-fillet.svg" {
+            return Ok(Some(Cow::Borrowed(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path fill="white" d="M0 0A14 14 0 0 0 14 14H0Z"/></svg>"#,
+            )));
+        }
         let name = match path {
             "tracks" => "mediaTracks",
             "volume" => "volumeHigh",

@@ -905,6 +905,13 @@
       "manage": "自訂播放欄",
       "playerTitle": "主播放器 · 播放列",
       "browserTitle": "媒體瀏覽器 · 底部操作",
+      "showFilename": "顯示影片檔名",
+      "showFilenameDescription": "隨播放控制項一起顯示和隱藏，只顯示檔名，不顯示資料夾路徑。",
+      "filenamePosition": "檔名位置",
+      "filenameSize": "檔名大小",
+      "topLeft": "左上角",
+      "aboveTimeline": "進度列上方",
+      "inBar": "播放列內",
       "browserAppend": "單獨顯示「加入播放清單」按鈕",
       "browserAppendDescription": "在「開啟媒體」視窗底部，將所選檔案加入清單末端，不中斷播放。關閉時，點選「開啟所選」旁的箭頭也能加入。"
     },

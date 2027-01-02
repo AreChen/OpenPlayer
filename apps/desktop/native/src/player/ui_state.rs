@@ -8,23 +8,61 @@ use gpui::SharedString;
 use openplayer_media::Track;
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum FilenamePosition {
+    TopLeft,
+    #[default]
+    AboveTimeline,
+    InBar,
+}
+
+impl FilenamePosition {
+    pub const ALL: [Self; 3] = [Self::TopLeft, Self::AboveTimeline, Self::InBar];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::TopLeft => "topLeft",
+            Self::AboveTimeline => "aboveTimeline",
+            Self::InBar => "inBar",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
+}
+
 pub(super) const DEFAULT_MONITOR_OPACITY: f64 = 0.85;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PercentRange {
+pub(super) struct IntegerRange {
     pub min: u16,
     pub max: u16,
     pub default: u16,
     pub step: u32,
+    pub suffix: &'static str,
+    pub unit: &'static str,
 }
 
-pub(super) const WHEEL_RANGE: PercentRange = PercentRange {
+pub(super) const WHEEL_RANGE: IntegerRange = IntegerRange {
     min: 25,
     max: 200,
     default: 100,
     step: 5,
+    suffix: "%",
+    unit: "percent",
 };
-impl PercentRange {
+
+pub(super) const FILENAME_SIZE_RANGE: IntegerRange = IntegerRange {
+    min: 10,
+    max: 22,
+    default: 12,
+    step: 1,
+    suffix: " px",
+    unit: "px",
+};
+
+impl IntegerRange {
     pub fn contains(self, value: u64) -> bool {
         (u64::from(self.min)..=u64::from(self.max)).contains(&value)
     }
@@ -147,6 +185,9 @@ pub(crate) struct UiState {
     pub(super) hide_delay: u64,
     pub(super) seek_steps: [SeekStep; 3],
     pub(super) wheel_sensitivity: u16,
+    pub(super) show_filename: bool,
+    pub(super) filename_position: FilenamePosition,
+    pub(super) filename_size: u16,
     pub(super) browser_append: bool,
     pub(super) timeline_preview: bool,
     pub(super) restore_queue: bool,
@@ -172,6 +213,14 @@ pub(crate) struct UiState {
 }
 
 impl UiState {
+    pub(super) fn video_filename(&self) -> Option<SharedString> {
+        if self.loaded && !self.audio_only && self.show_filename {
+            self.media.as_ref()?.filename.clone()
+        } else {
+            None
+        }
+    }
+
     // Multi-frame jumps use the source rate. Audio and unknown rates keep
     // the seconds preference for the same tier.
     pub(super) fn seek_step(&self, tier: usize) -> f64 {
@@ -202,6 +251,7 @@ impl UiState {
 #[derive(Clone, Debug)]
 pub(super) struct NamedItem {
     pub name: String,
+    pub filename: Option<SharedString>,
 }
 
 #[derive(Clone, Debug)]

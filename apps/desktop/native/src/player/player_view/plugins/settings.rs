@@ -12,7 +12,7 @@ use crate::player::{
     locale,
     motion::sample_disclosure,
     theme::icon,
-    widgets::{command, heading, item_id, text_button, tooltip},
+    widgets::{command, item_id, text_button, tooltip},
 };
 
 pub(super) const METADATA_LABEL_WIDTH: Pixels = px(68.);
@@ -228,7 +228,7 @@ impl PlayerView {
                     .child(
                         div()
                             .flex_1()
-                            .child(heading(ui.label("center.title"), palette)),
+                            .child(self.group_heading("plugin", ui.label("center.title"))),
                     )
                     .child(command(
                         text_button(

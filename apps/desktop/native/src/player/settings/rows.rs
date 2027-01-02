@@ -16,10 +16,18 @@ fn reset_button(button: Stateful<Div>, always: bool, p: Palette) -> Stateful<Div
 }
 
 impl PlayerView {
+    pub(in crate::player) fn group_heading(
+        &self,
+        glyph: &'static str,
+        title: impl IntoElement,
+    ) -> Div {
+        self.settings_heading(glyph, title, false)
+    }
+
     pub(super) fn settings_heading(
         &self,
         glyph: impl Into<SharedString>,
-        title: impl Into<SharedString>,
+        title: impl IntoElement,
         plugin: bool,
     ) -> Div {
         let p = self.palette;
@@ -35,7 +43,7 @@ impl PlayerView {
                     .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(14.))
-                    .child(title.into()),
+                    .child(title),
             )
             .when(plugin, |d| {
                 d.child(
@@ -183,7 +191,7 @@ impl PlayerView {
                     .child(unit)
                     .into_any_element()
             }
-            Kind::Percent(range) => {
+            Kind::Integer(range) => {
                 let Target::Native(name) = target else {
                     return div().into_any_element();
                 };
@@ -199,10 +207,10 @@ impl PlayerView {
                             r.title.clone(),
                             current,
                             Scale::new(range.min.into(), range.max.into(), 1)
-                                .mark(range.default.into(), 2),
+                                .mark(range.default.into(), range.step / 2),
                         )
                         .increment(range.step)
-                        .suffix("%")
+                        .suffix(range.suffix)
                         .render(
                             &self.preferences.number,
                             p,

@@ -83,7 +83,7 @@ use super::{
     controller::Controller,
     motion::Entrance,
     theme::{Palette, icon, logo},
-    ui_state::{MediaPanel, MenuPosition, UiState},
+    ui_state::{FilenamePosition, MediaPanel, MenuPosition, UiState},
     updates::{UpdateSmoke, UpdateStatus},
     widgets::{button_feedback, tooltip},
     window_layout::{FitRequest, observe_manual_resize},
@@ -1780,7 +1780,7 @@ impl PlayerView {
         )
     }
 
-    fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn titlebar(&self, actions: Vec<gpui::AnyElement>, window: &Window, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let (maximize_icon, maximize_label) = if window.is_fullscreen() {
             ("exitFullscreen", "controls.exitFullscreen")
@@ -1818,7 +1818,7 @@ impl PlayerView {
                         .flex()
                         .max_w((window.viewport_size().width - px(184.)).max(px(0.)))
                         .overflow_x_scroll()
-                        .children(self.titlebar_actions(cx)),
+                        .children(actions),
                 )
             })
             // AppKit can't miniaturize a window in its native fullscreen Space.
@@ -2324,12 +2324,55 @@ impl Render for PlayerView {
         }
         if chrome.is_mounted() {
             let target = chrome.target();
+            let actions = if window.is_fullscreen() {
+                vec![]
+            } else {
+                self.titlebar_actions(cx)
+            };
+            let width = f32::from(window.viewport_size().width);
+            let top_space = width - 176. - actions.len() as f32 * 34.;
+            let filename = if !wall_open && !expanded && mini.is_none() {
+                self.ui.video_filename()
+            } else {
+                None
+            };
+            let at_top = self.ui.filename_position == FilenamePosition::TopLeft
+                && top_space >= 110.
+                && !(show_monitor && window.is_fullscreen());
+            let (upper, lower) = if at_top {
+                (filename, None)
+            } else {
+                (None, filename)
+            };
             let controls = div()
                 .absolute()
                 .inset_0()
                 .opacity(target.alpha().clamp(0., 1.))
+                .when_some(upper, |el, name| {
+                    let font = px(f32::from(self.ui.filename_size));
+                    let height = font + px(14.);
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(10.))
+                            .left(px(24.))
+                            .h(height)
+                            .max_w(px(top_space.min(width * 0.62)))
+                            .px(px(11.))
+                            .rounded(px(9.))
+                            .map(|panel| {
+                                super::widgets::chrome_fill(panel, palette.titlebar, window)
+                            })
+                            .text_color(palette.text)
+                            .text_size(font)
+                            .line_height(height)
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .child(name),
+                    )
+                })
                 .child(
-                    self.titlebar(window, cx)
+                    self.titlebar(actions, window, cx)
                         .id("player-titlebar")
                         .on_hover(cx.listener(|view, over, _, cx| {
                             view.over_controls[0] = *over;
@@ -2338,12 +2381,19 @@ impl Render for PlayerView {
                 )
                 .when(!wall_open && (!expanded || self.ui.audio_only), |el| {
                     el.child(
-                        self.transport(target.y_px(), volume_allowed, window, cx)
-                            .id("player-transport")
-                            .on_hover(cx.listener(|view, over, _, cx| {
-                                view.over_controls[1] = *over;
-                                view.activity(cx);
-                            })),
+                        self.transport(
+                            target.y_px(),
+                            volume_allowed,
+                            lower,
+                            self.filmstrip.is_some(),
+                            window,
+                            cx,
+                        )
+                        .id("player-transport")
+                        .on_hover(cx.listener(|view, over, _, cx| {
+                            view.over_controls[1] = *over;
+                            view.activity(cx);
+                        })),
                     )
                 });
             overlay = overlay.child(controls);

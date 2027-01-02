@@ -102,7 +102,7 @@ impl PlayerView {
             .flex_wrap()
             .gap_2()
             .items_center()
-            .child(heading(ui.label("search.themes"), p))
+            .child(self.group_heading("gridView", ui.label("search.themes")))
             .child(div().flex_1())
             .child(change("system", tr("system"), system, follow));
         for (label, intent) in [
@@ -243,7 +243,7 @@ impl PlayerView {
                             .justify_between()
                             .gap_2()
                             .flex_wrap()
-                            .child(heading(tr("icons"), p)),
+                            .child(self.group_heading("category", tr("icons"))),
                     )
                     .child(packs),
             )

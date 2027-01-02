@@ -39,8 +39,8 @@ fn describe(row: &Entry) -> Option<Value> {
     let mut item = json!({"key":key(row)?,"section":row.section.id(),"label":row.title.as_ref(),
         "value":row.current,"default":row.default});
     item["schema"] = match &row.kind {
-        Kind::Percent(r) => {
-            json!({"type":"integer","minimum":r.min,"maximum":r.max,"multipleOf":1,"unit":"percent"})
+        Kind::Integer(r) => {
+            json!({"type":"integer","minimum":r.min,"maximum":r.max,"multipleOf":1,"unit":r.unit})
         }
         Kind::Switch => json!({"type":"boolean"}),
         Kind::Options(options) => {
@@ -92,7 +92,7 @@ fn valid_chord(s: &str) -> bool {
 
 fn validate(row: &Entry, value: &Value, ui: &UiState) -> Option<Value> {
     match (&row.kind, &row.target) {
-        (Kind::Percent(range), _) if range.contains(value.as_u64()?) => Some(value.clone()),
+        (Kind::Integer(range), _) if range.contains(value.as_u64()?) => Some(value.clone()),
         (Kind::Switch, _) if value.is_boolean() => Some(value.clone()),
         (Kind::Options(options), _) if options.iter().any(|o| o.value == *value) => {
             Some(value.clone())

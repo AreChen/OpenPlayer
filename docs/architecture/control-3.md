@@ -27,6 +27,7 @@ On 4.5.1 and later the running desktop advertises `player_settings`. Refresh too
 - `{"key":"seekMedium","value":{"unit":"frames","amount":12}}` changes one jump. Use seconds or frames independently for seekShort, seekMedium and seekLong.
 - `{"key":"wheelSensitivity","value":125}` changes both wheel and touchpad sensitivity. Use any whole percentage within the returned limits. Use `shortcut.seekMediumForward` with an unused chord such as `Ctrl+ArrowRight`. Conflicts are rejected.
 - `browserAppend` shows a dedicated Add to playlist button in the media browser footer. When off, use the arrow next to Open selected. The main playback bar is unaffected. Disabling `restoreQueue` also clears the saved startup list.
+- On 4.5.2+, `showFilename` shows the local video filename with the playback controls by default. Set `filenamePosition` to `topLeft`, `aboveTimeline` (default) or `inBar`. Set `filenameSize` to an integer from 10 to 22 logical pixels (default 12) for all three positions. Hiding the filename keeps both settings.
 
 The shared preference rows supply defaults and constraints. This tool excludes private playback, sandbox policy, credentials, device identifiers, system registration and plugin data. Theme and plugin operations keep their own tools. The original `setting_set` still handles playback values.
 

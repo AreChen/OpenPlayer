@@ -905,6 +905,13 @@
       "manage": "Wiedergabeleiste anpassen",
       "playerTitle": "Hauptfenster · Wiedergabeleiste",
       "browserTitle": "Medienbrowser · Fußleiste",
+      "showFilename": "Videodateinamen anzeigen",
+      "showFilenameDescription": "Der Dateiname erscheint mit den Bedienelementen. Der Ordnerpfad bleibt verborgen.",
+      "filenamePosition": "Position des Dateinamens",
+      "filenameSize": "Schriftgröße des Dateinamens",
+      "topLeft": "Oben links",
+      "aboveTimeline": "Über der Zeitleiste",
+      "inBar": "In der Wiedergabeleiste",
       "browserAppend": "„Zur Wiedergabeliste hinzufügen“ als eigene Schaltfläche anzeigen",
       "browserAppendDescription": "Hängt die Auswahl an, ohne die Wiedergabe zu unterbrechen. Bei deaktivierter Option verwenden Sie den Pfeil neben „Auswahl öffnen“ im Fenster „Medium öffnen“."
     },

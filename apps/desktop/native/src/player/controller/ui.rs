@@ -25,10 +25,11 @@ use super::{
     Controller,
     preferences::{
         ACCENT, BROWSER_APPEND, DEFAULT_CHORDS, DEFAULT_TITLEBAR_OPACITY,
-        DEFAULT_TRANSPORT_OPACITY, FAVORITE_DIRECTORIES, FAVORITE_MEDIA, HIDE_DELAY, INCOGNITO,
-        LANGUAGE, LAST_MEDIA_DIRECTORY, MEDIA_BROWSER_OPTIONS, MONITOR_OPACITY, MOUSE,
-        NATIVE_PLAYBACK_CONTROLS, PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD, SHORTCUTS,
-        TIMELINE_PREVIEW, TITLEBAR_OPACITY, TRANSPORT_OPACITY, WHEEL_SENSITIVITY, default_chords,
+        DEFAULT_TRANSPORT_OPACITY, FAVORITE_DIRECTORIES, FAVORITE_MEDIA, FILENAME_POSITION,
+        FILENAME_SIZE, HIDE_DELAY, INCOGNITO, LANGUAGE, LAST_MEDIA_DIRECTORY,
+        MEDIA_BROWSER_OPTIONS, MONITOR_OPACITY, MOUSE, NATIVE_PLAYBACK_CONTROLS,
+        PLUGIN_PLAYBACK_CONTROLS, QUIET_KEYBOARD, SHORTCUTS, SHOW_FILENAME, TIMELINE_PREVIEW,
+        TITLEBAR_OPACITY, TRANSPORT_OPACITY, WHEEL_SENSITIVITY, default_chords,
     },
 };
 use crate::player::{
@@ -36,9 +37,9 @@ use crate::player::{
     locale,
     toolbar::{NativePlaybackControl, PlaybackToolbarLayout},
     ui_state::{
-        ContextMenu, DEFAULT_MONITOR_OPACITY, DEFAULT_SEEKS, LabeledId, LoopMode, MediaPanel,
-        MenuItem, MenuPosition, NamedItem, SEEK_KEYS, SeekStep, Shortcut, Speed, StreamDialog,
-        Theme, Version, WHEEL_RANGE,
+        ContextMenu, DEFAULT_MONITOR_OPACITY, DEFAULT_SEEKS, FILENAME_SIZE_RANGE, FilenamePosition,
+        LabeledId, LoopMode, MediaPanel, MenuItem, MenuPosition, NamedItem, SEEK_KEYS, SeekStep,
+        Shortcut, Speed, StreamDialog, Theme, Version, WHEEL_RANGE,
     },
 };
 
@@ -214,6 +215,16 @@ impl Controller {
             .and_then(|s| s.parse().ok())
             .filter(|n| WHEEL_RANGE.contains(u64::from(*n)))
             .unwrap_or(WHEEL_RANGE.default);
+        self.ui.show_filename = stored.get(SHOW_FILENAME).is_none_or(|s| s != "false");
+        self.ui.filename_size = stored
+            .get(FILENAME_SIZE)
+            .and_then(|s| s.parse().ok())
+            .filter(|n| FILENAME_SIZE_RANGE.contains(u64::from(*n)))
+            .unwrap_or(FILENAME_SIZE_RANGE.default);
+        self.ui.filename_position = stored
+            .get(FILENAME_POSITION)
+            .and_then(|s| FilenamePosition::parse(s))
+            .unwrap_or_default();
         self.ui.browser_append = stored.get(BROWSER_APPEND).is_some_and(|s| s == "true");
         self.ui.timeline_preview = stored
             .get(TIMELINE_PREVIEW)
@@ -519,6 +530,7 @@ impl Controller {
                 .iter()
                 .map(|entry| NamedItem {
                     name: entry.name.clone(),
+                    filename: None,
                 })
                 .collect(),
         });
@@ -1061,6 +1073,29 @@ impl Controller {
                         QUIET_KEYBOARD
                     };
                     self.preferences.set(key, Some(enabled.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            SHOW_FILENAME => {
+                if let Some(enabled) = value.as_bool() {
+                    self.ui.show_filename = enabled;
+                    self.preferences
+                        .set(SHOW_FILENAME, Some(enabled.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            FILENAME_SIZE => {
+                if let Some(n) = value.as_u64().filter(|n| FILENAME_SIZE_RANGE.contains(*n)) {
+                    self.ui.filename_size = n as u16;
+                    self.preferences.set(FILENAME_SIZE, Some(n.to_string()));
+                    self.schedule_settings();
+                }
+            }
+            FILENAME_POSITION => {
+                if let Some(position) = value.as_str().and_then(FilenamePosition::parse) {
+                    self.ui.filename_position = position;
+                    self.preferences
+                        .set(FILENAME_POSITION, Some(position.key().into()));
                     self.schedule_settings();
                 }
             }

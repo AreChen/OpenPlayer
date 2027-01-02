@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 use super::{
     player_view::PlayerView,
+    theme::Palette,
     toolbar::{ControlPosition, NativePlaybackControl},
     ui_state::MediaPanel,
     widgets::{button_feedback, command, icon_button, slider, text_button, tooltip},
@@ -13,11 +14,21 @@ impl PlayerView {
         &mut self,
         slide: f32,
         volume_allowed: bool,
+        filename: Option<gpui::SharedString>,
+        preview_open: bool,
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
         let layout = self.playback_toolbar_layout(window.viewport_size().width);
         let compact = layout.compact;
+        let width = window.viewport_size().width;
+        let inline = self.ui.filename_position == super::ui_state::FilenamePosition::InBar
+            && layout.filename_space(width) >= 110.;
+        let (inside, above) = if inline {
+            (filename, None)
+        } else {
+            (None, filename.filter(|_| !preview_open))
+        };
         let palette = self.palette;
         let (position, current_time, total_time) = self.timeline();
         // Reserve the wider label at both ends so the seek bar stays put as
@@ -153,9 +164,18 @@ impl PlayerView {
             .flex_col()
             .gap_2()
             .rounded(px(14.))
+            .when(above.is_some(), |bar| bar.rounded_tl(px(0.)))
             .px(px(if compact { 8. } else { 14. }))
             .py(px(if compact { 8. } else { 12. }))
-            .map(|panel| super::widgets::chrome_fill(panel, palette.transport, window))
+            .map(|panel| {
+                // The tab and bar share an edge. Blurring either fill there
+                // would leave a visible seam on translucent themes.
+                if above.is_some() {
+                    panel.bg(palette.transport)
+                } else {
+                    super::widgets::chrome_fill(panel, palette.transport, window)
+                }
+            })
             .occlude()
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -163,6 +183,21 @@ impl PlayerView {
                     view.dismiss_temporary_panels(cx);
                 }),
             )
+            .when_some(above, |el, name| {
+                let animate = self.ui.advancing
+                    && !self.ui.loading
+                    && !self.reduced_motion
+                    && !cx.reduce_motion()
+                    && self.seek_preview.is_none();
+                el.child(filename_tab(
+                    name,
+                    f32::from(width),
+                    compact,
+                    palette,
+                    f32::from(self.ui.filename_size),
+                    animate.then_some(position),
+                ))
+            })
             .child(timeline)
             .child(
                 div()
@@ -170,8 +205,22 @@ impl PlayerView {
                     .items_center()
                     .justify_between()
                     .gap(gap)
-                    .child(leading)
-                    .child(tail),
+                    .child(leading.flex_none())
+                    .when_some(inside, |el, name| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(6.))
+                                .text_center()
+                                .text_size(px(f32::from(self.ui.filename_size)))
+                                .text_color(palette.text)
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .child(name),
+                        )
+                    })
+                    .child(tail.flex_none()),
             )
     }
 
@@ -275,8 +324,115 @@ impl PlayerView {
     }
 }
 
+// Anchor to the bar without moving the seek target or the subtitle baseline.
+fn filename_tab(
+    name: gpui::SharedString,
+    width: f32,
+    compact: bool,
+    palette: Palette,
+    font: f32,
+    position: Option<f64>,
+) -> Div {
+    let height = px(font + 14.);
+    let radius = px((font * 0.85).round().min(14.));
+    let limit = if compact { width - 58. } else { width * 0.53 };
+    div()
+        .absolute()
+        .left_0()
+        .top(-height)
+        .h(height)
+        .max_w(px(limit.clamp(0., 800.)))
+        .flex()
+        .items_center()
+        .gap(px((font * 0.45).round()))
+        .px(px(font.min(14.)))
+        .rounded_t(radius)
+        .bg(palette.transport)
+        .child(filename_wave(font, position, palette.accent))
+        .child(
+            div()
+                .min_w_0()
+                .text_color(palette.text)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(font))
+                .line_height(px(font + 5.))
+                .truncate()
+                .text_ellipsis_middle()
+                .child(name),
+        )
+        .child(
+            gpui::svg()
+                .path("transport-fillet.svg")
+                .absolute()
+                .bottom_0()
+                .right(-radius)
+                .size(radius)
+                .text_color(palette.transport),
+        )
+}
+
+// Reuse the interpolated timeline already sampled by the playback bar.
+// No audio tap, separate animation clock or frame requests.
+fn wave_heights(position: Option<f64>) -> [f32; 5] {
+    const KEYS: [[f32; 5]; 6] = [
+        [0.30, 0.65, 1.00, 0.65, 0.30],
+        [0.45, 0.95, 0.65, 0.40, 0.55],
+        [0.25, 0.55, 0.80, 1.00, 0.45],
+        [0.55, 0.75, 0.45, 0.70, 0.25],
+        [0.35, 1.00, 0.75, 0.45, 0.50],
+        [0.25, 0.50, 0.60, 0.90, 0.40],
+    ];
+    let Some(seconds) = position.filter(|v| v.is_finite()) else {
+        return KEYS[0];
+    };
+    let phase = (seconds * 6.).rem_euclid(KEYS.len() as f64);
+    let i = phase as usize % KEYS.len();
+    let a = KEYS[i];
+    let b = KEYS[(i + 1) % KEYS.len()];
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * phase.fract() as f32)
+}
+
+fn filename_wave(font: f32, position: Option<f64>, color: gpui::Rgba) -> impl IntoElement {
+    use gpui::{Bounds, canvas, fill, point, size};
+    let side = (font + 2.).min(22.);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let step = side / 5.;
+            let stroke = px(step * 0.52);
+            for (i, level) in wave_heights(position).into_iter().enumerate() {
+                let h = px((side * level).round());
+                let x = bounds.origin.x + px((i as f32 + 0.5) * step) - stroke * 0.5;
+                let y = bounds.origin.y + (bounds.size.height - h) * 0.5;
+                window.paint_quad(
+                    fill(Bounds::new(point(x, y), size(stroke, h)), color)
+                        .corner_radii(stroke * 0.5),
+                );
+            }
+        },
+    )
+    .size(px(side))
+    .flex_none()
+}
+
 // A trigger resolves its own toggle on release. Closing on press as well
 // would immediately reopen the same panel.
 fn panel_trigger(button: Stateful<Div>) -> Stateful<Div> {
     button.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wave_heights;
+
+    #[test]
+    fn filename_wave_is_bounded_and_loops_without_a_jump() {
+        assert_eq!(wave_heights(None), wave_heights(Some(0.)));
+        assert_ne!(wave_heights(Some(0.)), wave_heights(Some(0.25)));
+        assert_eq!(wave_heights(Some(0.25)), wave_heights(Some(1.25)));
+        for frame in 0..60 {
+            let v = wave_heights(Some(frame as f64 / 60.));
+            assert!(v.iter().all(|h| (0.25..=1.).contains(h)));
+        }
+    }
 }

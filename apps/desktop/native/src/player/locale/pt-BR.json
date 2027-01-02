@@ -905,6 +905,13 @@
       "manage": "Personalizar barra de reprodução",
       "playerTitle": "Player principal · Barra de reprodução",
       "browserTitle": "Navegador de mídia · Barra inferior",
+      "showFilename": "Mostrar nome do arquivo de vídeo",
+      "showFilenameDescription": "O nome aparece com os controles de reprodução. O caminho da pasta fica oculto.",
+      "filenamePosition": "Posição do nome",
+      "filenameSize": "Tamanho do nome do arquivo",
+      "topLeft": "No canto superior esquerdo",
+      "aboveTimeline": "Acima da linha do tempo",
+      "inBar": "Na barra de reprodução",
       "browserAppend": "Mostrar “Adicionar à lista” como botão separado",
       "browserAppendDescription": "Adiciona a seleção ao fim da lista sem interromper a reprodução. Com a opção desativada, use a seta ao lado de “Abrir seleção” em “Abrir mídia”."
     },

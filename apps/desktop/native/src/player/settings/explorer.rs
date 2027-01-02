@@ -13,7 +13,7 @@ use super::card;
 use crate::player::{
     player_view::PlayerView,
     theme::icon,
-    widgets::{heading, item_id, text_button, tooltip},
+    widgets::{item_id, text_button, tooltip},
 };
 
 pub(in crate::player) struct ExplorerPreview {
@@ -214,7 +214,7 @@ impl PlayerView {
             return card(palette)
                 .id("find-default-player")
                 .anchor_scroll(self.search_anchor("settings.shellPreview.defaultPlayerTitle"))
-                .child(heading(self.explorer_label("defaultPlayerTitle"), palette))
+                .child(self.group_heading("play", self.explorer_label("defaultPlayerTitle")))
                 .child(self.explorer_button(
                     "explorer-default-apps",
                     self.explorer_label("defaultApps"),
@@ -260,7 +260,12 @@ impl PlayerView {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(heading(self.explorer_label("defaultPlayerTitle"), palette))
+                            .child(
+                                self.group_heading(
+                                    "play",
+                                    self.explorer_label("defaultPlayerTitle"),
+                                ),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -536,6 +541,7 @@ impl PlayerView {
             .gap_3()
             .child(self.layout_heading(
                 "explorer-layout-edit",
+                "folder",
                 self.explorer_label("verbTitle"),
                 expanded,
                 cx,
@@ -668,7 +674,7 @@ impl PlayerView {
                     .justify_between()
                     .flex_wrap()
                     .gap_2()
-                    .child(heading(self.explorer_label("title"), palette))
+                    .child(self.group_heading("preview", self.explorer_label("title")))
                     .child(
                         div()
                             .flex()
@@ -732,7 +738,10 @@ impl PlayerView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(heading(self.explorer_label(kind), palette))
+                        .child(self.group_heading(
+                            if kind == "video" { "tv" } else { "headphones" },
+                            self.explorer_label(kind),
+                        ))
                         .child(
                             div().flex().flex_wrap().gap_1().children(
                                 preview
